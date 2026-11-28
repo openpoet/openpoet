@@ -56,6 +56,8 @@ type CollaborationPlatformServices struct {
 	TokenUsage           *application.TokenUsageService
 	AIQueries            AICollaborationReadPort
 	TokenUsageQueries    TokenUsageCollaborationReadPort
+	// Links is optional: without it artifact results carry an empty "url".
+	Links PublicLinks
 }
 
 func RegisterCollaborationPlatformCapabilities(registry *PlatformCapabilityRegistry, services CollaborationPlatformServices) error {
@@ -72,7 +74,7 @@ func RegisterCollaborationPlatformCapabilities(registry *PlatformCapabilityRegis
 		executor    PlatformDomainExecutor
 	}{
 		{documentCollaborationDefinitions(), &documentCollaborationExecutor{service: services.Documents}},
-		{artifactCollaborationDefinitions(), &artifactCollaborationExecutor{service: services.Artifacts}},
+		{artifactCollaborationDefinitions(), &artifactCollaborationExecutor{service: services.Artifacts, links: services.Links}},
 		{proposalCollaborationDefinitions(), &proposalCollaborationExecutor{service: services.Proposals}},
 		{aiCollaborationDefinitions(), &aiCollaborationExecutor{service: services.AI, queries: services.AIQueries}},
 		{notificationCollaborationDefinitions(), &notificationCollaborationExecutor{service: services.Notifications}},

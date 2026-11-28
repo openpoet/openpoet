@@ -62,7 +62,11 @@ const (
 )
 
 type SessionAutomationView struct {
-	ID             string     `json:"id"`
+	ID string `json:"id"`
+	// Link is the in-app path of the session's page; URL is that path on the
+	// configured public base URL (omitted when none is configured).
+	Link           string     `json:"link,omitempty"`
+	URL            string     `json:"url,omitempty"`
 	ProjectID      int64      `json:"project_id"`
 	Status         string     `json:"status"`
 	Name           string     `json:"name"`
@@ -250,6 +254,8 @@ const maxErrorLastOutputBytes = 4 << 10
 // view is sessionAutomationView plus the live interaction state.
 func (e *sessionPlatformExecutor) view(ctx context.Context, session database.Session) SessionAutomationView {
 	view := sessionAutomationView(session, e.runtime)
+	view.Link = application.SessionLinkPath(session.ID)
+	view.URL = publicURL(ctx, e.links, view.Link)
 	if e.service != nil {
 		if last, known := e.service.LastInput(session.ID); known {
 			view.LastInput = &last
@@ -335,6 +341,8 @@ type sessionPlatformExecutor struct {
 	runtime   SessionRuntimeReadPort
 	// messages backs sessions.messages (optional).
 	messages *application.SessionMessageService
+	// links builds the "url" of each session view (optional).
+	links PublicLinks
 }
 
 type sessionListPayload struct {
@@ -412,7 +420,8 @@ type sessionImageHintPayload struct {
 	ImageCount int    `json:"image_count" doc:"number of images pasted for this prompt (1-20)"`
 }
 
-const sessionStateNotes = "Session views carry interaction_state: awaiting_input (blocked on a question), starting (initial prompt not delivered yet), running, or ended. " +
+const sessionStateNotes = "Session views carry link (the in-app path, /app/session/<id>) and url (link on the public base URL this OpenPoet is configured with; omitted when none is configured). " +
+	"Session views carry interaction_state: awaiting_input (blocked on a question), starting (initial prompt not delivered yet), running, or ended. " +
 	"When awaiting_input, the awaiting_input object describes the question: question_id, source (hook|terminal), kind (workspace_trust, bypass_permissions, tool_permission, ask_user_question, plan_approval, confirm, selection; treat unknown kinds as selection), " +
 	"text, options[{index,label,description,grants_permission,ends_session}], selected_index, accepts_text, questions (ask_user_question), tool_name, tool_input, detected_at. Answer it with sessions.answer_prompt. " +
 	"startup_state (starting|awaiting_input|ready|failed) tracks the initial prompt; error_reason and last_output explain a session with status error. " +

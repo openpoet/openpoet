@@ -727,8 +727,9 @@ func main() {
 		Snapshot:             db,
 		Waiter:               db,
 		Sessions:             db,
-		ProjectScope:         db, // resolves client project_filter tag membership
-		SessionIDs:           db, // resolves session target id prefixes
+		ProjectScope:         db,          // resolves client project_filter tag membership
+		SessionIDs:           db,          // resolves session target id prefixes
+		Links:                api.Links(), // web "url" of task results, from the public base URL
 	}
 	if reportService != nil {
 		automationDeps.Reports = reportService

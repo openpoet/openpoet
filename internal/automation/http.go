@@ -35,6 +35,8 @@ type Dependencies struct {
 	SessionIDs     SessionIDResolver
 	ApprovalRandom io.Reader
 	Now            func() time.Time
+	// Links is optional: it gives task results their web "url".
+	Links PublicLinks
 }
 
 func NewHandler(store Store, dependencies ...Dependencies) http.Handler {
@@ -76,7 +78,7 @@ func NewHandler(store Store, dependencies ...Dependencies) http.Handler {
 		capabilities: deps.Capabilities, platform: deps.PlatformCapabilities, snapshot: deps.Snapshot,
 		events: deps.Events, reports: deps.Reports, approvals: store,
 		waiter: deps.Waiter, sessions: deps.Sessions, scopeStore: deps.ProjectScope,
-		random: deps.ApprovalRandom, now: deps.Now,
+		random: deps.ApprovalRandom, now: deps.Now, links: deps.Links,
 	}
 
 	router := chi.NewRouter()

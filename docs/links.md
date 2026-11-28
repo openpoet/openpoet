@@ -63,6 +63,25 @@ in-app `link`.
 
 A session can ask for its own link with `kind: "session"` and no `id`.
 
+### Automation API
+
+Results of the Automation API (`POST /api/automation/v1/commands`) that point
+at something with a page carry the same pair, `link` (the in-app path, always
+set) and `url` (that path on the public base URL), so a client never has to
+build the address from an id:
+
+| Capabilities | Where |
+| --- | --- |
+| `artifacts.create`, `artifacts.update`, `artifacts.patch` | Top level, and inside `artifact` |
+| `artifacts.get`, `artifacts.update_meta` | On the artifact |
+| `artifacts.list` | On each artifact |
+| `tasks.get`, `tasks.create`, `tasks.update`, `tasks.change_status`, `tasks.duplicate`, `tasks.list` | On each task |
+| Every capability that returns a session view (`sessions.get`, `sessions.list`, `sessions.create`, ...) | On each session |
+
+Artifacts and tasks answer `"url": ""` when no public base URL is configured;
+session views leave `url` out. Capability discovery (`GET /capabilities`)
+states this in each capability's payload `notes`.
+
 Tool policies written as an allowlist name every tool they grant. On upgrade,
 allowlists that already grant `read_document` or `read_artifact` get
 `get_link`. Policies that allow everything are not touched.

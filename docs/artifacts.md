@@ -593,7 +593,9 @@ Automation API capabilities (`artifacts.list`, `artifacts.get`,
 `artifacts.get_version`, `artifacts.create`, `artifacts.update`,
 `artifacts.patch`, `artifacts.update_meta`, `artifacts.annotations.list`, `.create`, `.resolve`,
 `.reopen`, `.send`, `artifacts.questions.list`, `artifacts.answers.save`, `.withdraw`)
-use the `documents:read` and `documents:write` scopes. One automation
+use the `documents:read` and `documents:write` scopes. Every artifact they
+return carries `link` and `url`, the web address on the configured public base
+URL (see [Links](links.md#automation-api)). One automation
 command is limited to the Automation API's 1 MiB request body, so larger
 documents are published through the REST route or the MCP tools.
 

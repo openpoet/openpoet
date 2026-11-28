@@ -10,7 +10,11 @@ import (
 // HTML artifact is a document an agent publishes, so a client that may publish
 // Docs may publish artifacts, with no extra grant.
 
-type artifactCollaborationExecutor struct{ service *application.ArtifactService }
+type artifactCollaborationExecutor struct {
+	service *application.ArtifactService
+	// links builds the "url" of each artifact a result carries (optional).
+	links PublicLinks
+}
 
 // maxArtifactAutomationPayloadBytes is the automation plane's request body
 // limit (DefaultBodyLimit). One automation command therefore carries a smaller
@@ -91,15 +95,32 @@ type artifactVersionAutomationView struct {
 	WasTruncated bool `json:"was_truncated,omitempty"`
 }
 
+const artifactTargetDescription = `{"type":"artifact","id":"<artifact id>"}`
+
+// artifactLinkNotes is the part of the contract every capability that returns
+// an artifact shares.
+const artifactLinkNotes = "Every artifact in the result carries link (the in-app path, /app/artifact/<id>) and url (the web address to open or pass on: " +
+	"link on the public base URL this OpenPoet is configured with, the public_base_url setting or OPENPOET_PUBLIC_BASE_URL; an empty string when none is configured). " +
+	"Use url as given; never build the address from the id."
+
+const artifactsPublishNotes = "Returns {artifact, version, created, format, questions, size_bytes, sha256, link, url, ...}: link and url point at the artifact (top level and inside artifact). " +
+	artifactLinkNotes
+
 func artifactCollaborationDefinitions() []PlatformCapabilityDefinition {
 	return []PlatformCapabilityDefinition{
-		collaborationReadCapability("artifacts.list", "artifacts", "documents:read"),
-		collaborationReadCapability("artifacts.get", "artifacts", "documents:read"),
+		withPayloadSchema(collaborationReadCapability("artifacts.list", "artifacts", "documents:read"),
+			"{} or "+projectTargetDescription, artifactListPayload{}, "", "Returns a list of artifacts, most recently updated first. "+artifactLinkNotes),
+		withPayloadSchema(collaborationReadCapability("artifacts.get", "artifacts", "documents:read"),
+			artifactTargetDescription, nil, "", "Returns the artifact's metadata and version history (no HTML; see artifacts.get_version). "+artifactLinkNotes),
 		collaborationReadCapability("artifacts.get_version", "artifacts", "documents:read"),
-		collaborationPayloadLimit(collaborationWriteCapability("artifacts.create", "artifacts", "documents:write"), maxArtifactAutomationPayloadBytes),
-		collaborationPayloadLimit(collaborationWriteCapability("artifacts.update", "artifacts", "documents:write"), maxArtifactAutomationPayloadBytes),
-		collaborationPayloadLimit(collaborationWriteCapability("artifacts.patch", "artifacts", "documents:write"), maxArtifactAutomationPayloadBytes),
-		collaborationWriteCapability("artifacts.update_meta", "artifacts", "documents:write"),
+		withPayloadSchema(collaborationPayloadLimit(collaborationWriteCapability("artifacts.create", "artifacts", "documents:write"), maxArtifactAutomationPayloadBytes),
+			"{} or "+projectTargetDescription, artifactCreatePayload{}, `{"title":"Release plan","html":"<!doctype html><title>Release plan</title><h1>Plan</h1>"}`, artifactsPublishNotes),
+		withPayloadSchema(collaborationPayloadLimit(collaborationWriteCapability("artifacts.update", "artifacts", "documents:write"), maxArtifactAutomationPayloadBytes),
+			artifactTargetDescription, artifactUpdatePayload{}, "", artifactsPublishNotes),
+		withPayloadSchema(collaborationPayloadLimit(collaborationWriteCapability("artifacts.patch", "artifacts", "documents:write"), maxArtifactAutomationPayloadBytes),
+			artifactTargetDescription, artifactPatchPayload{}, "", artifactsPublishNotes),
+		withPayloadSchema(collaborationWriteCapability("artifacts.update_meta", "artifacts", "documents:write"),
+			artifactTargetDescription, artifactUpdateMetaPayload{}, `{"status":"archived"}`, "Returns the artifact. "+artifactLinkNotes),
 		collaborationReadCapability("artifacts.annotations.list", "artifacts", "documents:read"),
 		collaborationWriteCapability("artifacts.annotations.create", "artifacts", "documents:write"),
 		collaborationWriteCapability("artifacts.annotations.resolve", "artifacts", "documents:write"),
@@ -108,6 +129,15 @@ func artifactCollaborationDefinitions() []PlatformCapabilityDefinition {
 		collaborationReadCapability("artifacts.questions.list", "artifacts", "documents:read"),
 		collaborationWriteCapability("artifacts.answers.save", "artifacts", "documents:write"),
 		collaborationDestructiveCapability("artifacts.answers.withdraw", "artifacts", "documents:write"),
+	}
+}
+
+func (e *artifactCollaborationExecutor) published(ctx context.Context) func(application.ArtifactPublishResult, error) (any, error) {
+	return func(result application.ArtifactPublishResult, err error) (any, error) {
+		if err != nil {
+			return nil, err
+		}
+		return newArtifactPublishAutomationView(ctx, e.links, result), nil
 	}
 }
 
@@ -137,10 +167,18 @@ func (e *artifactCollaborationExecutor) Validate(_ context.Context, input Platfo
 		return &collaborationValidatedCommand{preview: collaborationPreview(input.Handler, map[string]any{
 			"project_id": payload.ProjectID, "task_id": payload.TaskID, "has_session": payload.SessionID != "", "limit": payload.Limit,
 		}), execute: func(ctx context.Context, _ application.ActionAuthorization) (any, error) {
-			return e.service.List(ctx, application.ArtifactListQuery{
+			items, err := e.service.List(ctx, application.ArtifactListQuery{
 				ProjectID: payload.ProjectID, TaskID: payload.TaskID, SessionID: payload.SessionID,
 				IncludeArchived: payload.IncludeArchived, Limit: payload.Limit,
 			})
+			if err != nil {
+				return nil, err
+			}
+			views := make([]artifactAutomationView, len(items))
+			for i, item := range items {
+				views[i] = newArtifactAutomationView(ctx, e.links, item)
+			}
+			return views, nil
 		}}, nil
 	case "artifacts.get":
 		if err := requireEmptyCollaborationPayload(input.Payload); err != nil {
@@ -151,7 +189,11 @@ func (e *artifactCollaborationExecutor) Validate(_ context.Context, input Platfo
 			return nil, err
 		}
 		return &collaborationValidatedCommand{preview: collaborationPreview(input.Handler, map[string]any{"artifact_id": id}), execute: func(ctx context.Context, _ application.ActionAuthorization) (any, error) {
-			return e.service.Get(ctx, id)
+			view, err := e.service.Get(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			return newArtifactAutomationView(ctx, e.links, view), nil
 		}}, nil
 	case "artifacts.get_version":
 		var payload artifactGetVersionPayload
@@ -203,11 +245,11 @@ func (e *artifactCollaborationExecutor) Validate(_ context.Context, input Platfo
 			"html_bytes": len(payload.HTML), "has_project": payload.ProjectID != nil, "has_task": payload.TaskID != nil,
 			"has_conversation": payload.ConversationID != nil, "has_session": payload.SessionID != "",
 		}), execute: func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
-			return e.service.Create(ctx, application.CreateArtifactCommand{
+			return e.published(ctx)(e.service.Create(ctx, application.CreateArtifactCommand{
 				Title: payload.Title, Summary: payload.Summary, Content: payload.HTML,
 				ProjectID: payload.ProjectID, TaskID: payload.TaskID, ConversationID: payload.ConversationID,
 				SessionID: payload.SessionID, Authorization: authorization,
-			})
+			}))
 		}}, nil
 	case "artifacts.update":
 		var payload artifactUpdatePayload
@@ -233,10 +275,10 @@ func (e *artifactCollaborationExecutor) Validate(_ context.Context, input Platfo
 		return &collaborationValidatedCommand{preview: collaborationPreview(input.Handler, map[string]any{
 			"artifact_id": id, "html_bytes": len(payload.HTML), "base_version": payload.BaseVersion, "has_session": payload.SessionID != "",
 		}), execute: func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
-			return e.service.Update(ctx, application.UpdateArtifactCommand{
+			return e.published(ctx)(e.service.Update(ctx, application.UpdateArtifactCommand{
 				ArtifactID: id, Content: payload.HTML, ChangeNote: payload.ChangeNote, BaseVersion: payload.BaseVersion,
 				SessionID: payload.SessionID, Authorization: authorization,
-			})
+			}))
 		}}, nil
 	case "artifacts.patch":
 		var payload artifactPatchPayload
@@ -266,10 +308,10 @@ func (e *artifactCollaborationExecutor) Validate(_ context.Context, input Platfo
 		return &collaborationValidatedCommand{preview: collaborationPreview(input.Handler, map[string]any{
 			"artifact_id": id, "edits": len(payload.Edits), "edit_bytes": editBytes, "base_version": payload.BaseVersion, "has_session": payload.SessionID != "",
 		}), execute: func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
-			return e.service.Patch(ctx, application.PatchArtifactCommand{
+			return e.published(ctx)(e.service.Patch(ctx, application.PatchArtifactCommand{
 				ArtifactID: id, BaseVersion: payload.BaseVersion, Edits: payload.Edits, ChangeNote: payload.ChangeNote,
 				SessionID: payload.SessionID, Authorization: authorization,
-			})
+			}))
 		}}, nil
 	case "artifacts.update_meta":
 		var payload artifactUpdateMetaPayload
@@ -294,9 +336,13 @@ func (e *artifactCollaborationExecutor) Validate(_ context.Context, input Platfo
 		return &collaborationValidatedCommand{preview: collaborationPreview(input.Handler, map[string]any{
 			"artifact_id": id, "sets_title": payload.Title != nil, "sets_summary": payload.Summary != nil, "sets_status": payload.Status != nil,
 		}), execute: func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
-			return e.service.UpdateMeta(ctx, application.UpdateArtifactMetaCommand{
+			view, err := e.service.UpdateMeta(ctx, application.UpdateArtifactMetaCommand{
 				ArtifactID: id, Title: payload.Title, Summary: payload.Summary, Status: payload.Status, Authorization: authorization,
 			})
+			if err != nil {
+				return nil, err
+			}
+			return newArtifactAutomationView(ctx, e.links, view), nil
 		}}, nil
 	case "artifacts.annotations.list":
 		var payload artifactAnnotationListPayload

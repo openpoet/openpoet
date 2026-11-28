@@ -228,6 +228,8 @@ func (a *commandAPI) executeCommand(w http.ResponseWriter, r *http.Request) {
 	status := "succeeded"
 	if command.DryRun {
 		status = "dry_run"
+	} else {
+		result = withTaskLinks(r.Context(), a.links, result)
 	}
 	writeJSON(w, http.StatusOK, commandResponse{
 		APIVersion: APIVersion, CommandID: command.CommandID, CorrelationID: command.CorrelationID,

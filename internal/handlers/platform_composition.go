@@ -169,6 +169,7 @@ func (a *API) ConfigurePlatformServices(services PlatformServices) error {
 		Environments:       application.NewEnvironmentService(services.DB),
 		Compose:            application.NewComposeApplicationService(projectService, NewComposeRunnerAdapter(), services.DB),
 		Commands:           services.DB,
+		Links:              a.Links(),
 	}
 
 	// Documents are artifacts: what the document service creates is published
@@ -190,6 +191,7 @@ func (a *API) ConfigurePlatformServices(services PlatformServices) error {
 		TokenUsage:           application.NewTokenUsageService(services.DB, effects),
 		AIQueries:            services.DB,
 		TokenUsageQueries:    services.DB,
+		Links:                a.Links(),
 	}
 
 	registry, err := automation.NewPlatformCapabilityRegistry(a.capabilities)

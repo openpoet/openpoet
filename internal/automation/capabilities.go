@@ -22,6 +22,7 @@ type commandAPI struct {
 	scopeStore   ProjectScopeStore
 	random       io.Reader
 	now          func() time.Time
+	links        PublicLinks
 }
 
 type capabilityDescriptor struct {

@@ -60,6 +60,8 @@ type ExecutionPlatformServices struct {
 	SessionMessages *application.SessionMessageService
 	// Commands is optional: automation.commands.get reports it unavailable without it.
 	Commands AutomationCommandLedgerPort
+	// Links is optional: without it session results carry no "url".
+	Links PublicLinks
 }
 
 func RegisterExecutionPlatformCapabilities(registry *PlatformCapabilityRegistry, services ExecutionPlatformServices) error {
@@ -79,7 +81,7 @@ func RegisterExecutionPlatformCapabilities(registry *PlatformCapabilityRegistry,
 		definitions []PlatformCapabilityDefinition
 		executor    PlatformDomainExecutor
 	}{
-		{sessionPlatformDefinitions(), &sessionPlatformExecutor{service: services.Sessions, questions: services.SessionQuestions, queries: services.SessionQueries, runtime: services.SessionRuntime, messages: services.SessionMessages}},
+		{sessionPlatformDefinitions(), &sessionPlatformExecutor{service: services.Sessions, questions: services.SessionQuestions, queries: services.SessionQueries, runtime: services.SessionRuntime, messages: services.SessionMessages, links: services.Links}},
 		{sessionWatcherPlatformDefinitions(), &sessionWatcherPlatformExecutor{service: services.SessionWatchers, statuses: services.SessionEvents}},
 		{sessionSuggestionPlatformDefinitions(), &sessionSuggestionPlatformExecutor{service: services.SessionSuggestions}},
 		{fileExecutionPlatformDefinitions(), &fileExecutionPlatformExecutor{service: services.FileMutations, reader: services.Files}},

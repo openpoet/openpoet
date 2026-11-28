@@ -95,7 +95,7 @@ func TestArtifactCapabilitiesPublishVersionAndReadThroughTheSharedService(t *tes
 		if err != nil {
 			t.Fatal(err)
 		}
-		items, ok := result.Result.([]application.ArtifactView)
+		items, ok := result.Result.([]artifactAutomationView)
 		if !ok {
 			t.Fatalf("list result type = %T", result.Result)
 		}
