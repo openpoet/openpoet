@@ -127,6 +127,12 @@ func main() {
 		return
 	}
 
+	// Handle mcp-exec subcommand — starts one MCP server of the current
+	// session from its environment (Antigravity's shared mcp_config.json).
+	if len(os.Args) > 1 && os.Args[1] == "mcp-exec" {
+		os.Exit(mcp.RunExec(os.Args[2:]))
+	}
+
 	// Handle cli subcommand before flag parsing — exposes MCP tools via bash
 	if len(os.Args) > 1 && os.Args[1] == "cli" {
 		mcp.RunCLI(os.Args[2:])

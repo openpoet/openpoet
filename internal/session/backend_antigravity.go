@@ -24,10 +24,9 @@ const (
 	AntigravityRuntimeACP = "acp"
 	AntigravityRuntimeCLI = "cli"
 
-	// antigravitySystemPromptEnv carries the task context to the SessionStart
-	// hook of the CLI runtime, which injects it as a system message. agy has no
-	// system-prompt flag.
-	antigravitySystemPromptEnv = "OPENPOET_AGY_SYSTEM_PROMPT"
+	// antigravityMCPConfigEnv mirrors mcp.MCPConfigEnvVar (the session
+	// package does not import mcp).
+	antigravityMCPConfigEnv = "OPENPOET_MCP_CONFIG_JSON"
 )
 
 func (b *AntigravityBackend) Type() BackendType         { return BackendAntigravity }
@@ -180,10 +179,11 @@ func (b *AntigravityBackend) BuildEnvVars(cfg *SessionConfig) map[string]string 
 	if ac.BinaryPath != "" {
 		env["OPENPOET_BACKEND_BINARY"] = expandCodexHome(ac.BinaryPath)
 	}
-	if ac.Runtime == AntigravityRuntimeCLI && !cfg.IsReopen && strings.TrimSpace(cfg.AppendSystemPrompt) != "" {
-		// Injected once, on the first SessionStart: injected messages stay in
-		// the conversation, so a resumed conversation already has it.
-		env[antigravitySystemPromptEnv] = cfg.AppendSystemPrompt
+	if ac.Runtime == AntigravityRuntimeCLI && ac.EnableMCP && strings.TrimSpace(cfg.MCPConfigJSON) != "" {
+		// The workspace .agents/mcp_config.json launches each server through
+		// `openpoet mcp-exec <name>`, which reads the session's servers from
+		// here: secrets and session values stay out of the shared file.
+		env[antigravityMCPConfigEnv] = cfg.MCPConfigJSON
 	}
 	applySessionTokenEnv(env, cfg)
 	return env

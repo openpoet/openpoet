@@ -544,6 +544,13 @@ func (r *RemoteRunner) rewriteMCPConfigForRemote() {
 		r.injectOpenCodeOpenPoetMCPForRemote()
 		return
 	}
+	if r.backend != nil && r.backend.Type() == BackendAntigravity {
+		// No openpoet binary on the remote host for mcp-exec: the remote
+		// .agents/mcp_config.json lists the servers directly, and the
+		// session's resolved config (with credentials) never leaves this host.
+		delete(r.envVars, antigravityMCPConfigEnv)
+		return
+	}
 
 	if r.tunnelListener == nil {
 		log.Printf("[remote] MCP rewrite: no tunnel, skipping")

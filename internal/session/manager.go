@@ -93,6 +93,10 @@ type Manager struct {
 	// interaction tracks each session's emulated screen (for interactive
 	// question detection) and initial-prompt startup state.
 	interaction interactionRegistry
+
+	// agyPrompts holds the task context of Antigravity CLI sessions until
+	// their first SessionStart hook takes it (agy has no system-prompt flag).
+	agyPrompts antigravityPromptStore
 }
 
 // OutputBuffer is a ring buffer for storing recent terminal output
@@ -278,6 +282,7 @@ func (m *Manager) StartSession(ctx context.Context, project *database.Project, e
 		envVars[k] = v
 	}
 	cliArgs := backend.BuildCLIArgs(cfg)
+	m.rememberAntigravitySystemPrompt(backend, cfg)
 
 	// Create runner based on project type
 	var runner Runner
@@ -2002,6 +2007,7 @@ func (m *Manager) StartRemoteSession(ctx context.Context, project *database.Proj
 
 	// Let the backend build its CLI args and env vars
 	cliArgs := backend.BuildCLIArgs(cfg)
+	m.rememberAntigravitySystemPrompt(backend, cfg)
 	for k, v := range backend.BuildEnvVars(cfg) {
 		envVars[k] = v
 	}

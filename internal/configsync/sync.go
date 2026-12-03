@@ -179,6 +179,9 @@ func (cs *ConfigSyncer) SyncToProject(ctx context.Context, project *database.Pro
 	if project.Backend == "opencode" {
 		return cs.syncToRemoteOpenCode(ctx, project)
 	}
+	if project.Backend == "antigravity" {
+		return cs.syncToRemoteAntigravity(ctx, project)
+	}
 	return cs.syncToRemote(ctx, project)
 }
 
@@ -217,6 +220,9 @@ func (cs *ConfigSyncer) syncToLocalMode(ctx context.Context, project *database.P
 		}
 		if project.Backend == "opencode" {
 			return cs.syncToLocalOpenCode(ctx, project)
+		}
+		if project.Backend == "antigravity" {
+			return cs.syncToLocalAntigravity(ctx, project)
 		}
 	}
 

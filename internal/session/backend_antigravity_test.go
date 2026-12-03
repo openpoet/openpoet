@@ -100,7 +100,6 @@ func TestAntigravityEnv(t *testing.T) {
 		"OPENPOET_BIN":                "/opt/openpoet",
 		"AGY_CLI_DISABLE_AUTO_UPDATE": "true",
 		"OPENPOET_BACKEND_BINARY":     "/opt/agy/agy",
-		antigravitySystemPromptEnv:    "task context",
 		"OPENPOET_SESSION_TOKEN":      "opst1_x",
 		"OPENPOET_HOOK_TOKEN":         "opht1_y",
 	}
@@ -111,15 +110,37 @@ func TestAntigravityEnv(t *testing.T) {
 	}
 }
 
-func TestAntigravityEnvSystemPromptOnlyOnFirstCLIStart(t *testing.T) {
+func TestAntigravitySystemPromptIsTakenOnceByTheFirstCLIStart(t *testing.T) {
+	m := &Manager{}
 	b := &AntigravityBackend{}
-	reopen := b.BuildEnvVars(&SessionConfig{BackendConfig: `{"runtime":"cli"}`, AppendSystemPrompt: "ctx", IsReopen: true})
-	if _, ok := reopen[antigravitySystemPromptEnv]; ok {
-		t.Fatal("system prompt must not be injected again on reopen")
+	m.rememberAntigravitySystemPrompt(b, &SessionConfig{SessionID: "s1", BackendConfig: `{"runtime":"cli"}`, AppendSystemPrompt: "ctx"})
+	if got := m.TakeAntigravitySystemPrompt("s1"); got != "ctx" {
+		t.Fatalf("first take = %q", got)
 	}
-	acp := b.BuildEnvVars(&SessionConfig{BackendConfig: `{"runtime":"acp"}`, AppendSystemPrompt: "ctx"})
-	if _, ok := acp[antigravitySystemPromptEnv]; ok {
-		t.Fatal("ACP runtime passes the system prompt over the protocol, not the hook env")
+	if got := m.TakeAntigravitySystemPrompt("s1"); got != "" {
+		t.Fatalf("second take = %q, want empty (injected messages persist)", got)
+	}
+	m.rememberAntigravitySystemPrompt(b, &SessionConfig{SessionID: "s2", BackendConfig: `{"runtime":"cli"}`, AppendSystemPrompt: "ctx", IsReopen: true})
+	m.rememberAntigravitySystemPrompt(b, &SessionConfig{SessionID: "s3", BackendConfig: `{"runtime":"acp"}`, AppendSystemPrompt: "ctx"})
+	m.rememberAntigravitySystemPrompt(&CodexBackend{}, &SessionConfig{SessionID: "s4", AppendSystemPrompt: "ctx"})
+	for _, id := range []string{"s2", "s3", "s4"} {
+		if got := m.TakeAntigravitySystemPrompt(id); got != "" {
+			t.Fatalf("%s: unexpected prompt %q", id, got)
+		}
+	}
+}
+
+func TestAntigravityEnvCarriesSessionMCPConfigOnlyForCLI(t *testing.T) {
+	b := &AntigravityBackend{}
+	const mcp = `{"mcpServers":{"openpoet":{"command":"/opt/openpoet","args":["mcp-serve"]}}}`
+	if got := b.BuildEnvVars(&SessionConfig{BackendConfig: `{"runtime":"cli"}`, MCPConfigJSON: mcp})[antigravityMCPConfigEnv]; got != mcp {
+		t.Fatalf("cli env MCP config = %q", got)
+	}
+	if _, ok := b.BuildEnvVars(&SessionConfig{BackendConfig: `{"runtime":"cli","enable_mcp":false}`, MCPConfigJSON: mcp})[antigravityMCPConfigEnv]; ok {
+		t.Fatal("enable_mcp=false must not expose the MCP config")
+	}
+	if _, ok := b.BuildEnvVars(&SessionConfig{BackendConfig: `{"runtime":"acp"}`, MCPConfigJSON: mcp})[antigravityMCPConfigEnv]; ok {
+		t.Fatal("ACP passes MCP servers in session/new, not the environment")
 	}
 }
 
