@@ -2041,24 +2041,31 @@ func codexUserInputAnswersForQuestions(questions []interface{}, answers map[stri
 }
 
 func (r *CodexRunner) postHook(kind string, event map[string]interface{}) (json.RawMessage, error) {
-	if r.cfg == nil || r.cfg.ServerAddr == "" {
+	return postSessionHook(r.cfg, "codex", kind, event)
+}
+
+// postSessionHook posts a hook event of a structured runner (Codex
+// app-server, Antigravity ACP) to OpenPoet's /api/hooks/<kind> as the
+// session's hook bridge would, and returns the response body.
+func postSessionHook(cfg *SessionConfig, backend, kind string, event map[string]interface{}) (json.RawMessage, error) {
+	if cfg == nil || cfg.ServerAddr == "" {
 		return nil, errors.New("missing OpenPoet server address")
 	}
 	body, err := json.Marshal(event)
 	if err != nil {
 		return nil, err
 	}
-	url := fmt.Sprintf("http://%s/api/hooks/%s", r.cfg.ServerAddr, kind)
+	url := fmt.Sprintf("http://%s/api/hooks/%s", cfg.ServerAddr, kind)
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Session-ID", r.cfg.SessionID)
-	if r.cfg.HookToken != "" {
-		req.Header.Set("X-Hook-Token", r.cfg.HookToken)
+	req.Header.Set("X-Session-ID", cfg.SessionID)
+	if cfg.HookToken != "" {
+		req.Header.Set("X-Hook-Token", cfg.HookToken)
 	}
-	req.Header.Set("X-Backend", "codex")
+	req.Header.Set("X-Backend", backend)
 
 	client := &http.Client{Timeout: 10 * time.Minute}
 	resp, err := client.Do(req)

@@ -39,6 +39,13 @@ type Runner interface {
 	Done() <-chan struct{} // closed when the process exits
 }
 
+// antigravitySettingsRunner is a runner that changes model and effort over
+// a protocol (the Antigravity ACP runner) instead of typed slash commands.
+type antigravitySettingsRunner interface {
+	SetModel(ctx context.Context, model string) error
+	SetEffort(ctx context.Context, effort string) error
+}
+
 type CodexCommandHandler interface {
 	HandleCodexCommand(ctx context.Context, data json.RawMessage) (interface{}, error)
 }
@@ -300,6 +307,8 @@ func (m *Manager) StartSession(ctx context.Context, project *database.Project, e
 		prepareAntigravityTempDir(backend, sessionID, envVars)
 		if useCodexAppServer(project.Backend, project.BackendConfig) {
 			runner, runnerErr = NewCodexRunner(project.Path, envVars, outputHandler, cfg, m.db, m.hub)
+		} else if useAntigravityACP(project.Backend, project.BackendConfig) {
+			runner, runnerErr = NewAntigravityACPRunner(project.Path, envVars, outputHandler, cliArgs, cfg, m.db, m.hub)
 		} else {
 			runner, runnerErr = NewLocalRunner(project.Path, envVars, outputHandler, cliArgs, backend)
 		}
@@ -525,12 +534,16 @@ func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, 
 		prepareAntigravityTempDir(backend, sessionID, envVars)
 		if useCodexAppServer(project.Backend, project.BackendConfig) {
 			runner, err = NewCodexRunner(project.Path, envVars, outputHandler, cfg, m.db, m.hub)
+		} else if useAntigravityACP(project.Backend, project.BackendConfig) {
+			runner, err = NewAntigravityACPRunner(project.Path, envVars, outputHandler, cliArgs, cfg, m.db, m.hub)
 		} else {
 			runner, err = NewLocalRunner(project.Path, envVars, outputHandler, cliArgs, backend)
 		}
 	} else {
 		if backend.Type() == BackendCodex && useCodexAppServer(project.Backend, project.BackendConfig) {
 			runner, err = NewRemoteCodexRunner(project, envVars, outputHandler, cfg, m.db, m.hub, decryptFunc)
+		} else if useAntigravityACP(project.Backend, project.BackendConfig) {
+			err = errAntigravityACPRemote
 		} else {
 			if remoteRunnerFactory == nil {
 				return fmt.Errorf("remote runner factory not set")
@@ -1057,6 +1070,12 @@ func (m *Manager) SetSessionModel(ctx context.Context, sessionID, model string, 
 			return nil, err
 		}
 	case BackendAntigravity:
+		if acpRunner, ok := rs.runner.(antigravitySettingsRunner); ok {
+			if err := acpRunner.SetModel(ctx, model); err != nil {
+				return nil, err
+			}
+			return m.persistSessionRuntimeMetadata(ctx, sessionID, model, "")
+		}
 		if !isAntigravityCLISession(rs.session) {
 			return nil, fmt.Errorf("%w: this Antigravity runtime cannot change model in an active session", ErrSessionSettingUnsupported)
 		}
@@ -1104,6 +1123,12 @@ func (m *Manager) SetSessionEffort(ctx context.Context, sessionID, effort string
 		return nil, fmt.Errorf("%w: Codex TUI does not expose a non-interactive effort command; use the app-server runtime", ErrSessionSettingUnsupported)
 	}
 
+	if acpRunner, ok := rs.runner.(antigravitySettingsRunner); ok {
+		if err := acpRunner.SetEffort(ctx, effort); err != nil {
+			return nil, err
+		}
+		return m.persistSessionRuntimeMetadata(ctx, sessionID, "", effort)
+	}
 	if BackendType(rs.session.Backend) != BackendClaudeCode && !isAntigravityCLISession(rs.session) {
 		return nil, fmt.Errorf("%w: backend %q cannot change effort in an active session", ErrSessionSettingUnsupported, rs.session.Backend)
 	}
@@ -1949,6 +1974,9 @@ func SetRemoteRunnerFactory(factory RemoteRunnerFactory) {
 
 func (m *Manager) StartRemoteSession(ctx context.Context, project *database.Project, envVars map[string]string, decryptFunc func(string, string) (string, error)) (*database.Session, error) {
 	backend := GetBackend(project.Backend)
+	if useAntigravityACP(project.Backend, project.BackendConfig) {
+		return nil, errAntigravityACPRemote
+	}
 	if remoteRunnerFactory == nil && !(backend.Type() == BackendCodex && useCodexAppServer(project.Backend, project.BackendConfig)) {
 		return nil, fmt.Errorf("remote runner factory not set")
 	}

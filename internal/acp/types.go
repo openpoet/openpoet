@@ -26,6 +26,9 @@ type ClientInfo struct {
 type ClientCapabilities struct {
 	FS       FSCapabilities `json:"fs"`
 	Terminal bool           `json:"terminal"`
+	// Elicitation advertises elicitation/create support ({"form":{}}); agy
+	// asks its ask_question forms through it.
+	Elicitation map[string]interface{} `json:"elicitation,omitempty"`
 }
 
 type FSCapabilities struct {

@@ -58,6 +58,13 @@ type AntigravityConfig struct {
 	// store in ACP mode, so concurrent `agy acp` processes do not resume (and
 	// cancel) each other's interrupted turns (t3code issue #43012).
 	IsolateSessions bool `json:"isolate_sessions"`
+	// AuthMethod is the ACP authenticate method: "oauth-personal" (the
+	// Google sign-in cached by an interactive `agy`), "gemini-api-key"
+	// (GEMINI_API_KEY in the service env), "oauth-business" or
+	// "agent-platform". Empty picks gemini-api-key when GEMINI_API_KEY is set
+	// and oauth-personal otherwise. agy chooses its credential source from it
+	// (t3code AntigravityAcpSupport.ts, authenticateEagerly).
+	AuthMethod string `json:"auth_method"`
 }
 
 func parseAntigravityConfig(raw string) AntigravityConfig {
@@ -75,6 +82,7 @@ func parseAntigravityConfig(raw string) AntigravityConfig {
 	cfg.ReasoningEffort = strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort))
 	cfg.Agent = strings.TrimSpace(cfg.Agent)
 	cfg.BinaryPath = strings.TrimSpace(cfg.BinaryPath)
+	cfg.AuthMethod = strings.TrimSpace(cfg.AuthMethod)
 	return cfg
 }
 
