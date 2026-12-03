@@ -297,6 +297,7 @@ func (m *Manager) StartSession(ctx context.Context, project *database.Project, e
 			m.hub.BroadcastSessionOutput(sessionID, data)
 			m.checkForNotificationTriggers(sessionID, data)
 		}
+		prepareAntigravityTempDir(backend, sessionID, envVars)
 		if useCodexAppServer(project.Backend, project.BackendConfig) {
 			runner, runnerErr = NewCodexRunner(project.Path, envVars, outputHandler, cfg, m.db, m.hub)
 		} else {
@@ -521,6 +522,7 @@ func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, 
 	}
 
 	if project.Type == "local" {
+		prepareAntigravityTempDir(backend, sessionID, envVars)
 		if useCodexAppServer(project.Backend, project.BackendConfig) {
 			runner, err = NewCodexRunner(project.Path, envVars, outputHandler, cfg, m.db, m.hub)
 		} else {
@@ -840,7 +842,7 @@ func (m *Manager) StopSession(ctx context.Context, sessionID string) error {
 	// Uses the same Ctrl+U → text → Enter sequence as the mobile input,
 	// with delays so the TUI processes each step.
 	backend := BackendType(rs.session.Backend)
-	if backend == BackendCopilot || backend == BackendClaudeCode {
+	if backend == BackendCopilot || backend == BackendClaudeCode || isAntigravityCLISession(rs.session) {
 		rs.runner.Write([]byte("\x15")) // Ctrl+U: clear current line
 		time.Sleep(50 * time.Millisecond)
 		rs.runner.Write([]byte("/exit"))
@@ -1054,6 +1056,16 @@ func (m *Manager) SetSessionModel(ctx context.Context, sessionID, model string, 
 		if err := m.SubmitLineToSession(sessionID, "/model "+model, textToEnterDelay); err != nil {
 			return nil, err
 		}
+	case BackendAntigravity:
+		if !isAntigravityCLISession(rs.session) {
+			return nil, fmt.Errorf("%w: this Antigravity runtime cannot change model in an active session", ErrSessionSettingUnsupported)
+		}
+		// agy TUI: "/model <slug>". The SessionStart/next hook reports the
+		// model agy really runs (modelName), so this is the requested one.
+		if err := m.SubmitLineToSession(sessionID, "/model "+model, textToEnterDelay); err != nil {
+			return nil, err
+		}
+		return m.persistSessionRequestedModel(ctx, sessionID, model)
 	default:
 		return nil, fmt.Errorf("%w: backend %q cannot change model in an active session", ErrSessionSettingUnsupported, rs.session.Backend)
 	}
@@ -1092,7 +1104,7 @@ func (m *Manager) SetSessionEffort(ctx context.Context, sessionID, effort string
 		return nil, fmt.Errorf("%w: Codex TUI does not expose a non-interactive effort command; use the app-server runtime", ErrSessionSettingUnsupported)
 	}
 
-	if BackendType(rs.session.Backend) != BackendClaudeCode {
+	if BackendType(rs.session.Backend) != BackendClaudeCode && !isAntigravityCLISession(rs.session) {
 		return nil, fmt.Errorf("%w: backend %q cannot change effort in an active session", ErrSessionSettingUnsupported, rs.session.Backend)
 	}
 	if err := m.SubmitLineToSession(sessionID, "/effort "+effort, textToEnterDelay); err != nil {
@@ -1648,6 +1660,8 @@ func (m *Manager) monitorSession(sessionID string, rs *runningSession) {
 	delete(m.sessions, sessionID)
 	m.mu.Unlock()
 	claudeEffortLastScan.Delete(sessionID)
+	cleanupAntigravityTempDir(rs.session, sessionID)
+	m.agyPrompts.take(sessionID)
 	if m.attention != nil {
 		m.attention.Forget(sessionID)
 	}
