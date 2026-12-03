@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Google Antigravity backend** (`antigravity`, the `agy` CLI), with two
+  runtimes chosen in `backend_config.runtime`:
+  - `cli` (default): the native `agy` terminal app. OpenPoet syncs
+    `AGENTS.md`, `.agents/skills`, `.agents/hooks.json` (a bridge that turns
+    agy hooks into OpenPoet events: turn start/stop, prompts, tools, the
+    conflict gate, the task context injected at SessionStart) and
+    `.agents/mcp_config.json` (launchers that read the session's MCP servers
+    from the environment through `openpoet mcp-exec`, so no secret is written
+    to the workspace). Model and effort change live through `/model` and
+    `/effort`; reopen resumes the agy conversation.
+  - `acp`: OpenPoet drives `agy acp` over the Agent Client Protocol (new
+    agent-agnostic client in `internal/acp`), locally or over SSH, with the
+    structured view, the slash palette, approvals and agy's questions and
+    forms in OpenPoet modals, live model/effort/mode, plans, usage, a stored
+    transcript, resume, cancel and an inactivity watchdog.
+  - Model catalog from `agy models`, a settings panel in the project form,
+    session defaults, and badges. Sign in once on the host with `agy`, or set
+    `GEMINI_API_KEY` in the service environment with `auth_method`
+    `gemini-api-key`.
+
 - **Markdown artifacts**: an artifact version can be markdown instead of HTML
   (`markdown` / `markdown_path` on `openpoet_create_artifact` and
   `openpoet_update_artifact`, and on the REST routes). The source is stored as
