@@ -1288,6 +1288,21 @@ func (h *HookHandler) HandlePreToolUseGate(w http.ResponseWriter, r *http.Reques
 	rawBody, _ := io.ReadAll(r.Body)
 	var hookEvent map[string]interface{}
 	_ = json.Unmarshal(normalizeUTF8Body(rawBody), &hookEvent)
+	deny, reason := h.preToolUseVerdict(r.Context(), sessionID, hookEvent)
+	out := preToolUseHookOutput{HookEventName: "PreToolUse"}
+	if deny {
+		out.PermissionDecision = "deny" // allow stays neutral (omitted) — see the type
+		out.PermissionDecisionReason = reason
+	}
+	respondJSON(w, http.StatusOK, preToolUseGateOutput{HookSpecificOutput: out})
+}
+
+// preToolUseVerdict feeds a Claude-shaped PreToolUse event to the conflict
+// radar and asks the opt-in gate for a verdict (fail-open: allow).
+func (h *HookHandler) preToolUseVerdict(ctx context.Context, sessionID string, hookEvent map[string]interface{}) (bool, string) {
+	if hookEvent == nil {
+		hookEvent = map[string]interface{}{}
+	}
 	toolName, _ := hookEvent["tool_name"].(string)
 	toolInput, _ := hookEvent["tool_input"].(map[string]interface{})
 
@@ -1301,7 +1316,7 @@ func (h *HookHandler) HandlePreToolUseGate(w http.ResponseWriter, r *http.Reques
 
 	deny, reason := false, ""
 	if h.GatePreToolUse != nil {
-		deny, reason = h.GatePreToolUse(r.Context(), sessionID, toolName, toolInput)
+		deny, reason = h.GatePreToolUse(ctx, sessionID, toolName, toolInput)
 	}
 	// A denied call never runs, so it is not left pending.
 	if deny {
@@ -1309,12 +1324,7 @@ func (h *HookHandler) HandlePreToolUseGate(w http.ResponseWriter, r *http.Reques
 	} else {
 		h.noteHookEvent(sessionID, "PreToolUse", hookEvent)
 	}
-	out := preToolUseHookOutput{HookEventName: "PreToolUse"}
-	if deny {
-		out.PermissionDecision = "deny" // allow stays neutral (omitted) — see the type
-		out.PermissionDecisionReason = reason
-	}
-	respondJSON(w, http.StatusOK, preToolUseGateOutput{HookSpecificOutput: out})
+	return deny, reason
 }
 
 // HandleEvent handles POST /api/hooks/event
@@ -1345,7 +1355,14 @@ func (h *HookHandler) HandleEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	emittedAt := hookEventEmittedAt(r)
-	backend := r.Header.Get("X-Backend")
+	h.applyHookEvent(sessionID, r.Header.Get("X-Backend"), hookEvent, emittedAt)
+	w.WriteHeader(http.StatusOK)
+}
+
+// applyHookEvent applies one hook event in the Claude Code shape: it is the
+// body of HandleEvent, shared with backends whose bridge posts another shape
+// that the server translates first (Antigravity, HandleAntigravityHook).
+func (h *HookHandler) applyHookEvent(sessionID, backend string, hookEvent map[string]interface{}, emittedAt int64) {
 	if backend != "" {
 		hookEvent["backend"] = backend
 	}
@@ -1372,7 +1389,7 @@ func (h *HookHandler) HandleEvent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Normalize Copilot/ACP event names to Claude Code equivalents
-	if r.Header.Get("X-Backend") == "copilot" || r.Header.Get("X-Backend") == "acp" {
+	if backend == "copilot" || backend == "acp" {
 		eventName = normalizeCopilotEventName(eventName)
 		hookEvent["hook_event_name"] = eventName
 	}
@@ -1552,8 +1569,6 @@ func (h *HookHandler) HandleEvent(w http.ResponseWriter, r *http.Request) {
 		}
 		h.wakePromptWaiters(sessionID)
 	}
-
-	w.WriteHeader(http.StatusOK)
 }
 
 // observeSessionInput attributes each prompt the agent accepts: Claude Code's

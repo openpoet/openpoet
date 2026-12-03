@@ -1083,7 +1083,8 @@ func main() {
 		r.Post("/hooks/permission", hookHandler.HandlePermission)
 		r.Post("/hooks/permission/{sessionId}/respond", hookHandler.HandlePermissionRespond)
 		r.Post("/hooks/event", hookHandler.HandleEvent)
-		r.Post("/hooks/pretooluse", hookHandler.HandlePreToolUseGate) // Phase 5 synchronous gate
+		r.Post("/hooks/pretooluse", hookHandler.HandlePreToolUseGate)   // Phase 5 synchronous gate
+		r.Post("/hooks/antigravity", hookHandler.HandleAntigravityHook) // agy CLI hooks bridge
 		r.Get("/hooks/pending/{sessionId}", hookHandler.HandleGetPending)
 		r.Post("/hooks/task-notification/{sessionId}/respond", hookHandler.HandleTaskNotificationRespond)
 

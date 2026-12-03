@@ -149,9 +149,10 @@ func validateUIActionManifest(t *testing.T, manifest uiActionManifest) (map[stri
 	// (artifacts.create/update/update_meta); 134 with the three artifact
 	// annotation mutations (create/resolve/reopen); 136 with the two artifact
 	// answer mutations (answers.save/withdraw); 137 with artifacts.patch; 138
-	// with artifacts.annotations.send ("Send to agent").
-	if implemented != 138 || internal != 3 {
-		t.Errorf("manifest convergence = %d implemented/%d internal, want 138/3", implemented, internal)
+	// with artifacts.annotations.send ("Send to agent"). Internal transports:
+	// 4 with hooks.ingest_antigravity (the agy CLI hook bridge).
+	if implemented != 138 || internal != 4 {
+		t.Errorf("manifest convergence = %d implemented/%d internal, want 138/4", implemented, internal)
 	}
 	allowlist := make(map[string]struct{}, len(manifest.Allowlist))
 	for _, item := range manifest.Allowlist {
