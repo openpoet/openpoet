@@ -47,6 +47,10 @@ func (r *AntigravityACPRunner) handleRequest(id json.RawMessage, method string, 
 	case "elicitation/create", "session/elicitation":
 		r.handleElicitation(conn, id, params)
 	case "fs/read_text_file":
+		if r.remote {
+			_ = conn.RespondError(id, -32601, "file reads are not offered over SSH")
+			return
+		}
 		result, err := agyReadTextFile(params)
 		if err != nil {
 			_ = conn.RespondError(id, -32002, err.Error())
@@ -990,10 +994,11 @@ func (r *AntigravityACPRunner) HandleCodexCommand(ctx context.Context, data json
 		return nil, fmt.Errorf("invalid command request: %w", err)
 	}
 	var p struct {
-		Text   string `json:"text"`
-		Model  string `json:"model"`
-		Effort string `json:"effort"`
-		Mode   string `json:"mode"`
+		Text            string `json:"text"`
+		Model           string `json:"model"`
+		Effort          string `json:"effort"`
+		ReasoningEffort string `json:"reasoningEffort"`
+		Mode            string `json:"mode"`
 	}
 	if len(req.Params) > 0 {
 		_ = json.Unmarshal(req.Params, &p)
@@ -1018,11 +1023,24 @@ func (r *AntigravityACPRunner) HandleCodexCommand(ctx context.Context, data json
 	case "model/list":
 		return r.modelList(), nil
 	case "model/set", "session/model/set":
-		if err := r.SetModel(ctx, p.Model); err != nil {
+		model, effort := strings.TrimSpace(p.Model), strings.TrimSpace(p.ReasoningEffort)
+		if model == "" || model == "default" {
+			// Back to the session's configured model (and effort).
+			model, effort = r.agy.Model, r.agy.ReasoningEffort
+			if model == "" {
+				return nil, fmt.Errorf("%w: this session was started without a model setting", ErrInvalidSessionSetting)
+			}
+		}
+		if err := r.SetModel(ctx, model); err != nil {
 			return nil, err
 		}
-		model, effort, _ := r.currentSettings()
-		return map[string]interface{}{"model": model, "reasoningEffort": effort, "state": r.stateSnapshot()}, nil
+		if effort != "" {
+			if err := r.SetEffort(ctx, effort); err != nil {
+				return nil, err
+			}
+		}
+		current, currentEffort, _ := r.currentSettings()
+		return map[string]interface{}{"model": current, "reasoningEffort": currentEffort, "state": r.stateSnapshot()}, nil
 	case "session/effort/set":
 		if err := r.SetEffort(ctx, p.Effort); err != nil {
 			return nil, err
@@ -1129,7 +1147,26 @@ func (r *AntigravityACPRunner) stateSnapshot() map[string]interface{} {
 		"contextUsed":            r.contextUsed,
 		"contextSize":            r.contextSize,
 		"availableCommands":      append([]agyCommand(nil), r.commands...),
+		"availableModes":         r.availableModesLocked(),
 		"activeProcessCount":     0,
 		"activeCommandProcesses": []interface{}{},
 	}
+}
+
+// availableModesLocked lists agy's modes from the mode config option, else
+// from the session's modes; r.mu is held.
+func (r *AntigravityACPRunner) availableModesLocked() []map[string]string {
+	out := []map[string]string{}
+	if opt, ok := acp.FindConfigOption(r.configOptions, "", "mode"); ok {
+		for _, v := range opt.Values() {
+			out = append(out, map[string]string{"id": v.Value, "name": v.Name, "description": v.Description})
+		}
+		return out
+	}
+	if r.modes != nil {
+		for _, m := range r.modes.AvailableModes {
+			out = append(out, map[string]string{"id": m.ID, "name": m.Name})
+		}
+	}
+	return out
 }

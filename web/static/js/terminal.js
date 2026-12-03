@@ -284,6 +284,7 @@ class TerminalManager {
             sessionId,
             backend: sessionMeta?.backend || window.app?.sessions?.find?.(s => s.id === sessionId)?.backend || '',
             codexRuntime: sessionMeta?.codex_runtime || window.app?.sessions?.find?.(s => s.id === sessionId)?.codex_runtime || '',
+            harness: sessionMeta?.harness || window.app?.sessions?.find?.(s => s.id === sessionId)?.harness || '',
             isRemote: window.app?._isRemoteSession?.(sessionId) || false
         });
         if (this.isCodexAppServerSession(sessionId)) {
@@ -1465,11 +1466,20 @@ class TerminalManager {
         }
     }
 
+    // A session served by a structured runner (Codex app-server or
+    // Antigravity over ACP): the terminal and the structured view speak the
+    // codex_command protocol to it.
     isCodexAppServerSession(sessionId) {
+        if (this.isAntigravityACPSession(sessionId)) return true;
         const termData = this.terminals.get(sessionId);
         if (!termData || termData.backend !== 'codex') return false;
         const runtime = String(termData.codexRuntime || '').trim().toLowerCase().replace(/_/g, '-');
         return runtime === 'app-server' || runtime === 'appserver';
+    }
+
+    isAntigravityACPSession(sessionId) {
+        const termData = this.terminals.get(sessionId);
+        return !!termData && termData.backend === 'antigravity' && /\/acp$/i.test(String(termData.harness || '').trim());
     }
 
     _handleCodexSlashInput(sessionId, data) {
@@ -1916,6 +1926,13 @@ class CodexSlashPalette {
         this.selectedEffort = '';
         this.searchTimer = null;
         this.boundKeydown = (event) => this.handleKeydown(event);
+        this.agyRootCommands = [
+            { id: 'help', label: '/help', description: 'Show OpenPoet and Antigravity slash commands' },
+            { id: 'status', label: '/status', description: 'Show the Antigravity conversation, model, effort and mode' },
+            { id: 'model', label: '/model', description: 'Choose model and thinking level' },
+            { id: 'mode', label: '/mode', description: 'Choose the Antigravity mode (default, accept edits, plan...)' },
+            { id: 'stop', label: '/stop', description: 'Cancel the running Antigravity turn' }
+        ];
         this.rootCommands = [
             { id: 'help', label: '/help', description: 'Show the slash commands supported by OpenPoet' },
             { id: 'status', label: '/status', description: 'Show Codex session, thread, model, and permission status' },
@@ -1951,7 +1968,7 @@ class CodexSlashPalette {
         this.sessionId = sessionId;
         this.mode = 'root';
         this.query = '';
-        this.items = [...this.rootCommands];
+        this.items = [...this.currentRootCommands()];
         this.selected = 0;
         this.loading = false;
         this.error = '';
@@ -2044,7 +2061,7 @@ class CodexSlashPalette {
     refreshItems() {
         if (this.mode === 'root') {
             const q = this.query.toLowerCase();
-            this.items = this.rootCommands.filter(item =>
+            this.items = this.currentRootCommands().filter(item =>
                 item.label.toLowerCase().includes(q) || item.description.toLowerCase().includes(q)
             );
             this.selected = 0;
@@ -2097,6 +2114,11 @@ class CodexSlashPalette {
                 await this.applyResume(item.id);
             } else if (this.mode === 'confirm') {
                 await this.applyConfirmation(item);
+            } else if (this.mode === 'agy-mode') {
+                this.loading = true;
+                this.render();
+                await this.manager.requestCodexCommand(this.sessionId, 'mode/set', { mode: item.id });
+                this.finish(`Mode set to ${item.label}`);
             }
         } catch (err) {
             this.error = err?.message || String(err);
@@ -2105,9 +2127,72 @@ class CodexSlashPalette {
         }
     }
 
+    isAgy() {
+        return !!this.sessionId && this.manager.isAntigravityACPSession(this.sessionId);
+    }
+
+    // Antigravity sessions get OpenPoet's commands plus the ones agy
+    // announced (available_commands_update), which run as prompts.
+    currentRootCommands() {
+        if (!this.isAgy()) return this.rootCommands;
+        const state = this.manager._codexState.get(this.sessionId) || {};
+        const native = (Array.isArray(state.availableCommands) ? state.availableCommands : [])
+            .filter(cmd => cmd && cmd.name && !this.agyRootCommands.some(item => item.id === cmd.name))
+            .map(cmd => ({
+                id: `agy:${cmd.name}`,
+                label: `/${cmd.name}`,
+                description: cmd.description || 'Antigravity command',
+                meta: cmd.hint || 'agy',
+                command: cmd
+            }));
+        return [...this.agyRootCommands, ...native];
+    }
+
+    async runAgyCommand(cmd) {
+        if (cmd.hint) {
+            // The command takes an argument: leave "/name " on the input line.
+            this.close();
+            this.manager.sendInputToSession(this.sessionId, `/${cmd.name} `);
+            this.manager.focus();
+            return;
+        }
+        this.loading = true;
+        this.render();
+        await this.manager.requestCodexCommand(this.sessionId, 'input/send', { text: `/${cmd.name}` });
+        this.finish(`/${cmd.name} sent`);
+    }
+
+    async loadModes() {
+        this.mode = 'agy-mode';
+        this.title = 'Choose Mode';
+        this.query = '';
+        const state = this.manager._codexState.get(this.sessionId) || {};
+        const modes = Array.isArray(state.availableModes) && state.availableModes.length
+            ? state.availableModes
+            : [{ id: 'default' }, { id: 'accept-edits' }, { id: 'plan' }];
+        this.sourceItems = modes.map(mode => ({
+            id: mode.id,
+            label: mode.name || mode.id,
+            description: mode.description || '',
+            meta: mode.id === state.mode ? 'current' : ''
+        }));
+        this.items = [...this.sourceItems];
+        this.selected = 0;
+        this.render();
+    }
+
     async openCommand(commandId) {
         this.query = '';
         this.error = '';
+        const item = this.items[this.selected];
+        if (item?.command && String(commandId).startsWith('agy:')) {
+            await this.runAgyCommand(item.command);
+            return;
+        }
+        if (commandId === 'mode') {
+            await this.loadModes();
+            return;
+        }
         if (commandId === 'help') {
             await this.runHelp();
         } else if (commandId === 'model') {
@@ -2349,8 +2434,9 @@ class CodexSlashPalette {
     }
 
     finish(message) {
+        const agent = this.isAgy() ? 'Antigravity' : 'Codex';
         this.close();
-        window.app?.showToast?.('Codex', message, 'success');
+        window.app?.showToast?.(agent, message, 'success');
         this.manager.focus();
     }
 

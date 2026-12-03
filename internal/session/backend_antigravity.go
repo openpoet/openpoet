@@ -168,8 +168,8 @@ func (b *AntigravityBackend) buildACPArgs(cfg *SessionConfig, ac AntigravityConf
 }
 
 func (b *AntigravityBackend) BuildEnvVars(cfg *SessionConfig) map[string]string {
+	ac := parseAntigravityConfig(cfg.BackendConfig)
 	env := map[string]string{
-		"OPENPOET_HOOK_URL":   "http://" + cfg.ServerAddr,
 		"OPENPOET_SESSION_ID": cfg.SessionID,
 		"OPENPOET_BIN":        cfg.ExecPath,
 		// The session must keep the binary it started with; agy updates
@@ -183,14 +183,22 @@ func (b *AntigravityBackend) BuildEnvVars(cfg *SessionConfig) map[string]string 
 	if cfg.ServerAddr != "" {
 		env["OPENPOET_API_URL"] = "http://" + cfg.ServerAddr
 	}
-	ac := parseAntigravityConfig(cfg.BackendConfig)
+	// The workspace hooks reach OpenPoet only in the CLI runtime. Over ACP
+	// the runner reports turns, tools and approvals itself; agy may still run
+	// .agents/hooks.json, and without a hook URL the bridge answers neutrally
+	// instead of reporting every event twice.
+	if ac.Runtime == AntigravityRuntimeCLI {
+		env["OPENPOET_HOOK_URL"] = "http://" + cfg.ServerAddr
+	}
 	if ac.BinaryPath != "" {
 		env["OPENPOET_BACKEND_BINARY"] = expandCodexHome(ac.BinaryPath)
 	}
-	if ac.Runtime == AntigravityRuntimeCLI && ac.EnableMCP && strings.TrimSpace(cfg.MCPConfigJSON) != "" {
+	if ac.EnableMCP && strings.TrimSpace(cfg.MCPConfigJSON) != "" {
 		// The workspace .agents/mcp_config.json launches each server through
 		// `openpoet mcp-exec <name>`, which reads the session's servers from
-		// here: secrets and session values stay out of the shared file.
+		// here: secrets and session values stay out of the shared file. The
+		// ACP runtime passes the same servers in session/new too; whichever
+		// agy uses runs the real servers.
 		env[antigravityMCPConfigEnv] = cfg.MCPConfigJSON
 	}
 	applySessionTokenEnv(env, cfg)

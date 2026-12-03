@@ -1234,6 +1234,7 @@ class OpenPoet {
                     ${project.backend === 'acp' ? '<span class="badge badge-acp">ACP</span>' : ''}
                     ${project.backend === 'codex' ? '<span class="badge badge-codex">Codex</span>' : ''}
                     ${project.backend === 'opencode' ? '<span class="badge badge-opencode">OpenCode</span>' : ''}
+                    ${project.backend === 'antigravity' ? '<span class="badge badge-antigravity">Antigravity</span>' : ''}
                     <span class="badge badge-${project.type}">${project.type}</span>
                 </div>
                 ${tagChips ? `<div class="card-tags">${tagChips}</div>` : ''}
@@ -3806,10 +3807,12 @@ class OpenPoet {
         const isACP = session.backend === 'acp';
         const isCodex = session.backend === 'codex';
         const isOpenCode = session.backend === 'opencode';
+        const isAntigravity = session.backend === 'antigravity';
         const backendBadge = isCopilot ? '<span class="badge badge-copilot" style="margin-left:4px;">Copilot</span>'
             : isACP ? '<span class="badge badge-acp" style="margin-left:4px;">ACP</span>'
             : isCodex ? '<span class="badge badge-codex" style="margin-left:4px;">Codex</span>'
-            : isOpenCode ? '<span class="badge badge-opencode" style="margin-left:4px;">OpenCode</span>' : '';
+            : isOpenCode ? '<span class="badge badge-opencode" style="margin-left:4px;">OpenCode</span>'
+            : isAntigravity ? '<span class="badge badge-antigravity" style="margin-left:4px;">Antigravity</span>' : '';
 
         return `
             <div class="session-card" onclick="app.openTerminal('${session.id}')">
@@ -6652,6 +6655,85 @@ class OpenPoet {
         `;
     }
 
+    _renderAntigravityBackendConfig(config = {}, visible = false) {
+        const runtime = String(config.runtime || '').toLowerCase() === 'acp' ? 'acp' : 'cli';
+        const mode = config.mode || '';
+        const authMethod = config.auth_method || '';
+        const enableMCP = config.enable_mcp !== false;
+        return `
+            <div id="antigravity-backend-config" class="backend-config-panel ${visible ? '' : 'hidden'}">
+                <div class="backend-config-header">
+                    <div>
+                        <div class="backend-config-title">Antigravity Settings</div>
+                        <div class="backend-config-subtitle">CLI runs the agy terminal app with OpenPoet hooks; ACP is driven by OpenPoet over the Agent Client Protocol (local projects). OpenPoet syncs AGENTS.md, .agents/skills, hooks and MCP config. Sign in once on the host with <code>agy</code>.</div>
+                    </div>
+                </div>
+                <div class="backend-config-grid">
+                    <div class="form-group">
+                        <label class="form-label">Runtime</label>
+                        <select class="form-select" name="antigravity_runtime">
+                            ${this._codexOption('cli', runtime, 'Native agy CLI (terminal)')}
+                            ${this._codexOption('acp', runtime, 'OpenPoet Terminal + Modals (ACP)')}
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">agy Binary</label>
+                        <input type="text" class="form-input" name="antigravity_binary_path" value="${this.escapeHtml(config.binary_path || '')}" placeholder="agy">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Model</label>
+                        ${this._modelPickerHTML('antigravity_model', config.model, 'Global default', 'antigravity', { backend: 'antigravity' })}
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Reasoning Effort</label>
+                        ${this._effortSelectHTML('antigravity_reasoning_effort', config.reasoning_effort || '', 'antigravity', 'antigravity_model', { backend: 'antigravity' })}
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Mode</label>
+                        <select class="form-select" name="antigravity_mode">
+                            ${this._codexOption('', mode, 'agy Default (asks before acting)')}
+                            ${this._codexOption('accept-edits', mode, 'Accept Edits')}
+                            ${this._codexOption('auto', mode, 'Auto')}
+                            ${this._codexOption('plan', mode, 'Plan')}
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Agent</label>
+                        <input type="text" class="form-input" name="antigravity_agent" value="${this.escapeHtml(config.agent || '')}" placeholder="Default agent">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Sign-in (ACP)</label>
+                        <select class="form-select" name="antigravity_auth_method">
+                            ${this._codexOption('', authMethod, 'Automatic')}
+                            ${this._codexOption('oauth-personal', authMethod, 'Google account')}
+                            ${this._codexOption('gemini-api-key', authMethod, 'GEMINI_API_KEY (service env)')}
+                            ${this._codexOption('oauth-business', authMethod, 'Gemini Enterprise')}
+                            ${this._codexOption('agent-platform', authMethod, 'Agent Platform')}
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-checkbox">
+                            <input type="checkbox" name="antigravity_enable_mcp" ${enableMCP ? 'checked' : ''}>
+                            <span>Give agy the OpenPoet MCP servers</span>
+                        </label>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-checkbox">
+                            <input type="checkbox" name="antigravity_sandbox" ${config.sandbox ? 'checked' : ''}>
+                            <span>Run agy with --sandbox</span>
+                        </label>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-checkbox">
+                            <input type="checkbox" name="antigravity_auto_approve" ${config.auto_approve ? 'checked' : ''}>
+                            <span>Skip agy permission prompts</span>
+                        </label>
+                    </div>
+                </div>
+            </div>
+        `;
+    }
+
     _renderOpenCodeBackendConfig(config = {}, visible = false) {
         const enableMCP = config.enable_mcp !== false;
         const permissionMode = config.permission_mode || '';
@@ -6874,11 +6956,13 @@ class OpenPoet {
                         <option value="acp" ${selectedBackend === 'acp' ? 'selected' : ''}>Copilot ACP</option>
                         <option value="codex" ${selectedBackend === 'codex' ? 'selected' : ''}>OpenAI Codex</option>
                         <option value="opencode" ${selectedBackend === 'opencode' ? 'selected' : ''}>OpenCode</option>
+                        <option value="antigravity" ${selectedBackend === 'antigravity' ? 'selected' : ''}>Google Antigravity</option>
                     </select>
                 </div>
 				${this._renderClaudeBackendConfig(backendConfig, selectedBackend === 'claude_code')}
                 ${this._renderCodexBackendConfig(backendConfig, selectedBackend === 'codex')}
                 ${this._renderOpenCodeBackendConfig(backendConfig, selectedBackend === 'opencode')}
+                ${this._renderAntigravityBackendConfig(backendConfig, selectedBackend === 'antigravity')}
                 <div class="form-group">
                     <label class="form-label">Tags</label>
                     <div id="project-tag-select" class="tag-select-container">
@@ -7107,6 +7191,7 @@ class OpenPoet {
         if (openCodeConfig) {
             openCodeConfig.classList.toggle('hidden', backend !== 'opencode');
         }
+        document.getElementById('antigravity-backend-config')?.classList.toggle('hidden', backend !== 'antigravity');
 		this.onClaudeProviderChange();
         this.updateProjectBackendAvailability();
     }
@@ -7195,6 +7280,28 @@ class OpenPoet {
                 ['model', 'opencode_model'],
                 ['agent', 'opencode_agent'],
                 ['permission_mode', 'opencode_permission_mode']
+            ];
+            for (const [configKey, formKey] of optionalFields) {
+                const value = this._trimFormValue(formData, formKey);
+                if (value) config[configKey] = value;
+            }
+            return JSON.stringify(config);
+        }
+
+        if (backend === 'antigravity') {
+            const config = {
+                runtime: this._trimFormValue(formData, 'antigravity_runtime') || 'cli',
+                enable_mcp: formData.get('antigravity_enable_mcp') === 'on',
+                sandbox: formData.get('antigravity_sandbox') === 'on',
+                auto_approve: formData.get('antigravity_auto_approve') === 'on'
+            };
+            const optionalFields = [
+                ['binary_path', 'antigravity_binary_path'],
+                ['model', 'antigravity_model'],
+                ['reasoning_effort', 'antigravity_reasoning_effort'],
+                ['mode', 'antigravity_mode'],
+                ['agent', 'antigravity_agent'],
+                ['auth_method', 'antigravity_auth_method']
             ];
             for (const [configKey, formKey] of optionalFields) {
                 const value = this._trimFormValue(formData, formKey);
@@ -9234,6 +9341,7 @@ class OpenPoet {
             { backend: 'claude_code', label: 'Claude Code', harness: 'claude_code', effort: true },
             { backend: 'codex', label: 'Codex', harness: 'codex', effort: true },
             { backend: 'opencode', label: 'OpenCode', harness: 'opencode', effort: false },
+            { backend: 'antigravity', label: 'Antigravity', harness: 'antigravity', effort: true },
         ];
         const body = rows.map(row => `
             <div class="session-defaults-row">

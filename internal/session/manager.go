@@ -543,7 +543,7 @@ func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, 
 		if backend.Type() == BackendCodex && useCodexAppServer(project.Backend, project.BackendConfig) {
 			runner, err = NewRemoteCodexRunner(project, envVars, outputHandler, cfg, m.db, m.hub, decryptFunc)
 		} else if useAntigravityACP(project.Backend, project.BackendConfig) {
-			err = errAntigravityACPRemote
+			runner, err = NewRemoteAntigravityACPRunner(project, envVars, outputHandler, cliArgs, cfg, m.db, m.hub, decryptFunc)
 		} else {
 			if remoteRunnerFactory == nil {
 				return fmt.Errorf("remote runner factory not set")
@@ -1974,10 +1974,9 @@ func SetRemoteRunnerFactory(factory RemoteRunnerFactory) {
 
 func (m *Manager) StartRemoteSession(ctx context.Context, project *database.Project, envVars map[string]string, decryptFunc func(string, string) (string, error)) (*database.Session, error) {
 	backend := GetBackend(project.Backend)
-	if useAntigravityACP(project.Backend, project.BackendConfig) {
-		return nil, errAntigravityACPRemote
-	}
-	if remoteRunnerFactory == nil && !(backend.Type() == BackendCodex && useCodexAppServer(project.Backend, project.BackendConfig)) {
+	structuredRemote := (backend.Type() == BackendCodex && useCodexAppServer(project.Backend, project.BackendConfig)) ||
+		useAntigravityACP(project.Backend, project.BackendConfig)
+	if remoteRunnerFactory == nil && !structuredRemote {
 		return nil, fmt.Errorf("remote runner factory not set")
 	}
 	sessionID := uuid.New().String()
@@ -2070,6 +2069,8 @@ func (m *Manager) StartRemoteSession(ctx context.Context, project *database.Proj
 	var err error
 	if backend.Type() == BackendCodex && useCodexAppServer(project.Backend, project.BackendConfig) {
 		runner, err = NewRemoteCodexRunner(project, envVars, outputHandler, cfg, m.db, m.hub, decryptFunc)
+	} else if useAntigravityACP(project.Backend, project.BackendConfig) {
+		runner, err = NewRemoteAntigravityACPRunner(project, envVars, outputHandler, cliArgs, cfg, m.db, m.hub, decryptFunc)
 	} else {
 		if backend.Type() == BackendCodex && cfg.MCPConfigJSON != "" {
 			envVars["OPENPOET_MCP_CONFIG_JSON"] = cfg.MCPConfigJSON

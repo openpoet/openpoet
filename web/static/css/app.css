@@ -648,6 +648,11 @@ body {
     color: var(--color-success);
 }
 
+.badge-antigravity {
+    background-color: rgba(var(--color-warning-rgb), 0.2);
+    color: var(--color-warning);
+}
+
 .badge-claude_code {
     background-color: rgba(var(--color-primary-rgb), 0.2);
     color: var(--color-primary);

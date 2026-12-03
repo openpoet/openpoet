@@ -130,17 +130,27 @@ func TestAntigravitySystemPromptIsTakenOnceByTheFirstCLIStart(t *testing.T) {
 	}
 }
 
-func TestAntigravityEnvCarriesSessionMCPConfigOnlyForCLI(t *testing.T) {
+func TestAntigravityEnvMCPConfigAndHookURLPerRuntime(t *testing.T) {
 	b := &AntigravityBackend{}
 	const mcp = `{"mcpServers":{"openpoet":{"command":"/opt/openpoet","args":["mcp-serve"]}}}`
-	if got := b.BuildEnvVars(&SessionConfig{BackendConfig: `{"runtime":"cli"}`, MCPConfigJSON: mcp})[antigravityMCPConfigEnv]; got != mcp {
-		t.Fatalf("cli env MCP config = %q", got)
+	cli := b.BuildEnvVars(&SessionConfig{ServerAddr: "127.0.0.1:8080", BackendConfig: `{"runtime":"cli"}`, MCPConfigJSON: mcp})
+	if cli[antigravityMCPConfigEnv] != mcp || cli["OPENPOET_HOOK_URL"] != "http://127.0.0.1:8080" {
+		t.Fatalf("cli env = %v", cli)
 	}
 	if _, ok := b.BuildEnvVars(&SessionConfig{BackendConfig: `{"runtime":"cli","enable_mcp":false}`, MCPConfigJSON: mcp})[antigravityMCPConfigEnv]; ok {
 		t.Fatal("enable_mcp=false must not expose the MCP config")
 	}
-	if _, ok := b.BuildEnvVars(&SessionConfig{BackendConfig: `{"runtime":"acp"}`, MCPConfigJSON: mcp})[antigravityMCPConfigEnv]; ok {
-		t.Fatal("ACP passes MCP servers in session/new, not the environment")
+	acpEnv := b.BuildEnvVars(&SessionConfig{ServerAddr: "127.0.0.1:8080", BackendConfig: `{"runtime":"acp"}`, MCPConfigJSON: mcp})
+	// The workspace launchers serve the real servers in ACP too.
+	if acpEnv[antigravityMCPConfigEnv] != mcp {
+		t.Fatalf("acp env MCP config = %q", acpEnv[antigravityMCPConfigEnv])
+	}
+	// The runner reports ACP events; the hook bridge must stay neutral.
+	if _, ok := acpEnv["OPENPOET_HOOK_URL"]; ok {
+		t.Fatal("ACP sessions must not give the workspace hook bridge a URL")
+	}
+	if acpEnv["OPENPOET_SESSION_ID"] == "" && acpEnv["OPENPOET_API_URL"] == "" {
+		t.Fatalf("acp env lost its session values: %v", acpEnv)
 	}
 }
 

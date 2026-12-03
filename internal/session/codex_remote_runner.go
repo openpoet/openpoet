@@ -187,9 +187,17 @@ func (r *RemoteCodexRunner) remoteAppServerCommand(client *ssh.Client, command s
 }
 
 func buildRemoteCodexPOSIXCommand(envVars map[string]string, workDir, command string) string {
+	return buildRemotePOSIXExecCommand(envVars, workDir, command, "codex", "Codex", []string{"app-server"})
+}
+
+// buildRemotePOSIXExecCommand is the `bash -c` script that runs a structured
+// agent (codex app-server, agy acp) over SSH: it loads the login profile so
+// user-installed binaries resolve, exports the session env, enters workDir
+// and execs command (defaultBinary when empty) with args.
+func buildRemotePOSIXExecCommand(envVars map[string]string, workDir, command, defaultBinary, displayName string, args []string) string {
 	command = strings.TrimSpace(command)
 	if command == "" {
-		command = "codex"
+		command = defaultBinary
 	}
 
 	var script strings.Builder
@@ -213,15 +221,20 @@ func buildRemoteCodexPOSIXCommand(envVars map[string]string, workDir, command st
 		script.WriteString(fmt.Sprintf("export %s=%s\n", k, shellQuote(envVars[k])))
 	}
 
-	script.WriteString(fmt.Sprintf("OPENPOET_CODEX_BIN=%s\n", shellQuote(command)))
+	binVar := "OPENPOET_" + strings.ToUpper(defaultBinary) + "_BIN"
+	script.WriteString(fmt.Sprintf("%s=%s\n", binVar, shellQuote(command)))
 	script.WriteString(fmt.Sprintf("cd %s\n", shellQuote(workDir)))
-	script.WriteString("if ! command -v \"$OPENPOET_CODEX_BIN\" >/dev/null 2>&1; then\n")
-	script.WriteString("  echo \"OpenPoet remote Codex error: codex not found for this non-interactive SSH shell.\" >&2\n")
-	script.WriteString("  echo \"Configure Codex Binary with an absolute remote path, or expose codex from ~/.profile, ~/.bash_profile, or ~/.bashrc.\" >&2\n")
+	script.WriteString(fmt.Sprintf("if ! command -v \"$%s\" >/dev/null 2>&1; then\n", binVar))
+	script.WriteString(fmt.Sprintf("  echo \"OpenPoet remote %s error: %s not found for this non-interactive SSH shell.\" >&2\n", displayName, defaultBinary))
+	script.WriteString(fmt.Sprintf("  echo \"Configure %s Binary with an absolute remote path, or expose %s from ~/.profile, ~/.bash_profile, or ~/.bashrc.\" >&2\n", displayName, defaultBinary))
 	script.WriteString("  echo \"PATH=$PATH\" >&2\n")
 	script.WriteString("  exit 127\n")
 	script.WriteString("fi\n")
-	script.WriteString("exec \"$OPENPOET_CODEX_BIN\" app-server\n")
+	script.WriteString(fmt.Sprintf("exec \"$%s\"", binVar))
+	for _, a := range args {
+		script.WriteString(" " + shellWord(a))
+	}
+	script.WriteString("\n")
 
 	return "bash -c " + shellQuote(script.String())
 }
@@ -325,3 +338,16 @@ func (r *RemoteCodexRunner) Wait() error { return r.inner.Wait() }
 func (r *RemoteCodexRunner) PID() int { return 0 }
 
 func (r *RemoteCodexRunner) Done() <-chan struct{} { return r.inner.Done() }
+
+// shellWord quotes a shell argument only when it needs it.
+func shellWord(s string) string {
+	if s == "" {
+		return "''"
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_./=:,@+", r)) {
+			return shellQuote(s)
+		}
+	}
+	return s
+}

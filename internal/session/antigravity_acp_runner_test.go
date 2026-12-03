@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"openpoet/internal/database"
 )
 
 // agyHarness runs an AntigravityACPRunner against the fake agent and a fake
@@ -203,7 +205,7 @@ func TestAgyACPStartNegotiatesAndAppliesSettings(t *testing.T) {
 	if env[0].(map[string]interface{})["name"] != "A" {
 		t.Fatalf("env must be sorted: %v", env)
 	}
-	if !strings.Contains(h.output(), "MCP servers over HTTP are not passed") {
+	if !strings.Contains(h.output(), "were not passed") {
 		t.Fatalf("skipped URL server not reported: %q", h.output())
 	}
 
@@ -543,5 +545,53 @@ func TestAgyReadTextFileRefusesRelativeAndHuge(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := agyReadTextFile(json.RawMessage(`{"path":"` + dir + `"}`)); err == nil {
 		t.Fatal("directory accepted")
+	}
+}
+
+func TestAgyACPRemoteRunnerKeepsLocalThingsLocal(t *testing.T) {
+	project := &database.Project{Path: "/home/dev/app"}
+	r, err := NewRemoteAntigravityACPRunner(project, map[string]string{
+		antigravityMCPConfigEnv: `{"mcpServers":{}}`,
+		"OPENPOET_SESSION_ID":   "s1",
+	}, nil, []string{"acp"}, &SessionConfig{SessionID: "s1"}, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.remote || r.launch == nil {
+		t.Fatal("remote runner must launch over SSH")
+	}
+	if _, ok := r.envVars[antigravityMCPConfigEnv]; ok {
+		t.Fatal("the MCP config (with secrets) must not reach the remote command line")
+	}
+	if r.envVars["OPENPOET_SESSION_ID"] != "s1" {
+		t.Fatalf("env = %v", r.envVars)
+	}
+}
+
+func TestAgyACPRemoteOffersNoFileReadsNorLocalMCP(t *testing.T) {
+	h := newAgyHarness(t, nil, func(cfg *SessionConfig, _ map[string]string) {
+		cfg.ExecPath = "/opt/openpoet"
+		cfg.MCPConfigJSON = `{"mcpServers":{"openpoet":{"command":"/opt/openpoet","args":["mcp-serve"]},"db":{"command":"db-mcp"}}}`
+	})
+	// Same fake agent, launched locally, but treated as remote.
+	h.runner.remote = true
+	h.runner.launch = launchLocalAgy
+	h.start()
+	init := h.sent("initialize")[0]["clientCapabilities"].(map[string]interface{})
+	if init["fs"].(map[string]interface{})["readTextFile"] != false {
+		t.Fatalf("remote sessions must not offer file reads: %v", init)
+	}
+	servers := h.sent("session/new")[0]["mcpServers"].([]interface{})
+	if len(servers) != 1 || servers[0].(map[string]interface{})["name"] != "db" {
+		t.Fatalf("servers = %v", servers)
+	}
+}
+
+func TestBuildRemotePOSIXExecCommandForAgy(t *testing.T) {
+	cmd := buildRemotePOSIXExecCommand(map[string]string{"OPENPOET_SESSION_ID": "s1"}, "/home/dev/app", "", "agy", "Antigravity", []string{"acp", "--agent", "my agent"})
+	for _, want := range []string{"OPENPOET_AGY_BIN=", "agy not found", "Configure Antigravity Binary", "exec \"$OPENPOET_AGY_BIN\" acp --agent", "my agent", "export OPENPOET_SESSION_ID="} {
+		if !strings.Contains(cmd, want) {
+			t.Fatalf("command lacks %q:\n%s", want, cmd)
+		}
 	}
 }

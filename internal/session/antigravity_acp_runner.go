@@ -51,7 +51,9 @@ type AntigravityACPRunner struct {
 	terminalMu sync.Mutex
 
 	mu                sync.Mutex
-	cmd               *exec.Cmd
+	launch            agyLauncher
+	remote            bool
+	proc              *agyProcess
 	stdin             io.WriteCloser
 	conn              *acp.Conn
 	ctx               context.Context
@@ -139,6 +141,10 @@ func NewAntigravityACPRunner(workDir string, envVars map[string]string, outputHa
 	if _, err := os.Stat(workDir); err != nil {
 		return nil, fmt.Errorf("work directory does not exist: %s", workDir)
 	}
+	return newAntigravityACPRunner(workDir, envVars, outputHandler, args, cfg, db, hub), nil
+}
+
+func newAntigravityACPRunner(workDir string, envVars map[string]string, outputHandler func([]byte), args []string, cfg *SessionConfig, db *database.DB, hub *websocket.Hub) *AntigravityACPRunner {
 	raw := ""
 	if cfg != nil {
 		raw = cfg.BackendConfig
@@ -161,31 +167,34 @@ func NewAntigravityACPRunner(workDir string, envVars map[string]string, outputHa
 		done:          make(chan struct{}),
 		asks:          make(map[string]*agyPendingAsk),
 		tools:         make(map[string]*agyToolState),
-	}, nil
+	}
 }
 
 // ---------------------------------------------------------------------------
 // Runner interface
 
-func (r *AntigravityACPRunner) Start(ctx context.Context) error {
-	r.mu.Lock()
-	if r.initialized || r.cmd != nil {
-		r.mu.Unlock()
-		return nil
-	}
-	runCtx, cancel := context.WithCancel(context.Background())
-	r.ctx, r.cancel = runCtx, cancel
-	r.mu.Unlock()
+// agyProcess is a running `agy acp`, local or over SSH.
+type agyProcess struct {
+	stdin  io.WriteCloser
+	stdout io.Reader
+	stderr io.Reader
+	wait   func() error
+	// signal sends SIGTERM/SIGKILL to agy and what it started.
+	signal func(sig syscall.Signal)
+	pid    int
+	// cleanup releases what the launch holds (the SSH connection).
+	cleanup func()
+}
 
+// agyLauncher starts agy; label names it in the startup message.
+type agyLauncher func(r *AntigravityACPRunner) (proc *agyProcess, label string, err error)
+
+func launchLocalAgy(r *AntigravityACPRunner) (*agyProcess, string, error) {
 	binary, err := r.resolveBinaryPath()
 	if err != nil {
 		r.write([]byte((&AntigravityBackend{}).NotFoundMessage()))
-		close(r.done)
-		return err
+		return nil, "", err
 	}
-	r.write([]byte(fmt.Sprintf("\x1b[90mStarting Antigravity (ACP) from: %s\r\nWorking directory: %s\x1b[0m\r\n\r\n", binary, r.workDir)))
-	r.loadPersistedTranscript(ctx)
-
 	cmd := exec.Command(binary, r.args...)
 	cmd.Dir = r.workDir
 	cmd.Env = r.buildEnv()
@@ -193,33 +202,69 @@ func (r *AntigravityACPRunner) Start(ctx context.Context) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		close(r.done)
-		return fmt.Errorf("agy stdin: %w", err)
+		return nil, "", fmt.Errorf("agy stdin: %w", err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		close(r.done)
-		return fmt.Errorf("agy stdout: %w", err)
+		return nil, "", fmt.Errorf("agy stdout: %w", err)
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		close(r.done)
-		return fmt.Errorf("agy stderr: %w", err)
+		return nil, "", fmt.Errorf("agy stderr: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
-		close(r.done)
-		return fmt.Errorf("start agy acp: %w", err)
+		return nil, "", fmt.Errorf("start agy acp: %w", err)
 	}
-	conn := acp.NewConn(stdout, stdin, acp.Handler{
+	return &agyProcess{
+		stdin: stdin, stdout: stdout, stderr: stderr,
+		wait: cmd.Wait,
+		signal: func(sig syscall.Signal) {
+			if err := syscall.Kill(-cmd.Process.Pid, sig); err != nil {
+				_ = cmd.Process.Signal(sig)
+			}
+		},
+		pid: cmd.Process.Pid,
+	}, binary, nil
+}
+
+func (r *AntigravityACPRunner) Start(ctx context.Context) error {
+	r.mu.Lock()
+	if r.initialized || r.proc != nil {
+		r.mu.Unlock()
+		return nil
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	r.ctx, r.cancel = runCtx, cancel
+	r.mu.Unlock()
+
+	// A reopened session gets its saved history back first.
+	r.loadPersistedTranscript(ctx)
+	launch := r.launch
+	if launch == nil {
+		launch = launchLocalAgy
+	}
+	proc, label, err := launch(r)
+	if err != nil {
+		close(r.done)
+		return err
+	}
+	r.write([]byte(fmt.Sprintf("\x1b[90mStarting Antigravity (ACP) from: %s\r\nWorking directory: %s\x1b[0m\r\n\r\n", label, r.workDir)))
+	conn := acp.NewConn(proc.stdout, proc.stdin, acp.Handler{
 		Notification: r.handleNotification,
 		Request:      r.handleRequest,
 	})
 	r.mu.Lock()
-	r.cmd, r.stdin, r.conn = cmd, stdin, conn
+	r.proc, r.stdin, r.conn = proc, proc.stdin, conn
 	r.mu.Unlock()
 
-	go r.readStderr(stderr)
-	go func() { r.finishProcess(cmd.Wait()) }()
+	go r.readStderr(proc.stderr)
+	go func() {
+		waitErr := proc.wait()
+		if proc.cleanup != nil {
+			proc.cleanup()
+		}
+		r.finishProcess(waitErr)
+	}()
 
 	if err := r.setup(ctx); err != nil {
 		r.write([]byte(fmt.Sprintf("\r\n\x1b[31m%v\x1b[0m\r\n", err)))
@@ -247,7 +292,7 @@ func (r *AntigravityACPRunner) Stop() error {
 		return nil
 	}
 	r.shuttingDown = true
-	cmd, stdin, conn := r.cmd, r.stdin, r.conn
+	proc, stdin, conn := r.proc, r.stdin, r.conn
 	sid, active := r.providerSessionID, r.inflight > 0
 	r.mu.Unlock()
 
@@ -258,12 +303,15 @@ func (r *AntigravityACPRunner) Stop() error {
 	if stdin != nil {
 		_ = stdin.Close()
 	}
-	if cmd != nil && cmd.Process != nil {
-		signalProcessGroup(cmd, syscall.SIGTERM)
+	if proc != nil {
+		proc.signal(syscall.SIGTERM)
 		select {
 		case <-r.done:
 		case <-time.After(3 * time.Second):
-			signalProcessGroup(cmd, syscall.SIGKILL)
+			proc.signal(syscall.SIGKILL)
+			if proc.cleanup != nil {
+				proc.cleanup()
+			}
 		}
 	}
 	if r.cancel != nil {
@@ -286,8 +334,8 @@ func (r *AntigravityACPRunner) Wait() error {
 func (r *AntigravityACPRunner) PID() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.cmd != nil && r.cmd.Process != nil {
-		return r.cmd.Process.Pid
+	if r.proc != nil {
+		return r.proc.pid
 	}
 	return 0
 }
@@ -299,15 +347,6 @@ func (r *AntigravityACPRunner) ProviderSessionID() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.providerSessionID
-}
-
-func signalProcessGroup(cmd *exec.Cmd, sig syscall.Signal) {
-	if cmd == nil || cmd.Process == nil {
-		return
-	}
-	if err := syscall.Kill(-cmd.Process.Pid, sig); err != nil {
-		_ = cmd.Process.Signal(sig)
-	}
 }
 
 func (r *AntigravityACPRunner) finishProcess(waitErr error) {
@@ -433,7 +472,8 @@ func (r *AntigravityACPRunner) setup(ctx context.Context) error {
 		ClientCapabilities: acp.ClientCapabilities{
 			// Reads only: advertising writes swaps agy's diff edits for
 			// whole-file writes (t3code 4432fbef71).
-			FS:          acp.FSCapabilities{ReadTextFile: true},
+			// Over SSH the files are on the remote host, not here.
+			FS:          acp.FSCapabilities{ReadTextFile: !r.remote},
 			Elicitation: map[string]interface{}{"form": map[string]interface{}{}},
 		},
 		ClientInfo: acp.ClientInfo{Name: "openpoet", Title: "OpenPoet", Version: "0.1.0"},
@@ -634,6 +674,12 @@ func (r *AntigravityACPRunner) mcpServers() []acp.MCPServerStdio {
 			}
 			continue
 		}
+		if r.remote && r.cfg.ExecPath != "" && s.Command == r.cfg.ExecPath {
+			// OpenPoet's own MCP server is a binary on this host; agy acp
+			// takes stdio servers only, so it cannot reach it over SSH.
+			skipped = append(skipped, name)
+			continue
+		}
 		env := make([]acp.EnvVariable, 0, len(s.Env))
 		keys := make([]string, 0, len(s.Env))
 		for k := range s.Env {
@@ -650,7 +696,7 @@ func (r *AntigravityACPRunner) mcpServers() []acp.MCPServerStdio {
 		servers = append(servers, acp.MCPServerStdio{Name: name, Command: s.Command, Args: args, Env: env})
 	}
 	if len(skipped) > 0 {
-		r.writeWarning("MCP servers over HTTP are not passed to agy acp", strings.Join(skipped, ", "))
+		r.writeWarning("MCP servers agy acp cannot reach (HTTP, or local to OpenPoet on a remote project) were not passed", strings.Join(skipped, ", "))
 	}
 	return servers
 }
@@ -1030,7 +1076,7 @@ func (r *AntigravityACPRunner) interruptTurn() {
 	done := r.turnDone
 	sid := r.providerSessionID
 	conn := r.conn
-	cmd := r.cmd
+	proc := r.proc
 	r.mu.Unlock()
 
 	r.cancelPendingAsks()
@@ -1053,8 +1099,8 @@ func (r *AntigravityACPRunner) interruptTurn() {
 			r.exitReason = fmt.Sprintf("agy did not end the turn within %s of a cancel; the process was stopped", r.cancelGrace)
 		}
 		r.mu.Unlock()
-		if stillOpen {
-			signalProcessGroup(cmd, syscall.SIGKILL)
+		if stillOpen && proc != nil {
+			proc.signal(syscall.SIGKILL)
 		}
 	}
 }

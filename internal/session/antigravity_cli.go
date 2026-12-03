@@ -1,7 +1,6 @@
 package session
 
 import (
-	"errors"
 	"log"
 	"os"
 	"strings"
@@ -91,7 +90,3 @@ func cleanupAntigravityTempDir(sess *database.Session, sessionID string) {
 		log.Printf("[antigravity] session %s: remove temp dir: %v", sessionID, err)
 	}
 }
-
-// errAntigravityACPRemote refuses the ACP runtime on SSH projects until the
-// remote ACP runner exists; the CLI runtime runs remotely.
-var errAntigravityACPRemote = errors.New("the Antigravity ACP runtime runs on local projects only for now; set backend_config runtime to \"cli\" for this remote project")

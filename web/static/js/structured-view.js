@@ -672,12 +672,18 @@ class StructuredViewManager {
         view.loaded = true;
 
         if (!view.codexTranscript.order.length && !view.messagesEl.children.length) {
-            view.messagesEl.innerHTML = '<div class="sv-empty">Waiting for Codex activity</div>';
+            view.messagesEl.innerHTML = `<div class="sv-empty">Waiting for ${this._structuredAgentName(view)} activity</div>`;
         }
 
         if (view.textarea) {
             requestAnimationFrame(() => view.textarea.focus());
         }
+    }
+
+    // The structured runner behind a codex-mode view: Codex app-server or
+    // Antigravity over ACP.
+    _structuredAgentName(view) {
+        return window.terminalManager?.isAntigravityACPSession?.(view?.sessionId) ? 'Antigravity' : 'Codex';
     }
 
     _configureCodexView(view, enabled) {
@@ -686,11 +692,12 @@ class StructuredViewManager {
         if (!pill) return;
 
         if (enabled) {
+            const agy = this._structuredAgentName(view) === 'Antigravity';
             pill.dataset.mode = 'codex';
-            pill.title = 'Codex app-server';
+            pill.title = agy ? 'Antigravity over ACP' : 'Codex app-server';
             pill.querySelector('.sv-mode-icon').textContent = '>';
-            pill.querySelector('.sv-mode-label').textContent = 'codex';
-            pill.querySelector('.sv-mode-hint').textContent = 'app-server';
+            pill.querySelector('.sv-mode-label').textContent = agy ? 'antigravity' : 'codex';
+            pill.querySelector('.sv-mode-hint').textContent = agy ? 'acp' : 'app-server';
             if (view.modelInfoEl?.hidden) {
                 this._updateCodexModelInfo(view, view.codexState);
             }
@@ -802,7 +809,7 @@ class StructuredViewManager {
         view.totalTokens = { input: 0, output: 0, cache_read: 0, cache_create: 0 };
         view.codexTranscript = { order: [], items: new Map() };
         view.currentProgressWidget = null;
-        view.messagesEl.innerHTML = '<div class="sv-empty">Waiting for Codex activity</div>';
+        view.messagesEl.innerHTML = `<div class="sv-empty">Waiting for ${this._structuredAgentName(view)} activity</div>`;
         this._updateTokenBar(view);
     }
 
@@ -2092,7 +2099,7 @@ class StructuredViewManager {
                 <span class="sv-state-dots" aria-hidden="true">
                     <span></span><span></span><span></span>
                 </span>
-                <span class="sv-state-text">${view.codexMode ? 'Codex' : 'Claude'} is ${this._escapeHtml(label)}</span>
+                <span class="sv-state-text">${view.codexMode ? this._structuredAgentName(view) : 'Claude'} is ${this._escapeHtml(label)}</span>
             `;
         }
         stateEl.classList.add('sv-state-active');
