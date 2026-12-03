@@ -54,7 +54,7 @@ var claudeCodeAliases = map[string]bool{"best": true, "opusplan": true, "opus": 
 // OpenAI provider runs Codex's models.
 func CatalogHarness(backend, harness string) string {
 	switch strings.TrimSpace(backend) {
-	case "codex", "opencode":
+	case "codex", "opencode", "antigravity":
 		return strings.TrimSpace(backend)
 	case "claude_code":
 		if harness == "claude_code/openai" {
@@ -176,7 +176,7 @@ type RuntimeDefaultsView struct {
 func (v *RuntimeSettingsValidator) ListModels(ctx context.Context, backend, harness string, refresh bool) (RuntimeModelList, error) {
 	takesModel, takesEffort := sessionmeta.Selectable(backend)
 	if !takesModel {
-		return RuntimeModelList{}, runtimeSettingError("backend %s has no selectable model; models are listed for claude_code, codex and opencode", backend)
+		return RuntimeModelList{}, runtimeSettingError("backend %s has no selectable model; models are listed for claude_code, codex, opencode and antigravity", backend)
 	}
 	catalogHarness := CatalogHarness(backend, harness)
 	catalog := modelcatalog.Catalog{Harness: catalogHarness, Models: []modelcatalog.Model{}}
@@ -208,7 +208,7 @@ func (v *RuntimeSettingsValidator) ListModels(ctx context.Context, backend, harn
 // (default_model_<backend>, default_effort_<backend>) against the catalog,
 // pairing each with the other value (new or stored).
 func (v *RuntimeSettingsValidator) ValidateDefaultSettings(ctx context.Context, values map[string]string) error {
-	for _, backend := range []string{"claude_code", "codex", "opencode"} {
+	for _, backend := range []string{"claude_code", "codex", "opencode", "antigravity"} {
 		modelKey, effortKey := sessionmeta.DefaultModelSetting(backend), sessionmeta.DefaultEffortSetting(backend)
 		newModel, modelSet := values[modelKey]
 		newEffort, effortSet := values[effortKey]

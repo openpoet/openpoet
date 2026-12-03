@@ -79,10 +79,10 @@ type projectUpdatePayload struct {
 	TaskAutoApproveVerification *string         `json:"task_auto_approve_verification,omitempty" doc:"inherit, enabled or disabled"`
 	CoordinatorMode             *string         `json:"coordinator_mode,omitempty"`
 	ConflictPolicy              *string         `json:"conflict_policy,omitempty"`
-	Backend                     *string         `json:"backend,omitempty" doc:"claude_code, copilot, acp, codex or opencode; switching backend resets backend_config unless backend_config is sent too"`
-	BackendConfig               json.RawMessage `json:"backend_config,omitempty" doc:"object (or JSON-encoded string) that REPLACES the backend settings; codex: runtime, model, reasoning_effort, service_tier, approval_policy, sandbox_mode, binary_path, home_path; claude_code: provider (anthropic|openai_oauth), provider_config_id, model, reasoning_effort, small_model"`
-	Model                       *string         `json:"model,omitempty" doc:"set the backend's model (claude_code, codex, opencode); \"\" removes it so the global default applies. See models.list for accepted ids"`
-	Effort                      *string         `json:"effort,omitempty" doc:"set the reasoning effort (claude_code, codex); \"\" removes it so the global default applies. See models.list for the levels each model accepts"`
+	Backend                     *string         `json:"backend,omitempty" doc:"claude_code, copilot, acp, codex, opencode or antigravity; switching backend resets backend_config unless backend_config is sent too"`
+	BackendConfig               json.RawMessage `json:"backend_config,omitempty" doc:"object (or JSON-encoded string) that REPLACES the backend settings; codex: runtime, model, reasoning_effort, service_tier, approval_policy, sandbox_mode, binary_path, home_path; claude_code: provider (anthropic|openai_oauth), provider_config_id, model, reasoning_effort, small_model; antigravity: runtime (acp|cli), model, reasoning_effort, mode (default|accept-edits|auto|plan), agent, sandbox, auto_approve, enable_mcp, isolate_sessions, binary_path"`
+	Model                       *string         `json:"model,omitempty" doc:"set the backend's model (claude_code, codex, opencode, antigravity); \"\" removes it so the global default applies. See models.list for accepted ids"`
+	Effort                      *string         `json:"effort,omitempty" doc:"set the reasoning effort (claude_code, codex, antigravity); \"\" removes it so the global default applies. See models.list for the levels each model accepts"`
 }
 
 const projectsUpdateNotes = "Partial update: only the fields sent change (name, path, type, ssh_*, policies, backend, backend_config, model, effort); everything else keeps its stored value. " +
@@ -101,7 +101,7 @@ const modelsListNotes = "Lists the models a backend's CLI reports (the same sour
 	"catalog_error is set when the CLI could not be probed (models is then empty and only syntax is validated)."
 
 type modelsListPayload struct {
-	Backend string `json:"backend,omitempty" doc:"claude_code, codex or opencode (default: the target project's backend)"`
+	Backend string `json:"backend,omitempty" doc:"claude_code, codex, opencode or antigravity (default: the target project's backend)"`
 	Refresh bool   `json:"refresh,omitempty" doc:"probe the CLI again instead of using the cached list"`
 }
 

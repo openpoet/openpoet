@@ -125,6 +125,20 @@ func FromProjectConfig(backend, rawConfig string) Metadata {
 		default:
 			meta.Harness = "claude_code"
 		}
+	case "antigravity":
+		if model := firstString(cfg, "model"); model != "" {
+			meta.Model = model
+		}
+		if effort := firstString(cfg, "reasoning_effort", "effort"); effort != "" {
+			meta.Effort = effort
+		}
+		runtime := normalizeAntigravityRuntime(firstString(cfg, "runtime"))
+		meta.Harness = "antigravity/" + runtime
+		meta.HarnessDetails = joinDetails(
+			"runtime: "+runtime,
+			"mode: "+normalizeAntigravityMode(firstString(cfg, "mode")),
+			detailIfSet("agent", firstString(cfg, "agent")),
+		)
 	case "copilot":
 		meta.Harness = "copilot"
 	case "acp":
@@ -171,6 +185,28 @@ func normalizeCodexRuntime(v string) string {
 		return "app-server"
 	default:
 		return "tui"
+	}
+}
+
+// normalizeAntigravityRuntime and normalizeAntigravityMode mirror the
+// session package's (kept local to avoid an import cycle).
+func normalizeAntigravityRuntime(v string) string {
+	switch strings.TrimSpace(strings.ToLower(v)) {
+	case "acp", "agent-client-protocol":
+		return "acp"
+	default:
+		return "cli"
+	}
+}
+
+func normalizeAntigravityMode(v string) string {
+	switch s := strings.TrimSpace(strings.ToLower(v)); s {
+	case "accept-edits", "accept_edits", "acceptedits":
+		return "accept-edits"
+	case "auto", "plan":
+		return s
+	default:
+		return "default"
 	}
 }
 
@@ -244,7 +280,7 @@ func DefaultEffortSetting(backend string) string {
 // backend's CLI. Backends without them (copilot, acp) run what they run.
 func Selectable(backend string) (model, effort bool) {
 	switch strings.TrimSpace(backend) {
-	case "claude_code", "codex":
+	case "claude_code", "codex", "antigravity":
 		return true, true
 	case "opencode":
 		return true, false

@@ -267,6 +267,8 @@ func hookBackendDisplayName(backend string) string {
 		return "Codex"
 	case "opencode":
 		return "OpenCode"
+	case "antigravity":
+		return "Antigravity"
 	case "copilot", "acp":
 		return "Copilot"
 	default:

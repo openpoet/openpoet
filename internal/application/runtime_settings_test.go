@@ -143,3 +143,12 @@ func TestProjectServiceValidatesChangedModelAndEffort(t *testing.T) {
 		t.Fatalf("claude config = %v err=%v", claude, err)
 	}
 }
+
+func TestCatalogHarnessAntigravityAndBackendLists(t *testing.T) {
+	if got := CatalogHarness("antigravity", "antigravity/acp"); got != "antigravity" {
+		t.Fatalf("CatalogHarness(antigravity) = %q", got)
+	}
+	if !knownSessionBackend("antigravity") {
+		t.Fatal("antigravity must be a known session backend")
+	}
+}

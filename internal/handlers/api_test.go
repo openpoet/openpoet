@@ -28,3 +28,14 @@ func TestValidateProjectBackendRejectsUnknownBackend(t *testing.T) {
 		t.Fatal("expected unknown backend to be rejected")
 	}
 }
+
+func TestValidateProjectBackendAcceptsAntigravity(t *testing.T) {
+	for _, projectType := range []string{"local", "remote"} {
+		if got := validateProjectBackend(projectType, "antigravity"); got != "" {
+			t.Fatalf("expected %s Antigravity backend to be accepted, got %q", projectType, got)
+		}
+	}
+	if got := hookBackendDisplayName("antigravity"); got != "Antigravity" {
+		t.Fatalf("display name = %q", got)
+	}
+}

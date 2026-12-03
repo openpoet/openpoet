@@ -13,7 +13,7 @@ var modelCatalog = modelcatalog.NewService()
 func (a *API) ListHarnessModels(w http.ResponseWriter, r *http.Request) {
 	harness := r.URL.Query().Get("harness")
 	if !modelCatalog.Supported(harness) {
-		respondError(w, http.StatusBadRequest, "harness must be claude_code, codex or opencode")
+		respondError(w, http.StatusBadRequest, "harness must be claude_code, codex, opencode or antigravity")
 		return
 	}
 	refresh := r.URL.Query().Get("refresh") == "1"

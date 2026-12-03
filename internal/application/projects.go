@@ -379,7 +379,7 @@ func validateProject(project *database.Project) error {
 		return validationError("invalid_project_type", "Project type must be local or remote")
 	}
 	switch project.Backend {
-	case "claude_code", "copilot", "acp", "codex", "opencode":
+	case "claude_code", "copilot", "acp", "codex", "opencode", "antigravity":
 	default:
 		return validationError("invalid_project_backend", "Unsupported project backend")
 	}

@@ -5,6 +5,7 @@
 //     the Agent SDK uses for supportedModels()).
 //   - Codex: the app-server "model/list" JSON-RPC method.
 //   - OpenCode: `opencode models`.
+//   - Antigravity: `agy models` (antigravity.go).
 //
 // Probes are slow (they boot the CLI), so results are cached per harness.
 package modelcatalog
@@ -67,6 +68,8 @@ func (c Catalog) Find(id string) (Model, bool) {
 var fallbackEfforts = map[string][]string{
 	"claude_code": {"low", "medium", "high", "xhigh", "max"},
 	"codex":       {"minimal", "low", "medium", "high", "xhigh", "max", "ultra"},
+	// agy --effort; the accepted subset depends on the model.
+	"antigravity": {"low", "medium", "high", "xhigh", "max"},
 }
 
 // KnownEfforts returns every effort level harness accepts for some model: the
@@ -124,6 +127,7 @@ func NewService() *Service {
 			"claude_code": probeClaude,
 			"codex":       probeCodex,
 			"opencode":    probeOpenCode,
+			"antigravity": probeAntigravity,
 		},
 	}
 }

@@ -20,6 +20,8 @@ const (
 	BackendACP        BackendType = "acp"
 	BackendCodex      BackendType = "codex"
 	BackendOpenCode   BackendType = "opencode"
+	// BackendAntigravity is Google's Antigravity CLI (agy), over ACP or its TUI.
+	BackendAntigravity BackendType = "antigravity"
 )
 
 // SessionConfig holds parameters needed to build CLI args and env vars for a session.
@@ -122,6 +124,8 @@ func GetBackend(backendType string) BackendStrategy {
 		return &CodexBackend{}
 	case BackendOpenCode:
 		return &OpenCodeBackend{}
+	case BackendAntigravity:
+		return &AntigravityBackend{}
 	default:
 		return &ClaudeCodeBackend{}
 	}

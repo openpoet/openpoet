@@ -363,7 +363,7 @@ type sessionCreatePayload struct {
 	// Backend, when set, must name a known backend; the session runs with it
 	// even when it differs from the project's backend (Phase 7.3 heterogeneous
 	// fan-out).
-	Backend string `json:"backend,omitempty" doc:"claude_code, copilot, acp, codex or opencode (default: the project's backend)"`
+	Backend string `json:"backend,omitempty" doc:"claude_code, copilot, acp, codex, opencode or antigravity (default: the project's backend)"`
 	// Isolation:"auto" leases an idle pooled workspace when the project's main
 	// path is busy (Phase 6 pooling), instead of requiring an explicit workspace_id.
 	Isolation string `json:"isolation,omitempty" doc:"auto: lease an idle pooled workspace when the project's main path is busy"`
@@ -374,7 +374,7 @@ type sessionCreatePayload struct {
 // knownSessionBackends mirrors internal/session BackendType constants (kept local
 // to avoid an import cycle from the automation package into session).
 var knownSessionBackends = map[string]struct{}{
-	"claude_code": {}, "copilot": {}, "acp": {}, "codex": {}, "opencode": {},
+	"claude_code": {}, "copilot": {}, "acp": {}, "codex": {}, "opencode": {}, "antigravity": {},
 }
 
 type sessionReopenPayload struct {
@@ -688,7 +688,7 @@ func (e *sessionPlatformExecutor) Validate(_ context.Context, input PlatformExec
 		payload.Backend = strings.TrimSpace(payload.Backend)
 		if payload.Backend != "" {
 			if _, ok := knownSessionBackends[payload.Backend]; !ok {
-				return nil, platformFailure("platform_payload_invalid", "backend must be one of claude_code, copilot, acp, codex, opencode", false)
+				return nil, platformFailure("platform_payload_invalid", "backend must be one of claude_code, copilot, acp, codex, opencode, antigravity", false)
 			}
 		}
 		startMode := "default"

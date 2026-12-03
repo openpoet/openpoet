@@ -135,3 +135,29 @@ func TestSessionValuesLinesNeverSayDefault(t *testing.T) {
 		t.Fatalf("effort line = %q", got)
 	}
 }
+
+func TestFromProjectConfigDescribesAntigravity(t *testing.T) {
+	meta := FromProjectConfig("antigravity", `{"model":"gemini-3-pro","reasoning_effort":"high","mode":"accept_edits","agent":"reviewer"}`)
+	if meta.Harness != "antigravity/cli" || meta.Model != "gemini-3-pro" || meta.Effort != "high" {
+		t.Fatalf("meta = %+v", meta)
+	}
+	if meta.HarnessDetails != "runtime: cli | mode: accept-edits | agent: reviewer" {
+		t.Fatalf("details = %q", meta.HarnessDetails)
+	}
+	if got := FromProjectConfig("antigravity", `{"runtime":"acp"}`).Harness; got != "antigravity/acp" {
+		t.Fatalf("acp harness = %q", got)
+	}
+}
+
+func TestResolveAntigravityTakesModelAndEffort(t *testing.T) {
+	if model, effort := Selectable("antigravity"); !model || !effort {
+		t.Fatalf("Selectable(antigravity) = %v, %v", model, effort)
+	}
+	if _, err := Resolve("antigravity", "", "", "", Defaults{}); err == nil {
+		t.Fatal("antigravity sessions need an explicit model and effort")
+	}
+	got, err := Resolve("antigravity", `{"model":"gemini-3-pro"}`, "", "", Defaults{Effort: "medium"})
+	if err != nil || got.Model != "gemini-3-pro" || got.Effort != "medium" || got.EffortSource != SourceGlobal {
+		t.Fatalf("resolve = %+v, %v", got, err)
+	}
+}

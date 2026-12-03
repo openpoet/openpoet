@@ -699,7 +699,7 @@ func validateProjectBackend(projectType, backend string) string {
 	}
 
 	switch backend {
-	case string(session.BackendClaudeCode), string(session.BackendCopilot), string(session.BackendACP), string(session.BackendCodex), string(session.BackendOpenCode):
+	case string(session.BackendClaudeCode), string(session.BackendCopilot), string(session.BackendACP), string(session.BackendCodex), string(session.BackendOpenCode), string(session.BackendAntigravity):
 	default:
 		return fmt.Sprintf("Unsupported project backend: %s", backend)
 	}

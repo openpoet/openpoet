@@ -1518,7 +1518,7 @@ func sanitizeSingleLine(value string) string {
 // knownSessionBackend mirrors the automation layer's backend vocabulary.
 func knownSessionBackend(backend string) bool {
 	switch backend {
-	case "claude_code", "copilot", "acp", "codex", "opencode":
+	case "claude_code", "copilot", "acp", "codex", "opencode", "antigravity":
 		return true
 	}
 	return false

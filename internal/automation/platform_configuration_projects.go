@@ -132,7 +132,7 @@ func (e *projectPlatformExecutor) Validate(_ context.Context, input PlatformExec
 			projectID, _ = configurationTargetID(target, 0, "project id")
 		}
 		if payload.Backend == "" && projectID == 0 {
-			return nil, missingPayloadField("backend", "claude_code, codex or opencode, or a project target")
+			return nil, missingPayloadField("backend", "claude_code, codex, opencode or antigravity, or a project target")
 		}
 		return &configurationValidatedCommand{
 			preview: configurationPreview(input.Handler, map[string]any{"backend": payload.Backend, "project_id": projectID, "refresh": payload.Refresh}),
