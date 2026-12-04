@@ -37,6 +37,15 @@ type StructuredViewHandler struct {
 	// connection plus the whole file.
 	transcriptMu     sync.Mutex
 	endedTranscripts []endedTranscript
+	// liveTranscripts keeps what was already parsed of running remote
+	// sessions, so the next read fetches only the bytes appended since.
+	liveTranscripts []liveTranscript
+}
+
+type liveTranscript struct {
+	key        string // session id | provider session id
+	remotePath string
+	transcript *jsonlview.Transcript
 }
 
 type endedTranscript struct {
@@ -49,6 +58,7 @@ const (
 	// unreachable host fails the caller in time instead of holding it for minutes.
 	remoteTranscriptTimeout = 20 * time.Second
 	maxEndedTranscripts     = 4
+	maxLiveTranscripts      = 8
 )
 
 func (h *StructuredViewHandler) SetEffectiveModelRecorder(recorder func(context.Context, string, string) error) {
@@ -69,6 +79,8 @@ type jsonlSource struct {
 	// endedKey identifies the finished transcript of an ended session (empty
 	// while the session can still write to it).
 	endedKey string
+	// liveKey identifies the transcript of a remote session for incremental reads.
+	liveKey string
 }
 
 func NewStructuredViewHandler(db *database.DB, hub *websocket.Hub, decryptFunc func(string, string) (string, error)) *StructuredViewHandler {
@@ -353,6 +365,7 @@ func (h *StructuredViewHandler) resolveJSONLSourceContext(ctx context.Context, s
 		isRemote:  true,
 		project:   project,
 		sessionID: providerSessionID,
+		liveKey:   sessionID + "|" + providerSessionID,
 	}
 	if sess.EndTime.Valid && sess.Status != "running" && sess.Status != "starting" {
 		source.endedKey = sessionID + "|" + providerSessionID + "|" + strconv.FormatInt(sess.EndTime.Time.UnixNano(), 10)
@@ -435,8 +448,9 @@ func (h *StructuredViewHandler) cacheEndedTranscript(key string, events []*jsonl
 	h.endedTranscripts = append(h.endedTranscripts, endedTranscript{key: key, events: events})
 }
 
-// readRemoteEvents reads and parses the full JSONL file from a remote host via
-// SFTP. Canceling ctx closes the connection, aborting the transfer.
+// readRemoteEvents reads the session's JSONL from a remote host via SFTP,
+// fetching only the bytes appended since the previous read of the session.
+// Canceling ctx closes the connection, aborting the transfer.
 func (h *StructuredViewHandler) readRemoteEvents(ctx context.Context, source *jsonlSource) ([]*jsonlview.SessionEvent, error) {
 	fm := files.NewRemoteFileManager(source.project, h.decryptFunc)
 	connector := fm.NewSFTPConnector()
@@ -464,12 +478,105 @@ func (h *StructuredViewHandler) readRemoteEvents(ctx context.Context, source *js
 		return nil, nil // File doesn't exist yet
 	}
 	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
 
-	events, err := jsonlview.ParseReader(file)
+	final := source.endedKey != ""
+	transcript, err := readTranscriptIncrement(file, info.Size(), h.cachedLiveTranscript(source.liveKey, remotePath), final)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr // a cut-off transfer is never a complete transcript
 	}
-	return events, err
+	if err != nil {
+		return nil, err
+	}
+	if final {
+		h.dropLiveTranscript(source.liveKey) // the ended cache takes over
+	} else {
+		h.cacheLiveTranscript(source.liveKey, remotePath, transcript)
+	}
+	return transcript.Events(), nil
+}
+
+// readTranscriptIncrement brings prev up to the first size bytes of file,
+// reading only what follows prev's offset. The range is fetched with a single
+// ReadAt, which the SFTP client splits into concurrent requests: reading the
+// file through a small buffer costs one network round trip per buffer and is
+// an order of magnitude slower on long transcripts. A file that shrank or no
+// longer ends a line where prev stopped was rewritten and is read whole.
+func readTranscriptIncrement(file io.ReaderAt, size int64, prev *jsonlview.Transcript, final bool) (*jsonlview.Transcript, error) {
+	start := prev.Offset()
+	if prev != nil && (size < start || start > 0 && !byteAtIs(file, start-1, '\n')) {
+		prev, start = nil, 0
+	}
+	if size == start {
+		if final && prev == nil {
+			return (*jsonlview.Transcript)(nil).Append(nil, true)
+		}
+		return prev, nil
+	}
+	data := make([]byte, size-start)
+	n, err := file.ReadAt(data, start)
+	if n < len(data) {
+		if err == nil || err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, err
+	}
+	return prev.Append(data, final)
+}
+
+func byteAtIs(file io.ReaderAt, offset int64, want byte) bool {
+	var b [1]byte
+	n, _ := file.ReadAt(b[:], offset)
+	return n == 1 && b[0] == want
+}
+
+func (h *StructuredViewHandler) cachedLiveTranscript(key, remotePath string) *jsonlview.Transcript {
+	h.transcriptMu.Lock()
+	defer h.transcriptMu.Unlock()
+	for _, entry := range h.liveTranscripts {
+		if entry.key == key && entry.remotePath == remotePath {
+			return entry.transcript
+		}
+	}
+	return nil
+}
+
+// cacheLiveTranscript stores transcript unless a concurrent read already
+// stored a longer one; the most recently stored entries are kept.
+func (h *StructuredViewHandler) cacheLiveTranscript(key, remotePath string, transcript *jsonlview.Transcript) {
+	if key == "" || transcript == nil {
+		return
+	}
+	h.transcriptMu.Lock()
+	defer h.transcriptMu.Unlock()
+	for i, entry := range h.liveTranscripts {
+		if entry.key != key {
+			continue
+		}
+		if entry.remotePath == remotePath && entry.transcript.Offset() > transcript.Offset() {
+			return
+		}
+		h.liveTranscripts = append(h.liveTranscripts[:i], h.liveTranscripts[i+1:]...)
+		break
+	}
+	if len(h.liveTranscripts) >= maxLiveTranscripts {
+		h.liveTranscripts = h.liveTranscripts[1:]
+	}
+	h.liveTranscripts = append(h.liveTranscripts, liveTranscript{key: key, remotePath: remotePath, transcript: transcript})
+}
+
+func (h *StructuredViewHandler) dropLiveTranscript(key string) {
+	h.transcriptMu.Lock()
+	defer h.transcriptMu.Unlock()
+	for i, entry := range h.liveTranscripts {
+		if entry.key == key {
+			h.liveTranscripts = append(h.liveTranscripts[:i], h.liveTranscripts[i+1:]...)
+			return
+		}
+	}
 }
 
 // remoteJSONLPath resolves the session transcript path on the remote host,
