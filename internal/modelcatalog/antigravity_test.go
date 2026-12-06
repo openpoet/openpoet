@@ -58,3 +58,21 @@ func TestAntigravityFallbackEfforts(t *testing.T) {
 		t.Fatal("antigravity must have a model probe")
 	}
 }
+
+// Output of `agy models` from agy 1.5.25 (trimmed).
+func TestParseAntigravityModelsTextRealOutput(t *testing.T) {
+	out := "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
+	if _, ok := parseAntigravityModelsJSON([]byte(out)); ok {
+		t.Fatal("the text listing must not parse as JSON")
+	}
+	models := parseAntigravityModelsText(out)
+	if len(models) != 4 {
+		t.Fatalf("models = %+v", models)
+	}
+	if models[0].ID != "gemini-4-neon-high" || models[0].Label != "Gemini 4 Neon (High)" {
+		t.Fatalf("first = %+v", models[0])
+	}
+	if models[3].ID != "claude-opus-5-5-high" || models[3].Label != "Claude Opus 5.5 (High)" {
+		t.Fatalf("last = %+v", models[3])
+	}
+}

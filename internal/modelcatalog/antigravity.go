@@ -13,10 +13,10 @@ import (
 
 // probeAntigravity lists the models of the Antigravity CLI with `agy models`.
 //
-// The documentation names the subcommand ("lists model slugs") and the
-// --output-format flag, but not the shape of either output, so both readers
-// are lenient: JSON first (an array, or an object holding one), then text with
-// one slug per line.
+// agy 1.5.25 prints a "Fetching available models..." line, then one
+// "<slug>\t<display name>" line per model, and rejects --output-format, so
+// the probe runs `agy models` once. A JSON answer is still read if a later
+// release switches to it.
 func probeAntigravity(ctx context.Context) ([]Model, error) {
 	bin, err := findBinary("agy")
 	if err != nil {
@@ -50,14 +50,12 @@ func probeAntigravity(ctx context.Context) ([]Model, error) {
 		return out, nil
 	}
 
-	if out, err := run("models", "--output-format", "json"); err == nil {
-		if models, ok := parseAntigravityModelsJSON(out); ok {
-			return models, nil
-		}
-	}
 	out, err := run("models")
 	if err != nil {
 		return nil, err
+	}
+	if models, ok := parseAntigravityModelsJSON(out); ok {
+		return models, nil
 	}
 	return parseAntigravityModelsText(string(out)), nil
 }
@@ -152,7 +150,8 @@ func jsonStringList(m map[string]interface{}, keys ...string) []string {
 var antigravitySlug = regexp.MustCompile(`^[a-z0-9][a-z0-9._:/-]*[a-z0-9]$`)
 
 // parseAntigravityModelsText reads a text model list: the first field of each
-// line that looks like a slug. A trailing "(default)" or "*" marks the default.
+// line that looks like a slug, labelled by the text after a tab when there is
+// one. A trailing "(default)" or "*" marks the default.
 func parseAntigravityModelsText(out string) []Model {
 	var models []Model
 	seen := map[string]bool{}
@@ -167,10 +166,14 @@ func parseAntigravityModelsText(out string) []Model {
 			continue
 		}
 		seen[id] = true
+		label := id
+		if _, after, ok := strings.Cut(strings.TrimSpace(line), "\t"); ok && strings.TrimSpace(after) != "" {
+			label = strings.TrimSpace(after)
+		}
 		lower := strings.ToLower(line)
 		models = append(models, Model{
 			ID:        id,
-			Label:     id,
+			Label:     label,
 			IsDefault: strings.Contains(lower, "(default)") || strings.HasPrefix(strings.TrimSpace(line), "*"),
 		})
 	}
