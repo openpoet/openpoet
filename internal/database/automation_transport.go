@@ -126,7 +126,7 @@ func (d *DB) ReadAutomationSnapshot(ctx context.Context, notificationLimit int) 
 		return nil, err
 	}
 	if err := tx.SelectContext(ctx, &snapshot.Notifications,
-		"SELECT * FROM notifications ORDER BY created_at DESC LIMIT ?", notificationLimit); err != nil {
+		"SELECT "+notificationColumns+" FROM notifications ORDER BY created_at DESC LIMIT ?", notificationLimit); err != nil {
 		return nil, err
 	}
 	if err := tx.SelectContext(ctx, &snapshot.ActiveWorkRuns, `

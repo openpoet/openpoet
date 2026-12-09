@@ -1274,8 +1274,14 @@ func (d *DB) DeletePushSubscription(ctx context.Context, endpoint string) error 
 }
 
 // Notification operations
+// notificationColumns reads a notification without a session (session_id
+// NULL) as an empty SessionID.
+const notificationColumns = "id, COALESCE(session_id, '') AS session_id, type, title, body, read, created_at, link"
+
 func (d *DB) CreateNotification(ctx context.Context, n *Notification) error {
-	query := `INSERT INTO notifications (session_id, type, title, body, link) VALUES (?, ?, ?, ?, ?)`
+	// A notification that belongs to no session stores NULL: session_id
+	// references sessions(id).
+	query := `INSERT INTO notifications (session_id, type, title, body, link) VALUES (NULLIF(?, ''), ?, ?, ?, ?)`
 	result, err := d.ExecContext(ctx, query, n.SessionID, n.Type, n.Title, n.Body, n.Link)
 	if err != nil {
 		return err
@@ -1286,19 +1292,19 @@ func (d *DB) CreateNotification(ctx context.Context, n *Notification) error {
 
 func (d *DB) GetNotification(ctx context.Context, id int64) (*Notification, error) {
 	var n Notification
-	err := d.GetContext(ctx, &n, "SELECT * FROM notifications WHERE id = ?", id)
+	err := d.GetContext(ctx, &n, "SELECT "+notificationColumns+" FROM notifications WHERE id = ?", id)
 	return &n, err
 }
 
 func (d *DB) ListNotifications(ctx context.Context, limit int) ([]Notification, error) {
 	var notifications []Notification
-	err := d.SelectContext(ctx, &notifications, "SELECT * FROM notifications ORDER BY created_at DESC LIMIT ?", limit)
+	err := d.SelectContext(ctx, &notifications, "SELECT "+notificationColumns+" FROM notifications ORDER BY created_at DESC LIMIT ?", limit)
 	return notifications, err
 }
 
 func (d *DB) ListUnreadNotifications(ctx context.Context) ([]Notification, error) {
 	var notifications []Notification
-	err := d.SelectContext(ctx, &notifications, "SELECT * FROM notifications WHERE read = 0 ORDER BY created_at DESC")
+	err := d.SelectContext(ctx, &notifications, "SELECT "+notificationColumns+" FROM notifications WHERE read = 0 ORDER BY created_at DESC")
 	return notifications, err
 }
 
