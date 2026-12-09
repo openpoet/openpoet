@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Decision queue**: questions from agents, sessions and automation
+  clients become cards that reach one person one at a time, ordered by
+  urgency, deadline and effort. The web app has a flashcard view at
+  `/app/decision/D-N` that takes an option, free text or dictation, then a
+  complement. It also has snooze, a quick-only filter and the queue. The
+  `decisions.*` automation capabilities (create, update, cancel, get, list,
+  desk, next, open, snooze, answer, complement) come with the
+  `decision.*` events. Sessions get the MCP tools (`ask_decision`, ...), and a
+  session's pending question also becomes a card. A card with urgency now
+  sends a notification. `GET /events` takes the same `filter` prefix as
+  `/events/await` and `/events/stream`. See `docs/automation/decision-queue.md`.
+
 - **Google Antigravity backend** (`antigravity`, the `agy` CLI), with two
   runtimes chosen in `backend_config.runtime`:
   - `cli` (default): the native `agy` terminal app. OpenPoet syncs
