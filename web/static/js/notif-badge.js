@@ -225,6 +225,13 @@ class NotifBadge {
             return;
         }
 
+        // /app/decision/{D-N} → put that card on the desk of the decision queue
+        const decisionMatch = link.match(/^\/app\/decision\/([a-zA-Z0-9_-]+)$/);
+        if (decisionMatch) {
+            window.decisionQueue?.openRef(decisionMatch[1]);
+            return;
+        }
+
         // /app/artifact/{id} → open the sandboxed artifact viewer
         const artifactMatch = link.match(/^\/app\/artifact\/([a-zA-Z0-9-]+)$/);
         if (artifactMatch) {

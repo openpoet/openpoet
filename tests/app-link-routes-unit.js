@@ -37,12 +37,13 @@ assert.deepEqual(route('/app/doc/plan%3Asess-1'), { doc: 'plan:sess-1' });
 assert.deepEqual(route('/app/session/0f8fad5b-d9cb-469f-a165-70867728950e'), { view: 'terminal', session: '0f8fad5b-d9cb-469f-a165-70867728950e' });
 assert.deepEqual(route('/app/project/4'), { view: 'project-detail', project: '4' });
 assert.deepEqual(route('/app/task/4/12'), { view: 'tasks', doc: 'task:4:12' });
+assert.deepEqual(route('/app/decision/D-12'), { view: 'decisions', decision: 'D-12' });
 
 // Not link paths, or link paths that carry something that is not an id.
 for (const path of [
   '/', '/app', '/app/', '/app/artifact', '/app/artifact/', '/artifact/ab12cd34', '/app/unknown/x',
   '/app/artifact/ab12cd34/extra', '/app/artifact/<script>', '/app/artifact/a%20b', '/app/artifact/%E0%A4%A',
-  '/app/project/abc', '/app/task/4', '/app/task/4/abc', '/app/task/x/12', '/app/doc/a b',
+  '/app/project/abc', '/app/decision/', '/app/decision/D-1/x', '/app/decision/a b', '/app/task/4', '/app/task/4/abc', '/app/task/x/12', '/app/doc/a b',
 ]) {
   assert.equal(route(path), null, `routeFromAppPath(${JSON.stringify(path)}) should be null`);
 }

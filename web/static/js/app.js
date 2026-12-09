@@ -323,6 +323,11 @@ class OpenPoet {
             state.project = String(this._detailProject.id);
         }
 
+        if (view === 'decisions') {
+            const ref = window.decisionQueue?.getURLState?.() || this._pendingDecisionRef;
+            if (ref) state.decision = ref;
+        }
+
         if (view === 'terminal' && this.currentSession) {
             state.session = String(this.currentSession);
             const session = this.sessions.find(s => s.id === this.currentSession);
@@ -364,7 +369,7 @@ class OpenPoet {
         const ownedParams = [
             'view', 'project', 'session', 'doc', 'v',
             'task_status', 'task_priority', 'task_project', 'task_q', 'task_mode',
-            'config_tab', 'skill_q', 'skill_category', 'skill_status'
+            'config_tab', 'skill_q', 'skill_category', 'skill_status', 'decision'
         ];
         ownedParams.forEach(name => url.searchParams.delete(name));
 
@@ -373,6 +378,7 @@ class OpenPoet {
         if (state.session) url.searchParams.set('session', state.session);
         if (state.doc) url.searchParams.set('doc', state.doc);
         if (state.doc && state.docVersion) url.searchParams.set('v', state.docVersion);
+        if (state.view === 'decisions' && state.decision) url.searchParams.set('decision', state.decision);
 
         if (state.view === 'tasks') {
             if (state.taskStatus) url.searchParams.set('task_status', state.taskStatus);
@@ -398,7 +404,7 @@ class OpenPoet {
     // that form as soon as the page loads. Returns the query parameters the
     // path stands for, or null when it is not a link path.
     static routeFromAppPath(pathname, search = '') {
-        const match = String(pathname || '').match(/^\/app\/(artifact|doc|session|project|task)\/([^/]+)(?:\/([^/]+))?\/?$/);
+        const match = String(pathname || '').match(/^\/app\/(artifact|doc|session|project|task|decision)\/([^/]+)(?:\/([^/]+))?\/?$/);
         if (!match) return null;
         let first, second;
         try {
@@ -422,6 +428,7 @@ class OpenPoet {
         if (kind === 'doc') return /^[a-zA-Z0-9:_-]+$/.test(first) ? { doc: first } : null;
         if (kind === 'session') return /^[a-zA-Z0-9:_-]+$/.test(first) ? { view: 'terminal', session: first } : null;
         if (kind === 'project') return /^\d+$/.test(first) ? { view: 'project-detail', project: first } : null;
+        if (kind === 'decision') return /^[a-zA-Z0-9_-]+$/.test(first) ? { view: 'decisions', decision: first } : null;
         return null;
     }
 
@@ -446,7 +453,7 @@ class OpenPoet {
 
     _readURLState() {
         const params = new URLSearchParams(window.location.search);
-        const allowedViews = new Set(['projects', 'project-detail', 'sessions', 'tasks', 'terminal', 'config']);
+        const allowedViews = new Set(['projects', 'project-detail', 'sessions', 'tasks', 'terminal', 'config', 'decisions']);
         const doc = params.get('doc') || '';
         let view = params.get('view') || '';
         if (!view && params.get('session')) view = 'terminal';
@@ -457,6 +464,7 @@ class OpenPoet {
         return {
             view,
             project: params.get('project') || '',
+            decision: params.get('decision') || '',
             session: params.get('session') || '',
             doc,
             docVersion: /^[1-9]\d*$/.test(params.get('v') || '') ? params.get('v') : '',
@@ -573,6 +581,11 @@ class OpenPoet {
 
             if (state.view === 'tasks') this._applyTaskURLState(state);
             if (state.view === 'config') this._applyConfigURLState(state);
+            if (state.view === 'decisions' && state.decision) {
+                // decisions.js may load after this restore: it picks the ref up.
+                this._pendingDecisionRef = state.decision;
+                window.decisionQueue?.openRef(state.decision);
+            }
 
             if (state.view === 'project-detail') {
                 const projectId = Number(state.project);
@@ -653,6 +666,9 @@ class OpenPoet {
 
     refreshViewData(viewName) {
         switch (viewName) {
+            case 'decisions':
+                window.decisionQueue?.refresh();
+                break;
             case 'projects':
                 this.loadProjects();
                 break;
@@ -883,6 +899,9 @@ class OpenPoet {
                 break;
             case 'artifact_updated':
                 this.handleArtifactUpdated(msg.data);
+                break;
+            case 'decisions_changed':
+                window.decisionQueue?.handleChange(msg.data);
                 break;
             case 'artifact_annotations_changed':
                 window.artifactViewer?.handleAnnotationsChanged(msg.data);

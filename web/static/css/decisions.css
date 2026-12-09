@@ -1,0 +1,339 @@
+/* Decision queue: one flashcard on the desk, the queue beside it. */
+
+.nav-item[data-view="decisions"],
+.mobile-nav-item[data-view="decisions"] {
+    position: relative;
+}
+
+.decisions-count-badge {
+    background-color: var(--color-primary);
+}
+
+.decisions-count-badge.urgent {
+    background-color: var(--color-danger);
+}
+
+.mobile-nav-item[data-view="decisions"] .notif-count-badge {
+    top: 0;
+    right: 50%;
+    transform: translateX(14px);
+}
+
+#view-decisions .view-header {
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.decision-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.decision-toolbar [aria-pressed="true"],
+.decision-prompts-toggle[aria-pressed="true"] {
+    border-color: var(--color-primary);
+    color: var(--color-primary);
+}
+
+.decision-counter {
+    color: var(--color-text-muted);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+
+.decision-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    padding: 16px;
+    max-width: 1100px;
+    margin: 0 auto;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.decision-layout:has(.decision-queue:not(.hidden)) {
+    grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
+}
+
+.decision-stage {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-width: 640px;
+    width: 100%;
+    margin: 0 auto;
+}
+
+.decision-card,
+.decision-complement,
+.decision-empty {
+    background: var(--color-bg-secondary);
+    border: 1px solid var(--color-border);
+    border-radius: 14px;
+    padding: 18px;
+}
+
+.decision-card.urgency-now {
+    border-color: var(--color-danger);
+    box-shadow: 0 0 0 1px rgba(var(--color-danger-rgb), 0.25);
+}
+
+.decision-empty {
+    color: var(--color-text-muted);
+    text-align: center;
+    padding: 40px 18px;
+}
+
+.decision-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--color-text-muted);
+}
+
+.decision-ref {
+    font-weight: 700;
+    color: var(--color-text-secondary);
+    font-variant-numeric: tabular-nums;
+}
+
+.decision-front,
+.decision-owner {
+    color: var(--color-text-secondary);
+}
+
+.decision-owner::before {
+    content: "· ";
+}
+
+.decision-chip {
+    border: 1px solid var(--color-border);
+    border-radius: 999px;
+    padding: 1px 8px;
+    white-space: nowrap;
+}
+
+.decision-chip.urgency-now,
+.decision-chip.overdue {
+    border-color: var(--color-danger);
+    color: var(--color-danger);
+}
+
+.decision-chip.urgency-today {
+    border-color: var(--color-warning);
+    color: var(--color-warning);
+}
+
+.decision-question {
+    margin: 12px 0 8px;
+    font-size: 1.15rem;
+    line-height: 1.35;
+    color: var(--color-text);
+}
+
+.decision-context {
+    margin: 0 0 8px;
+    color: var(--color-text-secondary);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.decision-note {
+    margin: 0 0 6px;
+    font-size: 13px;
+    color: var(--color-text-muted);
+}
+
+.decision-read {
+    margin: 6px 0 4px;
+}
+
+.decision-options {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 12px 0;
+}
+
+.decision-option {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    width: 100%;
+    text-align: left;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg-tertiary);
+    color: var(--color-text);
+    font: inherit;
+    cursor: pointer;
+    min-height: 44px;
+    transition: border-color 0.15s, background-color 0.15s;
+}
+
+.decision-option:hover,
+.decision-option:focus-visible {
+    border-color: var(--color-primary);
+}
+
+.decision-option.recommended {
+    border-color: var(--color-primary);
+}
+
+.decision-recommended {
+    color: var(--color-primary);
+    font-size: 12px;
+}
+
+.decision-option-consequence {
+    color: var(--color-text-muted);
+    font-size: 13px;
+}
+
+.decision-other {
+    color: var(--color-text-secondary);
+    border-style: dashed;
+}
+
+.decision-input-row {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    margin: 8px 0;
+}
+
+.decision-input-row textarea {
+    flex: 1;
+    min-width: 0;
+    resize: vertical;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg);
+    color: var(--color-text);
+    font: inherit;
+}
+
+.decision-mic {
+    flex: none;
+    min-width: 44px;
+    min-height: 44px;
+}
+
+.decision-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.decision-footer {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--color-border);
+}
+
+.decision-complement {
+    border-color: var(--color-success);
+}
+
+.decision-complement-title {
+    font-weight: 600;
+    color: var(--color-text);
+}
+
+.decision-queue {
+    background: var(--color-bg-secondary);
+    border: 1px solid var(--color-border);
+    border-radius: 14px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    align-self: start;
+}
+
+.decision-queue.hidden {
+    display: none;
+}
+
+.decision-ref-input {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 8px;
+    border-radius: 8px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg);
+    color: var(--color-text);
+}
+
+.decision-queue-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 60vh;
+    overflow-y: auto;
+}
+
+.decision-queue-open {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    align-items: center;
+    width: 100%;
+    text-align: left;
+    padding: 8px;
+    border-radius: 8px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg-tertiary);
+    color: var(--color-text);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.decision-queue-item.status-on_desk .decision-queue-open {
+    border-color: var(--color-primary);
+}
+
+.decision-queue-question {
+    flex-basis: 100%;
+    color: var(--color-text-secondary);
+}
+
+.decision-queue-empty {
+    color: var(--color-text-muted);
+    font-size: 13px;
+}
+
+@media (max-width: 768px) {
+    .decision-layout,
+    .decision-layout:has(.decision-queue:not(.hidden)) {
+        grid-template-columns: minmax(0, 1fr);
+        padding: 12px 16px;
+    }
+
+    .decision-queue {
+        order: -1;
+    }
+
+    .decision-card {
+        padding: 14px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .decision-option {
+        transition: none;
+    }
+}
