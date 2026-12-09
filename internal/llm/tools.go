@@ -528,6 +528,95 @@ func AllToolDefs() []ToolDef {
 			},
 			Context: ToolContextSession,
 		},
+		// ──── Decision queue (questions for the person, one card at a time) ────
+		{
+			Name: "ask_decision",
+			Description: "Put a question to the person through OpenPoet's decision queue instead of waiting in the terminal. The card waits in a queue ordered by urgency, deadline and effort, and the person answers it in the web or mobile app (or another channel) when it reaches the desk. " +
+				"Ask ONE short question with self-contained context (40-700 characters: what is at stake, what you found, what each option implies), so it can be answered without opening anything else. " +
+				"The answer comes back to this session as a message starting with \"[OpenPoet decision D-N answered]\" while it runs; if this session was stopped, read it with get_decision. " +
+				"The answer authorizes only what the card asked (say it in authorizes), nothing more. Use urgency now only when the deadline is within 24 hours or work is blocked (blocked). " +
+				"Calling it again with the same dedupe_key while the card is open does not create a second card: it updates urgency, deadline, context or blocked.",
+			InputSchema: ToolDefinitionInput{
+				Type: "object",
+				Properties: map[string]ToolPropertySchema{
+					"question": {Type: "string", Description: "One short question (up to 200 characters)"},
+					"context":  {Type: "string", Description: "Self-contained context, 40 to 700 characters"},
+					"kind":     {Type: "string", Description: "choice (pick one option), yes_no, open (free answer) or read (read a document, then answer)", Enum: []string{"choice", "yes_no", "open", "read"}},
+					"options": {Type: "array", Description: "2 to 5 options; required for choice, optional otherwise", MaxItems: 5, Items: &ToolPropertySchema{
+						Type: "object",
+						Properties: map[string]ToolPropertySchema{
+							"label":       {Type: "string", Description: "What the person picks (up to 120 characters)"},
+							"consequence": {Type: "string", Description: "What happens if this option is chosen (up to 300)"},
+						},
+						Required: []string{"label"},
+					}},
+					"recommended": {Type: "string", Description: "The option you recommend: its position 1..n"},
+					"urgency":     {Type: "string", Description: "now (deadline within 24h or blocked work; takes the desk), today, week or whenever", Enum: []string{"now", "today", "week", "whenever"}},
+					"effort":      {Type: "string", Description: "Effort of answering: quick, medium or long", Enum: []string{"quick", "medium", "long"}},
+					"deadline":    {Type: "string", Description: "ISO 8601 date-time with time zone, e.g. 2026-12-10T18:00:00-03:00"},
+					"blocked":     {Type: "string", Description: "What is blocked until the answer"},
+					"authorizes":  {Type: "string", Description: "What the answer authorizes, and nothing beyond it"},
+					"link":        {Type: "string", Description: "Document to read (http(s) URL or /app/ path); required for read unless artifact_id is set"},
+					"artifact_id": {Type: "string", Description: "OpenPoet artifact to read instead of a link"},
+					"front":       {Type: "string", Description: "Front or subject the card belongs to (defaults to nothing; the project is taken from this session)"},
+					"dedupe_key":  {Type: "string", Description: "Stable key of this question, so asking again updates the open card"},
+				},
+				Required: []string{"question", "context", "kind", "urgency", "effort"},
+			},
+			Context: ToolContextSession,
+		},
+		{
+			Name:        "list_decisions",
+			Description: "List the decision cards this session asked, in queue order: open ones by default, or by status (answered, cancelled...).",
+			InputSchema: ToolDefinitionInput{
+				Type: "object",
+				Properties: map[string]ToolPropertySchema{
+					"status": {Type: "string", Description: "open (default), queued, on_desk, snoozed, answered, cancelled; comma-separated for several"},
+				},
+			},
+			Context: ToolContextSession,
+		},
+		{
+			Name:        "get_decision",
+			Description: "Read one decision card this session asked, with its answer and complements once answered.",
+			InputSchema: ToolDefinitionInput{
+				Type: "object",
+				Properties: map[string]ToolPropertySchema{
+					"ref": {Type: "string", Description: "The card: D-N or its id"},
+				},
+				Required: []string{"ref"},
+			},
+			Context: ToolContextSession,
+		},
+		{
+			Name:        "update_decision",
+			Description: "Change an open decision card this session asked: urgency, deadline, context or what is blocked. Raising it to now puts it on the desk.",
+			InputSchema: ToolDefinitionInput{
+				Type: "object",
+				Properties: map[string]ToolPropertySchema{
+					"ref":      {Type: "string", Description: "The card: D-N or its id"},
+					"urgency":  {Type: "string", Description: "now, today, week or whenever", Enum: []string{"now", "today", "week", "whenever"}},
+					"deadline": {Type: "string", Description: "ISO 8601 date-time with time zone; empty string clears it"},
+					"context":  {Type: "string", Description: "New context, 40 to 700 characters"},
+					"blocked":  {Type: "string", Description: "What is blocked; empty string clears it"},
+				},
+				Required: []string{"ref"},
+			},
+			Context: ToolContextSession,
+		},
+		{
+			Name:        "cancel_decision",
+			Description: "Withdraw an open decision card this session asked (for example, the question was settled another way).",
+			InputSchema: ToolDefinitionInput{
+				Type: "object",
+				Properties: map[string]ToolPropertySchema{
+					"ref":    {Type: "string", Description: "The card: D-N or its id"},
+					"reason": {Type: "string", Description: "Why it is withdrawn"},
+				},
+				Required: []string{"ref", "reason"},
+			},
+			Context: ToolContextSession,
+		},
 		// ──── HTML artifacts (versioned interactive documents stored in OpenPoet) ────
 		{
 			Name: "create_artifact",

@@ -104,6 +104,9 @@ type DecisionChange struct {
 	Answer    *DecisionAnswerView
 	Displaced string
 	Fields    []string
+	// Authorization is who made the change (the person answering, for
+	// decision.answered), so an effect acting on it keeps the same principal.
+	Authorization ActionAuthorization
 }
 
 // DecisionEffects receives committed changes. Implementations must not block.
@@ -972,7 +975,7 @@ func (s *DecisionService) Answer(ctx context.Context, command AnswerDecisionComm
 		}
 		v := decisionView(*card, []database.DecisionCardAnswer{*answer}, s.now())
 		view = &v
-		changes = append(changes, DecisionChange{Event: DecisionEventAnswered, Card: v, Answer: &answerView})
+		changes = append(changes, DecisionChange{Event: DecisionEventAnswered, Card: v, Answer: &answerView, Authorization: command.Authorization})
 		return nil
 	})
 	if err != nil {
@@ -1030,7 +1033,7 @@ func (s *DecisionService) Complement(ctx context.Context, command ComplementDeci
 		}
 		v := decisionView(*card, answers, s.now())
 		view = &v
-		changes = append(changes, DecisionChange{Event: DecisionEventComplemented, Card: v, Answer: &answerView})
+		changes = append(changes, DecisionChange{Event: DecisionEventComplemented, Card: v, Answer: &answerView, Authorization: command.Authorization})
 		return nil
 	})
 	if err != nil {

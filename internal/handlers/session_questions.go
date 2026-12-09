@@ -345,13 +345,15 @@ func (a *API) startSessionQuestionMonitor(questions platformSessionQuestions, ef
 			last := make(map[string]string)
 			ticker := time.NewTicker(questionMonitorInterval)
 			defer ticker.Stop()
+			reconciled := false
 			for range ticker.C {
 				ctx := context.Background()
 				running := make(map[string]bool)
 				for _, id := range a.sessionMgr.ListRunningSessions() {
 					running[id] = true
 					current := ""
-					if q, _ := questions.PendingQuestion(ctx, id); q != nil {
+					q, _ := questions.PendingQuestion(ctx, id)
+					if q != nil {
 						current = q.ID
 					}
 					previous := last[id]
@@ -366,11 +368,18 @@ func (a *API) startSessionQuestionMonitor(questions platformSessionQuestions, ef
 						delete(last, id)
 					}
 					a.recovery().PersistAwaitingInput(id, current != "")
+					// The pending question is also a card in the decision queue.
+					a.syncDecisionPrompt(ctx, id, q)
 				}
 				for id := range last {
 					if !running[id] {
 						delete(last, id)
+						a.syncDecisionPrompt(ctx, id, nil)
 					}
+				}
+				if !reconciled {
+					reconciled = true
+					a.reconcileDecisionPrompts(ctx, running)
 				}
 			}
 		}()

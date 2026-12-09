@@ -85,6 +85,9 @@ func executeToolWithOptions(client *APIClient, name string, args json.RawMessage
 	if devboxToolNames[name] {
 		return executeDevboxTool(client, name, params)
 	}
+	if decisionToolNames[name] {
+		return executeDecisionTool(client, name, params)
+	}
 
 	switch name {
 	case "openpoet_list_skills":
