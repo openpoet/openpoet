@@ -304,3 +304,45 @@ func TestDecisionEventsCarryTheProjectForScopedClients(t *testing.T) {
 		t.Fatalf("project_id not carried as expected: %v", payloads)
 	}
 }
+
+func TestDecisionMonitorCancelsStalePromptCardsOfASession(t *testing.T) {
+	f := newDecisionFixture(t)
+	session := DecisionOwner{Type: DecisionOwnerSession, ID: "session-1"}
+	system := ActionAuthorization{Actor: Actor{Type: "system", ID: "session-question-monitor"}, Reason: "test"}
+	prompt := func(key string) *DecisionCreateResult {
+		return f.create(t, func(c *CreateDecisionCommand) {
+			c.Owner = session
+			c.Question = "Pergunta " + key
+			c.DedupeKey = "prompt:" + key
+			c.Source = "session_prompt"
+			c.Authorization = system
+		})
+	}
+	first := prompt("q1")
+	second := prompt("q2")
+	other := f.create(t, func(c *CreateDecisionCommand) {
+		c.Question = "De outro dono"
+		c.Source = "session_prompt"
+		c.DedupeKey = "prompt:q1"
+	})
+
+	if err := f.service.CancelOpenBySource(context.Background(), session, "session_prompt", "prompt:q2", "went away", system); err != nil {
+		t.Fatalf("cancel stale: %v", err)
+	}
+	statusOf := func(id string) string {
+		view, err := f.service.Get(context.Background(), DecisionRef{ID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return view.Status
+	}
+	if statusOf(first.Card.ID) != "cancelled" || statusOf(second.Card.ID) == "cancelled" || statusOf(other.Card.ID) == "cancelled" {
+		t.Fatalf("statuses: first=%s second=%s other=%s", statusOf(first.Card.ID), statusOf(second.Card.ID), statusOf(other.Card.ID))
+	}
+	if err := f.service.CancelOpenBySource(context.Background(), session, "session_prompt", "", "session ended", system); err != nil {
+		t.Fatalf("cancel all: %v", err)
+	}
+	if statusOf(second.Card.ID) != "cancelled" {
+		t.Fatal("the last prompt card stayed open after the session ended")
+	}
+}

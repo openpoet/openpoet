@@ -629,6 +629,12 @@ func (s *DecisionService) Update(ctx context.Context, command UpdateDecisionComm
 // Cancel closes an open card without an answer. Only the owner (or the
 // local user) may.
 func (s *DecisionService) Cancel(ctx context.Context, command CancelDecisionCommand) (*DecisionCardView, error) {
+	return s.cancel(ctx, command, nil)
+}
+
+// cancel cancels a card. A non-nil onBehalfOf means the caller selected the
+// card by that owner, so a system actor working for the owner may cancel it.
+func (s *DecisionService) cancel(ctx context.Context, command CancelDecisionCommand, onBehalfOf *DecisionOwner) (*DecisionCardView, error) {
 	if err := requireActionActor(command.Authorization); err != nil {
 		return nil, err
 	}
@@ -645,7 +651,11 @@ func (s *DecisionService) Cancel(ctx context.Context, command CancelDecisionComm
 		if err != nil {
 			return err
 		}
-		if err := requireDecisionOwner(card, command.Authorization); err != nil {
+		if onBehalfOf != nil {
+			if onBehalfOf.Type != card.OwnerType || onBehalfOf.ID != card.OwnerID {
+				return &Error{Kind: ErrorValidation, Code: "decision_not_owner", Message: "the card belongs to another owner"}
+			}
+		} else if err := requireDecisionOwner(card, command.Authorization); err != nil {
 			return err
 		}
 		if err := requireDecisionOpen(card); err != nil {
@@ -1057,7 +1067,9 @@ func (s *DecisionService) CancelOpenBySource(ctx context.Context, owner Decision
 		if card.Source != source || (keep != "" && card.DedupeKey == keep) {
 			continue
 		}
-		if _, err := s.Cancel(ctx, CancelDecisionCommand{Ref: DecisionRef{ID: card.ID}, Reason: reason, Authorization: authorization}); err != nil &&
+		// The cards were selected by owner, so the monitor (a system actor)
+		// cancels them on the owner's behalf.
+		if _, err := s.cancel(ctx, CancelDecisionCommand{Ref: DecisionRef{ID: card.ID}, Reason: reason, Authorization: authorization}, &owner); err != nil &&
 			!ErrorIsKind(err, ErrorConflict) && !ErrorIsKind(err, ErrorNotFound) {
 			return err
 		}
