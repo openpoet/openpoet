@@ -15,6 +15,9 @@
 //   OPENPOET_E2E_URL  instance (default http://localhost:8080)
 //   OPENPOET_E2E_DB   its SQLite database, read only (default ./openpoet.db)
 //   OPENPOET_E2E_ONLY desktop|iphone|android to run one profile
+//   OPENPOET_E2E_KEEP_QUEUE=1 never put a real queued card on the desk:
+//                     /api/decisions/next answers with the desk as it is
+//                     (for a check against an instance with real cards)
 
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
@@ -79,6 +82,21 @@ async function run(profile) {
   const page = await context.newPage();
   const pageErrors = [];
   page.on('pageerror', err => pageErrors.push(err.message));
+  if (process.env.OPENPOET_E2E_KEEP_QUEUE === '1') {
+    // Other features' real popups (AI suggestions) would cover the screen;
+    // they are hidden, never answered.
+    await context.addInitScript(() => {
+      document.addEventListener('DOMContentLoaded', () => {
+        const style = document.createElement('style');
+        style.textContent = '.ai-suggestions-container { display: none !important; }';
+        document.head.appendChild(style);
+      });
+    });
+    await page.route('**/api/decisions/next', async (route) => {
+      const desk = await route.fetch({ url: `${baseURL}/api/decisions/desk`, method: 'GET' });
+      await route.fulfill({ response: desk });
+    });
+  }
   const press = (locator) => (profile.touch ? locator.tap() : locator.click());
 
   async function createCard(fields) {
