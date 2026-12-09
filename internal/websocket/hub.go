@@ -47,6 +47,7 @@ const (
 	MsgTypeArtifactUpdated MessageType = "artifact_updated"
 	// An annotation on an artifact was created, resolved or reopened
 	MsgTypeArtifactAnnotationsChanged MessageType = "artifact_annotations_changed"
+	MsgTypeDecisionsChanged           MessageType = "decisions_changed"
 
 	// Notification count updates
 	MsgTypeNotificationCount MessageType = "notification_count"
@@ -370,4 +371,13 @@ func (h *Hub) BroadcastHookEvent(sessionID string, msg *Message) {
 	// Also broadcast to global events channel for reconnection recovery
 	eventMsg := &Message{Type: msg.Type, Data: msg.Data}
 	h.BroadcastToChannel("events", eventMsg)
+}
+
+// BroadcastDecisionsChanged tells every UI that the decision queue changed.
+// It carries ids, status and counters only, never the card text.
+func (h *Hub) BroadcastDecisionsChanged(data interface{}) {
+	h.BroadcastToChannel("events", &Message{
+		Type: MsgTypeDecisionsChanged,
+		Data: data,
+	})
 }

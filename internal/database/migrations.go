@@ -108,6 +108,7 @@ var migrations = []Migration{
 	{Version: 88, Description: "artifacts: approval state of an artifact (artifact_reviews), the artifact an old Doc id stands for (artifact_legacy_docs) and the file cards of a chat conversation (ai_chat_file_cards), so proposals and verification documents can be artifacts", Up: migrateV88},
 	{Version: 89, Description: "tool policies: allowlists that grant the retired Docs tools grant the artifact tools that replace them (create_document: create/update/patch_artifact and resolve_artifact_annotation; read_document: read_artifact, list_artifacts, list_artifact_annotations and get_link)", Up: migrateV89},
 	{Version: 90, Description: "devbox ports: the ports agents publish from their devbox container (devbox_port_publications: app, container, project, session, container and host port, relay mode)", Up: migrateV90},
+	{Version: 91, Description: "decision queue: cards that ask the human one question at a time (decision_cards: owner, question, context, kind, options, urgency, effort, due date, dedupe key, desk/queue status) and their answers and complements (decision_card_answers)", Up: migrateV91},
 }
 
 // RunMigrations applies all pending migrations to the database.
@@ -2669,6 +2670,73 @@ func migrateV90(tx *sqlx.Tx) error {
 	)`
 	if _, err := tx.Exec(stmt); err != nil {
 		return fmt.Errorf("migrateV90 failed: %w\nSQL: %s", err, stmt)
+	}
+	return nil
+}
+
+func migrateV91(tx *sqlx.Tx) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS decision_cards (
+			id TEXT PRIMARY KEY,
+			number INTEGER NOT NULL UNIQUE,
+			owner_type TEXT NOT NULL CHECK(owner_type IN ('automation_client', 'session', 'user')),
+			owner_id TEXT NOT NULL,
+			owner_agent TEXT NOT NULL DEFAULT '',
+			project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+			front TEXT NOT NULL DEFAULT '',
+			question TEXT NOT NULL,
+			context TEXT NOT NULL,
+			kind TEXT NOT NULL CHECK(kind IN ('choice', 'yes_no', 'open', 'read')),
+			options_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(options_json)),
+			recommended TEXT NOT NULL DEFAULT '',
+			link_url TEXT NOT NULL DEFAULT '',
+			artifact_id TEXT NOT NULL DEFAULT '',
+			read_minutes INTEGER NOT NULL DEFAULT 0,
+			urgency TEXT NOT NULL CHECK(urgency IN ('now', 'today', 'week', 'whenever')),
+			effort TEXT NOT NULL CHECK(effort IN ('quick', 'medium', 'long')),
+			due_at TIMESTAMP,
+			blocks TEXT NOT NULL DEFAULT '',
+			authorizes TEXT NOT NULL DEFAULT '',
+			origin_ref TEXT NOT NULL DEFAULT '',
+			dedupe_key TEXT NOT NULL DEFAULT '',
+			source TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL CHECK(status IN ('queued', 'on_desk', 'snoozed', 'answered', 'cancelled')),
+			queued_at TIMESTAMP NOT NULL,
+			snoozed_until TIMESTAMP,
+			presented_at TIMESTAMP,
+			presented_via TEXT NOT NULL DEFAULT '',
+			cancel_reason TEXT NOT NULL DEFAULT '',
+			version INTEGER NOT NULL DEFAULT 1,
+			created_by TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMP NOT NULL,
+			updated_at TIMESTAMP NOT NULL,
+			closed_at TIMESTAMP
+		)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS ux_decision_cards_dedupe
+			ON decision_cards(owner_type, owner_id, dedupe_key)
+			WHERE dedupe_key <> '' AND status IN ('queued', 'on_desk', 'snoozed')`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS ux_decision_cards_desk ON decision_cards(status) WHERE status = 'on_desk'`,
+		`CREATE INDEX IF NOT EXISTS ix_decision_cards_status ON decision_cards(status, urgency)`,
+		`CREATE INDEX IF NOT EXISTS ix_decision_cards_owner ON decision_cards(owner_type, owner_id, status)`,
+		`CREATE INDEX IF NOT EXISTS ix_decision_cards_origin ON decision_cards(origin_ref)`,
+		`CREATE TABLE IF NOT EXISTS decision_card_answers (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			card_id TEXT NOT NULL REFERENCES decision_cards(id) ON DELETE CASCADE,
+			kind TEXT NOT NULL CHECK(kind IN ('answer', 'complement')),
+			option_id TEXT NOT NULL DEFAULT '',
+			option_label TEXT NOT NULL DEFAULT '',
+			text TEXT NOT NULL DEFAULT '',
+			from_audio INTEGER NOT NULL DEFAULT 0,
+			channel TEXT NOT NULL,
+			answered_by TEXT NOT NULL,
+			created_at TIMESTAMP NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS ix_decision_card_answers_card ON decision_card_answers(card_id, id)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrateV91 failed: %w\nSQL: %s", err, stmt)
+		}
 	}
 	return nil
 }

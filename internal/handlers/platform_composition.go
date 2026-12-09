@@ -48,9 +48,12 @@ const (
 	// sessions.turn_preflight (read) and sessions.reconcile_turn (mutation)
 	// diagnose and close a turn the hooks left open: +2 capabilities, +1
 	// mutation, +1 read.
-	expectedPlatformCapabilities = 199
-	expectedPlatformMutations    = 131
-	expectedPlatformReads        = 68
+	// The decision queue added decisions.get/list/desk (reads) and
+	// decisions.create/update/cancel/next/open/snooze/answer/complement
+	// (mutations): +11 capabilities, +8 mutations, +3 reads.
+	expectedPlatformCapabilities = 210
+	expectedPlatformMutations    = 139
+	expectedPlatformReads        = 71
 )
 
 // PlatformServices is the explicit runtime composition root for Automation.
@@ -192,6 +195,7 @@ func (a *API) ConfigurePlatformServices(services PlatformServices) error {
 		AIQueries:            services.DB,
 		TokenUsageQueries:    services.DB,
 		Links:                a.Links(),
+		Decisions:            application.NewDecisionService(services.DB, &decisionEffects{hub: services.Hub}),
 	}
 
 	registry, err := automation.NewPlatformCapabilityRegistry(a.capabilities)

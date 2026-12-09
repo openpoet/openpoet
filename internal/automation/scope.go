@@ -75,6 +75,9 @@ const (
 	ScopeUpdateExecute      Scope = "update:execute"
 	ScopeVoiceUse           Scope = "voice:use"
 	ScopeSessionsWrite      Scope = "sessions:write"
+	ScopeDecisionsRead      Scope = "decisions:read"
+	ScopeDecisionsWrite     Scope = "decisions:write"
+	ScopeDecisionsAnswer    Scope = "decisions:answer"
 )
 
 var knownScopes = map[Scope]struct{}{
@@ -128,6 +131,9 @@ var knownScopes = map[Scope]struct{}{
 	ScopeTagsWrite:          {},
 	ScopeGroupsRead:         {},
 	ScopeBlackboardRead:     {},
+	ScopeDecisionsRead:      {},
+	ScopeDecisionsWrite:     {},
+	ScopeDecisionsAnswer:    {},
 	ScopeBlackboardWrite:    {},
 	ScopeEnvironmentsManage: {},
 	ScopeEnvironmentsRead:   {},

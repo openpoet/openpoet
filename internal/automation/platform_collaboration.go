@@ -58,6 +58,9 @@ type CollaborationPlatformServices struct {
 	TokenUsageQueries    TokenUsageCollaborationReadPort
 	// Links is optional: without it artifact results carry an empty "url".
 	Links PublicLinks
+	// Decisions is optional: without it the decisions.* capabilities are not
+	// registered.
+	Decisions *application.DecisionService
 }
 
 func RegisterCollaborationPlatformCapabilities(registry *PlatformCapabilityRegistry, services CollaborationPlatformServices) error {
@@ -80,6 +83,12 @@ func RegisterCollaborationPlatformCapabilities(registry *PlatformCapabilityRegis
 		{notificationCollaborationDefinitions(), &notificationCollaborationExecutor{service: services.Notifications}},
 		{notificationDeliveryCollaborationDefinitions(), &notificationDeliveryCollaborationExecutor{service: services.NotificationDelivery}},
 		{tokenUsageCollaborationDefinitions(), &tokenUsageCollaborationExecutor{service: services.TokenUsage, queries: services.TokenUsageQueries}},
+	}
+	if services.Decisions != nil {
+		groups = append(groups, struct {
+			definitions []PlatformCapabilityDefinition
+			executor    PlatformDomainExecutor
+		}{decisionCollaborationDefinitions(), &decisionCollaborationExecutor{service: services.Decisions}})
 	}
 	for _, group := range groups {
 		for _, definition := range group.definitions {

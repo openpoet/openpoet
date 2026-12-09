@@ -1,0 +1,379 @@
+package automation
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"openpoet/internal/application"
+)
+
+// Decision queue capabilities. The owner of a card is always the calling
+// client; "agent" names the agent behind it (a client can act for several).
+// Field names follow the contract the clients already speak (blocked,
+// deadline, link) and both the English and the Portuguese enum values are
+// accepted.
+
+const (
+	decisionCardTargetDescription = `{} (the card is named in the payload: "ref" is its id or "D-N")`
+	decisionCardNotes             = "A card is {id, number, ref:\"D-N\", owner{type,id,agent}, front, question, context, kind, options[{id,label,consequence}], recommended, link, artifact_id, read_minutes, urgency, effort, due_at, overdue, blocks, authorizes, origin_ref, dedupe_key, source, status (queued|on_desk|snoozed|answered|cancelled), version, answers[...]}. "
+	decisionEventsNotes           = "Changes are published as events decision.created|updated|presented|snoozed|answered|complemented|cancelled (aggregate decision_card); filter /events with ?types=decision.* and match payload.owner."
+	maxDecisionAutomationPayload  = 32 << 10
+)
+
+// flexibleText accepts a JSON string or number ("2" or 2).
+type flexibleText string
+
+func (f *flexibleText) UnmarshalJSON(data []byte) error {
+	data = bytes.TrimSpace(data)
+	if len(data) > 0 && data[0] == '"' {
+		var text string
+		if err := json.Unmarshal(data, &text); err != nil {
+			return err
+		}
+		*f = flexibleText(text)
+		return nil
+	}
+	var number json.Number
+	if err := json.Unmarshal(data, &number); err != nil {
+		return err
+	}
+	*f = flexibleText(number.String())
+	return nil
+}
+
+type decisionOptionPayload struct {
+	ID          string `json:"id,omitempty" doc:"optional option id (lowercase); options without one are numbered 1..n"`
+	Label       string `json:"label" doc:"what the human picks (up to 120 characters)"`
+	Consequence string `json:"consequence,omitempty" doc:"what happens if this option is chosen (up to 300)"`
+}
+
+type decisionCreatePayload struct {
+	Agent       string                  `json:"agent,omitempty" doc:"slug of the agent that owns the card (the client stays the owner)"`
+	Front       string                  `json:"front,omitempty" doc:"front / project the card belongs to (up to 80)"`
+	Question    string                  `json:"question" doc:"ONE short question (up to 200 characters)"`
+	Context     string                  `json:"context" doc:"self-contained context, 40 to 700 characters"`
+	Kind        string                  `json:"kind" doc:"choice|yes_no|open|read (or escolha|sim_nao|aberta|leitura)"`
+	Options     []decisionOptionPayload `json:"options,omitempty" doc:"2 to 5 options; required for choice, default Sim/Não for yes_no"`
+	Recommended flexibleText            `json:"recommended,omitempty" doc:"recommended option: its id or its position 1..n"`
+	Urgency     string                  `json:"urgency" doc:"now|today|week|whenever (or agora|hoje|semana|quando_der); now needs a deadline within 24h or blocked work, and takes the desk"`
+	Effort      string                  `json:"effort" doc:"effort of answering: quick|medium|long (or rapido|medio|longo)"`
+	Deadline    string                  `json:"deadline,omitempty" doc:"ISO 8601 date-time with time zone"`
+	Blocked     string                  `json:"blocked,omitempty" doc:"what is blocked until the answer (up to 300)"`
+	Authorizes  string                  `json:"authorizes,omitempty" doc:"what the answer authorizes, and nothing beyond it (up to 300)"`
+	Link        string                  `json:"link,omitempty" doc:"document to read: http(s) URL or /app/ path; required for read cards unless artifact_id is set"`
+	ArtifactID  string                  `json:"artifact_id,omitempty" doc:"OpenPoet artifact to read instead of a link"`
+	ReadMinutes int                     `json:"read_minutes,omitempty" doc:"estimated reading time in minutes (0-600)"`
+	ProjectID   int64                   `json:"project_id,omitempty" doc:"OpenPoet project the card is about"`
+	OriginRef   string                  `json:"origin_ref,omitempty" doc:"where the question comes from (e.g. task:12, session:abc, or a reference of the client)"`
+	DedupeKey   string                  `json:"dedupe_key,omitempty" doc:"an open card of this client with the same key is returned instead of a new one (new urgency, deadline, context or blocked are applied)"`
+}
+
+type decisionRefPayload struct {
+	Ref string `json:"ref" doc:"card id or D-N"`
+}
+
+type decisionUpdatePayload struct {
+	Ref             string  `json:"ref" doc:"card id or D-N"`
+	Urgency         *string `json:"urgency,omitempty" doc:"now|today|week|whenever (or agora|hoje|semana|quando_der)"`
+	Deadline        *string `json:"deadline,omitempty" doc:"ISO 8601 date-time with time zone; empty string clears it"`
+	Context         *string `json:"context,omitempty" doc:"new context, 40 to 700 characters"`
+	Blocked         *string `json:"blocked,omitempty" doc:"what is blocked; empty string clears it"`
+	ExpectedVersion *int64  `json:"expected_version,omitempty" doc:"refuse the update if the card is no longer at this version"`
+}
+
+type decisionCancelPayload struct {
+	Ref    string `json:"ref" doc:"card id or D-N"`
+	Reason string `json:"reason" doc:"why the card is cancelled (up to 300)"`
+}
+
+type decisionListPayload struct {
+	Agent     string   `json:"agent,omitempty" doc:"only cards of this agent"`
+	AllOwners bool     `json:"all_owners,omitempty" doc:"list the cards of every owner (supervision); default: only this client's cards"`
+	Status    []string `json:"status,omitempty" doc:"open (default), queued, on_desk, snoozed, answered, cancelled"`
+	OriginRef string   `json:"origin_ref,omitempty" doc:"only cards with this origin_ref"`
+	DedupeKey string   `json:"dedupe_key,omitempty" doc:"only cards with this dedupe_key"`
+	Effort    string   `json:"effort,omitempty" doc:"only cards of this effort (quick for the 'rápidas' filter)"`
+	Limit     int      `json:"limit,omitempty" doc:"at most this many cards (default and maximum 500)"`
+}
+
+type decisionNextPayload struct {
+	Effort string `json:"effort,omitempty" doc:"quick for 'rápidas': only cards of that effort come to the desk"`
+	Via    string `json:"via,omitempty" doc:"channel that shows the card (web, whatsapp)"`
+}
+
+type decisionOpenPayload struct {
+	Ref string `json:"ref" doc:"card id or D-N to put on the desk"`
+	Via string `json:"via,omitempty" doc:"channel that shows the card (web, whatsapp)"`
+}
+
+type decisionSnoozePayload struct {
+	Ref     string `json:"ref,omitempty" doc:"card id or D-N; default: the card on the desk"`
+	Until   string `json:"until,omitempty" doc:"ISO 8601 date-time with time zone; default: 4 hours from now (at most 30 days)"`
+	Minutes int    `json:"minutes,omitempty" doc:"snooze for this many minutes instead of until"`
+}
+
+type decisionAnswerPayload struct {
+	Ref             string       `json:"ref,omitempty" doc:"card id or D-N; default: the card on the desk"`
+	Option          flexibleText `json:"option,omitempty" doc:"chosen option: its id or its position 1..n"`
+	Text            string       `json:"text,omitempty" doc:"free text: the answer itself ('Outro / vou explicar'), or a comment on the option"`
+	FromAudio       bool         `json:"from_audio,omitempty" doc:"text is a transcription of audio (only the transcription is stored)"`
+	Channel         string       `json:"channel,omitempty" doc:"where the human answered (web, whatsapp, api)"`
+	ExpectedVersion *int64       `json:"expected_version,omitempty" doc:"refuse the answer if the card is no longer at this version"`
+}
+
+type decisionComplementPayload struct {
+	Ref       string `json:"ref" doc:"card id or D-N of the answered card"`
+	Text      string `json:"text" doc:"complement to the answer (up to 10 minutes after it)"`
+	FromAudio bool   `json:"from_audio,omitempty" doc:"text is a transcription of audio"`
+	Channel   string `json:"channel,omitempty" doc:"where the human answered (web, whatsapp, api)"`
+}
+
+func decisionCollaborationDefinitions() []PlatformCapabilityDefinition {
+	read := func(name string, prototype any, example, notes string) PlatformCapabilityDefinition {
+		return withPayloadSchema(collaborationReadCapability(name, "decision_queue", "decisions:read"), decisionCardTargetDescription, prototype, example, notes)
+	}
+	write := func(name, scope string, prototype any, example, notes string) PlatformCapabilityDefinition {
+		return withPayloadSchema(collaborationPayloadLimit(collaborationWriteCapability(name, "decision_queue", scope), maxDecisionAutomationPayload),
+			decisionCardTargetDescription, prototype, example, notes)
+	}
+	return []PlatformCapabilityDefinition{
+		write("decisions.create", "decisions:write", decisionCreatePayload{},
+			`{"agent":"assistant","front":"Casa","question":"Aprovo o orçamento B?","context":"Três orçamentos; B é 12% mais caro mas inclui impermeabilização e começa dia 15.","kind":"escolha","options":[{"label":"Orçamento A","consequence":"mais barato"},{"label":"Orçamento B","consequence":"obra dia 15"}],"recommended":2,"urgency":"hoje","effort":"rapido","deadline":"2026-12-10T18:00:00-03:00","blocked":"agenda do pedreiro","origin_ref":"task:12","dedupe_key":"reforma-orcamento"}`,
+			"Returns {card, created, position}. "+decisionCardNotes+decisionEventsNotes),
+		write("decisions.update", "decisions:write", decisionUpdatePayload{}, `{"ref":"D-12","urgency":"agora","blocked":"obra parada"}`,
+			"Owner only. Returns the card. "+decisionCardNotes),
+		write("decisions.cancel", "decisions:write", decisionCancelPayload{}, `{"ref":"D-12","reason":"resolvido por outro caminho"}`,
+			"Owner only. Returns the card. "+decisionCardNotes),
+		read("decisions.get", decisionRefPayload{}, `{"ref":"D-12"}`, "Returns the card with its answers. "+decisionCardNotes),
+		read("decisions.list", decisionListPayload{}, `{"agent":"assistant"}`,
+			"Returns {cards} in queue order (the card on the desk first). "+decisionCardNotes),
+		read("decisions.desk", nil, "", "Returns {card, counts{open,queued,quick,snoozed,now,on_desk}}: the card on the desk (null when none). Changes nothing."),
+		write("decisions.next", "decisions:answer", decisionNextPayload{}, `{"effort":"rapido","via":"whatsapp"}`,
+			"'próxima' / 'rápidas': keeps the card on the desk or brings up the head of the queue. Returns the desk."),
+		write("decisions.open", "decisions:answer", decisionOpenPayload{}, `{"ref":"D-12","via":"whatsapp"}`,
+			"'D-N': puts that card on the desk; the card there goes back to the queue. Returns the desk."),
+		write("decisions.snooze", "decisions:answer", decisionSnoozePayload{}, `{"minutes":120}`,
+			"'depois': takes the card out of the queue until a time. Returns the card."),
+		write("decisions.answer", "decisions:answer", decisionAnswerPayload{}, `{"ref":"D-12","option":2,"channel":"whatsapp"}`,
+			"The one answer of a card (a second one is refused with decision_already_answered). Returns the card. "+decisionEventsNotes),
+		write("decisions.complement", "decisions:answer", decisionComplementPayload{}, `{"ref":"D-12","text":"e avise o pedreiro"}`,
+			"Adds text to the answer, up to 10 minutes after it. Returns the card."),
+	}
+}
+
+type decisionCollaborationExecutor struct {
+	service *application.DecisionService
+}
+
+func (e *decisionCollaborationExecutor) Validate(_ context.Context, input PlatformExecutionInput) (PlatformValidatedCommand, error) {
+	if e == nil || e.service == nil {
+		return nil, platformFailure("decision_queue_unavailable", "the decision queue is unavailable", true)
+	}
+	if _, err := decodeCollaborationTarget(input.Target); err != nil {
+		return nil, err
+	}
+	command := func(preview map[string]any, run func(context.Context, application.ActionAuthorization) (any, error)) (PlatformValidatedCommand, error) {
+		return &collaborationValidatedCommand{preview: collaborationPreview(input.Handler, preview), execute: run}, nil
+	}
+	switch input.Handler {
+	case "decisions.create":
+		var payload decisionCreatePayload
+		if err := decodeCollaborationPayload(input.Payload, &payload); err != nil {
+			return nil, err
+		}
+		deadline, err := decisionDeadline(payload.Deadline, "deadline")
+		if err != nil {
+			return nil, err
+		}
+		options := make([]application.DecisionOptionInput, len(payload.Options))
+		for i, option := range payload.Options {
+			options[i] = application.DecisionOptionInput{ID: option.ID, Label: option.Label, Consequence: option.Consequence}
+		}
+		var projectID *int64
+		if payload.ProjectID > 0 {
+			projectID = &payload.ProjectID
+		}
+		return command(map[string]any{"question": payload.Question, "urgency": payload.Urgency}, func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
+			return e.service.Create(ctx, application.CreateDecisionCommand{
+				Owner:     decisionOwnerFor(authorization, payload.Agent),
+				ProjectID: projectID, Front: payload.Front, Question: payload.Question, Context: payload.Context,
+				Kind: payload.Kind, Options: options, Recommended: string(payload.Recommended), Link: payload.Link,
+				ArtifactID: payload.ArtifactID, ReadMinutes: payload.ReadMinutes, Urgency: payload.Urgency, Effort: payload.Effort,
+				DueAt: deadline, Blocks: payload.Blocked, Authorizes: payload.Authorizes, OriginRef: payload.OriginRef,
+				DedupeKey: payload.DedupeKey, Source: "automation", Authorization: authorization,
+			})
+		})
+	case "decisions.update":
+		var payload decisionUpdatePayload
+		if err := decodeCollaborationPayload(input.Payload, &payload); err != nil {
+			return nil, err
+		}
+		ref, err := requiredDecisionRef(payload.Ref)
+		if err != nil {
+			return nil, err
+		}
+		update := application.UpdateDecisionCommand{Ref: ref, ExpectedVersion: payload.ExpectedVersion, Urgency: payload.Urgency, Context: payload.Context, Blocks: payload.Blocked}
+		if payload.Deadline != nil {
+			if strings.TrimSpace(*payload.Deadline) == "" {
+				update.ClearDueAt = true
+			} else if update.DueAt, err = decisionDeadline(*payload.Deadline, "deadline"); err != nil {
+				return nil, err
+			}
+		}
+		return command(map[string]any{"ref": payload.Ref}, func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
+			update.Authorization = authorization
+			return e.service.Update(ctx, update)
+		})
+	case "decisions.cancel":
+		var payload decisionCancelPayload
+		if err := decodeCollaborationPayload(input.Payload, &payload); err != nil {
+			return nil, err
+		}
+		ref, err := requiredDecisionRef(payload.Ref)
+		if err != nil {
+			return nil, err
+		}
+		return command(map[string]any{"ref": payload.Ref}, func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
+			return e.service.Cancel(ctx, application.CancelDecisionCommand{Ref: ref, Reason: payload.Reason, Authorization: authorization})
+		})
+	case "decisions.get":
+		var payload decisionRefPayload
+		if err := decodeCollaborationPayload(input.Payload, &payload); err != nil {
+			return nil, err
+		}
+		ref, err := requiredDecisionRef(payload.Ref)
+		if err != nil {
+			return nil, err
+		}
+		return command(map[string]any{"ref": payload.Ref}, func(ctx context.Context, _ application.ActionAuthorization) (any, error) {
+			return e.service.Get(ctx, ref)
+		})
+	case "decisions.list":
+		var payload decisionListPayload
+		if err := decodeCollaborationPayload(input.Payload, &payload); err != nil {
+			return nil, err
+		}
+		return command(map[string]any{"all_owners": payload.AllOwners}, func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
+			query := application.DecisionListQuery{
+				Statuses: payload.Status, OwnerAgent: strings.ToLower(strings.TrimSpace(payload.Agent)), OriginRef: payload.OriginRef,
+				DedupeKey: payload.DedupeKey, Effort: payload.Effort, Limit: payload.Limit,
+			}
+			if !payload.AllOwners {
+				owner := decisionOwnerFor(authorization, "")
+				query.OwnerType, query.OwnerID = owner.Type, owner.ID
+			}
+			cards, err := e.service.List(ctx, query)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"cards": cards}, nil
+		})
+	case "decisions.desk":
+		if err := requireEmptyCollaborationPayload(input.Payload); err != nil {
+			return nil, err
+		}
+		return command(nil, func(ctx context.Context, _ application.ActionAuthorization) (any, error) {
+			return e.service.Desk(ctx)
+		})
+	case "decisions.next":
+		var payload decisionNextPayload
+		if err := decodeCollaborationPayload(input.Payload, &payload); err != nil {
+			return nil, err
+		}
+		return command(map[string]any{"effort": payload.Effort}, func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
+			return e.service.Next(ctx, application.NextDecisionCommand{Effort: payload.Effort, Via: payload.Via, Authorization: authorization})
+		})
+	case "decisions.open":
+		var payload decisionOpenPayload
+		if err := decodeCollaborationPayload(input.Payload, &payload); err != nil {
+			return nil, err
+		}
+		ref, err := requiredDecisionRef(payload.Ref)
+		if err != nil {
+			return nil, err
+		}
+		return command(map[string]any{"ref": payload.Ref}, func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
+			return e.service.Open(ctx, application.OpenDecisionCommand{Ref: ref, Via: payload.Via, Authorization: authorization})
+		})
+	case "decisions.snooze":
+		var payload decisionSnoozePayload
+		if err := decodeCollaborationPayload(input.Payload, &payload); err != nil {
+			return nil, err
+		}
+		until, err := decisionDeadline(payload.Until, "until")
+		if err != nil {
+			return nil, err
+		}
+		if payload.Minutes < 0 || (payload.Minutes > 0 && until != nil) {
+			return nil, platformFailure("platform_payload_invalid", "send until or a positive minutes, not both", false)
+		}
+		return command(map[string]any{"ref": payload.Ref}, func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
+			if payload.Minutes > 0 {
+				t := time.Now().Add(time.Duration(payload.Minutes) * time.Minute)
+				until = &t
+			}
+			return e.service.Snooze(ctx, application.SnoozeDecisionCommand{Ref: application.ParseDecisionRef(payload.Ref), Until: until, Authorization: authorization})
+		})
+	case "decisions.answer":
+		var payload decisionAnswerPayload
+		if err := decodeCollaborationPayload(input.Payload, &payload); err != nil {
+			return nil, err
+		}
+		return command(map[string]any{"ref": payload.Ref, "option": string(payload.Option)}, func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
+			return e.service.Answer(ctx, application.AnswerDecisionCommand{
+				Ref: application.ParseDecisionRef(payload.Ref), ExpectedVersion: payload.ExpectedVersion, OptionID: string(payload.Option),
+				Text: payload.Text, FromAudio: payload.FromAudio, Channel: payload.Channel, Authorization: authorization,
+			})
+		})
+	case "decisions.complement":
+		var payload decisionComplementPayload
+		if err := decodeCollaborationPayload(input.Payload, &payload); err != nil {
+			return nil, err
+		}
+		ref, err := requiredDecisionRef(payload.Ref)
+		if err != nil {
+			return nil, err
+		}
+		return command(map[string]any{"ref": payload.Ref}, func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
+			return e.service.Complement(ctx, application.ComplementDecisionCommand{
+				Ref: ref, Text: payload.Text, FromAudio: payload.FromAudio, Channel: payload.Channel, Authorization: authorization,
+			})
+		})
+	}
+	return nil, platformFailure("platform_handler_unsupported", "the decision capability handler is unsupported", false)
+}
+
+// decisionOwnerFor makes the calling principal the owner of a card.
+func decisionOwnerFor(authorization application.ActionAuthorization, agent string) application.DecisionOwner {
+	ownerType := strings.TrimSpace(authorization.Actor.Type)
+	switch ownerType {
+	case application.DecisionOwnerSession, application.DecisionOwnerUser, application.DecisionOwnerAutomationClient:
+	default:
+		ownerType = application.DecisionOwnerAutomationClient
+	}
+	return application.DecisionOwner{Type: ownerType, ID: strings.TrimSpace(authorization.Actor.ID), Agent: agent}
+}
+
+func requiredDecisionRef(value string) (application.DecisionRef, error) {
+	value = strings.TrimSpace(value)
+	if value == "" || len(value) > maxCollaborationIDRunes {
+		return application.DecisionRef{}, platformFailure("platform_payload_invalid", "ref (card id or D-N) is required", false)
+	}
+	return application.ParseDecisionRef(value), nil
+}
+
+// decisionDeadline parses an ISO 8601 date-time that carries a time zone.
+func decisionDeadline(value, field string) (*time.Time, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, nil
+	}
+	parsed, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return nil, platformFailure("platform_payload_invalid", field+" must be an ISO 8601 date-time with time zone (e.g. 2026-12-10T18:00:00-03:00)", false)
+	}
+	return &parsed, nil
+}
