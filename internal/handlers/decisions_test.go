@@ -115,6 +115,17 @@ func TestDecisionPromptCardFromSessionQuestion(t *testing.T) {
 	if _, fits := decisionPromptCard(session, "web", multi); fits {
 		t.Fatal("a multi-question prompt became a card")
 	}
+	long := strings.Repeat("a long question ", 20) + "the end?"
+	cut := &sessionprompt.Question{ID: "q-4", Text: long, ToolName: "AskUserQuestion",
+		Options: []sessionprompt.Option{{Index: 1, Label: "Yes"}, {Index: 2, Label: "No"}}}
+	command, fits = decisionPromptCard(session, "web", cut)
+	if !fits || !strings.HasSuffix(command.Question, "…") || len([]rune(command.Question)) != 200 {
+		t.Fatalf("long question title = %q", command.Question)
+	}
+	// The web card shows the context's first paragraph as the full title.
+	if !strings.HasPrefix(command.Context, oneLine(long)+"\n\nSession ") {
+		t.Fatalf("long question context = %q", command.Context)
+	}
 	free := &sessionprompt.Question{ID: "q-3", Text: "What name?", AcceptsText: true}
 	if command, fits := decisionPromptCard(session, "", free); !fits || command.Kind != "open" {
 		t.Fatalf("free-text prompt = %+v %v", command, fits)

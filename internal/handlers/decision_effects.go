@@ -194,14 +194,17 @@ func decisionPromptCard(session *database.Session, projectName string, q *sessio
 		name = session.ID
 	}
 	var context strings.Builder
+	// The question is capped at 200 runes; a longer one goes whole as the
+	// context's first paragraph, which the web card shows as its title.
+	if utf8.RuneCountInString(text) > 200 {
+		context.WriteString(text)
+		context.WriteString("\n\n")
+	}
 	fmt.Fprintf(&context, "Session %q", name)
 	if projectName != "" {
 		fmt.Fprintf(&context, " in project %q", projectName)
 	}
 	context.WriteString(" is stopped waiting for this answer.")
-	if utf8.RuneCountInString(text) > 200 {
-		fmt.Fprintf(&context, " Full question: %s", text)
-	}
 	if q.ToolName != "" {
 		fmt.Fprintf(&context, " Tool: %s", q.ToolName)
 		if input := oneLine(q.ToolInput); input != "" {

@@ -114,6 +114,45 @@ async function run(viewport) {
     await page.waitForFunction(() => document.querySelector('.decision-card .decision-question')?.textContent.includes('Open one'), null, { timeout: 10000 });
     assert.equal(new URL(page.url()).searchParams.get('decision'), open.ref);
 
+    // A cut title shows whole (the full text is the context's first
+    // paragraph), and with "Other" open on a tall card the send button can
+    // still be reached: the layout scrolls instead of clipping.
+    const longText = `${MARK} ${'A long session question that does not fit the card title. '.repeat(6)}end of the full question.`;
+    const long = (await api(page, 'POST', '/api/decisions', {
+      question: `${longText.slice(0, 198)}…`, kind: 'choice', urgency: 'whenever', effort: 'quick',
+      context: `${longText}\n\nSession "smoke" is stopped waiting for this answer.`,
+      options: [1, 2, 3, 4, 5].map(n => ({ label: `Option ${n}`, consequence: `What option ${n} does, described at some length. ${MARK}` })),
+      dedupe_key: `${MARK}-long`,
+    }));
+    assert.equal(long.status, 201, long.text);
+    await page.goto(`${baseURL}/app/decision/${long.json.card.ref}`, { waitUntil: 'networkidle' });
+    await page.waitForFunction(() => document.querySelector('.decision-card .decision-question')?.textContent.includes('end of the full question'), null, { timeout: 10000 });
+    assert.ok(!(await page.locator('.decision-context').textContent()).includes('end of the full question'), 'the full question is not repeated in the context');
+    const title = await page.locator('.decision-question').evaluate(el => ({ sw: el.scrollWidth, cw: el.clientWidth, sh: el.scrollHeight, ch: el.clientHeight }));
+    assert.ok(title.sw <= title.cw + 1 && title.sh <= title.ch + 1, `title is not clipped: ${JSON.stringify(title)}`);
+    await page.locator('.decision-other').click();
+    const send = page.locator('.decision-send');
+    await send.waitFor();
+    const reach = await send.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      const layout = document.querySelector('.decision-layout');
+      return { inView: r.top >= 0 && r.bottom <= window.innerHeight, hit: hit === el || el.contains(hit), scrolls: layout.scrollHeight > layout.clientHeight };
+    });
+    assert.ok(reach.scrolls, 'the tall card overflows the viewport in this test');
+    assert.ok(reach.inView && reach.hit, `send button is reachable after opening Other: ${JSON.stringify(reach)}`);
+    // The footer at the very bottom is reachable by scrolling, too.
+    await page.locator('.decision-layout').evaluate(el => { el.scrollTop = el.scrollHeight; });
+    const footerHit = await page.locator('.decision-footer .btn').last().evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === el;
+    });
+    assert.ok(footerHit, 'the last footer button can be scrolled into view');
+    await page.locator('.decision-text').fill('answer from the long card');
+    await send.click();
+    await page.waitForFunction(() => document.querySelector('.decision-complement'), null, { timeout: 10000 });
+    assert.equal((await api(page, 'GET', `/api/decisions/${long.json.card.ref}`)).json.answers[0].text, 'answer from the long card');
+
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.ok(overflow <= 1, `no horizontal scroll at ${viewport.width}px (overflow ${overflow})`);
     assert.deepEqual(pageErrors, []);
@@ -128,8 +167,8 @@ async function run(viewport) {
 }
 
 (async () => {
-  await run({ width: 1366, height: 900 });
-  await run({ width: 390, height: 844 });
+  await run({ width: 1366, height: 700 });
+  await run({ width: 390, height: 664 });
   console.log('decision-queue-smoke: ok');
 })().catch(err => {
   console.error(err);

@@ -44,12 +44,20 @@
 }
 
 .decision-layout {
+    /* .view clips its overflow: the layout is the view's scroll container,
+       so a tall card (long title, open text field) still reaches its send
+       button. */
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    align-content: start;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
-    padding: 16px;
-    max-width: 1100px;
-    margin: 0 auto;
+    /* Full width so the scrollbar sits at the edge; the content stays
+       within 1100px through the side padding. */
+    padding: 16px max(16px, calc((100% - 1100px) / 2 + 16px));
     width: 100%;
     box-sizing: border-box;
 }
@@ -131,6 +139,8 @@
 
 .decision-question {
     margin: 12px 0 8px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     font-size: 1.15rem;
     line-height: 1.35;
     color: var(--color-text);
@@ -234,6 +244,10 @@
     gap: 8px;
 }
 
+.decision-send {
+    scroll-margin-bottom: 16px;
+}
+
 .decision-footer {
     margin-top: 12px;
     padding-top: 12px;
@@ -308,6 +322,8 @@
 
 .decision-queue-question {
     flex-basis: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
     color: var(--color-text-secondary);
 }
 

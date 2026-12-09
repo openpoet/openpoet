@@ -197,7 +197,7 @@ class DecisionQueue {
             case 'other':
                 this.otherOpen = !this.otherOpen;
                 this.render();
-                if (this.otherOpen) this.root.querySelector('.decision-text')?.focus();
+                if (this.otherOpen) this.revealTextField();
                 return;
             case 'send-text':
                 return this.sendText();
@@ -238,6 +238,37 @@ class DecisionQueue {
             default:
                 return;
         }
+    }
+
+    // Focuses the answer field and scrolls so its send button is in view: on
+    // a tall card it would otherwise sit below the fold.
+    revealTextField() {
+        const field = this.root.querySelector('.decision-text');
+        field?.focus({ preventScroll: true });
+        const send = this.root.querySelector('.decision-send');
+        (send || field)?.scrollIntoView({ block: 'nearest' });
+    }
+
+    // The card question is capped (200 characters) and ends with "…" when it
+    // was cut; the full text then also sits in the context, as a paragraph of
+    // its own (or, on older cards, after "Full question:"). Returns the title
+    // to show and the context with that paragraph removed.
+    splitQuestion(card) {
+        const question = card.question || '';
+        const context = card.context || '';
+        if (!question.endsWith('…')) return { title: question, context };
+        const prefix = question.slice(0, -1).trimEnd();
+        const start = prefix ? context.indexOf(prefix) : -1;
+        if (start < 0) return { title: question, context };
+        const breakAt = context.indexOf('\n\n', start);
+        const end = breakAt < 0 ? context.length : breakAt;
+        let full = context.slice(start, end).trim();
+        if (start === 0 && breakAt >= 0) {
+            return { title: full, context: context.slice(breakAt).trim() };
+        }
+        // Older prompt cards: "... Full question: <text> Tool: <name>."
+        full = full.replace(/\s+Tool: \S+[\s\S]*$/, '').trim();
+        return { title: full.length > prefix.length ? full : question, context };
     }
 
     dictate(selector, complement) {
@@ -447,8 +478,9 @@ class DecisionQueue {
         if (card.owner?.agent) meta.appendChild(this.el('span', 'decision-owner', card.owner.agent));
         node.appendChild(meta);
 
-        node.appendChild(this.el('h3', 'decision-question', card.question));
-        node.appendChild(this.el('p', 'decision-context', card.context));
+        const { title, context } = this.splitQuestion(card);
+        node.appendChild(this.el('h3', 'decision-question', title));
+        if (context) node.appendChild(this.el('p', 'decision-context', context));
         if (card.blocks) node.appendChild(this.el('p', 'decision-note', `Blocked: ${card.blocks}`));
         if (card.authorizes) node.appendChild(this.el('p', 'decision-note', `Authorizes only: ${card.authorizes}`));
 
