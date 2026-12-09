@@ -195,7 +195,7 @@ func (a *API) ConfigurePlatformServices(services PlatformServices) error {
 		AIQueries:            services.DB,
 		TokenUsageQueries:    services.DB,
 		Links:                a.Links(),
-		Decisions:            application.NewDecisionService(services.DB, &decisionEffects{hub: services.Hub, sessions: sessionService, questions: sessionQuestions}),
+		Decisions:            application.NewDecisionService(services.DB, &decisionEffects{hub: services.Hub, sessions: sessionService, questions: sessionQuestions, notify: decisionUrgentNotify(services)}),
 	}
 
 	registry, err := automation.NewPlatformCapabilityRegistry(a.capabilities)
