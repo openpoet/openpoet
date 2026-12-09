@@ -374,7 +374,8 @@ func (a *API) SnoozeDecision(w http.ResponseWriter, r *http.Request) {
 }
 
 // AnswerDecision handles POST /api/decisions/{ref}/answer
-// {option?, text?, from_audio?, expected_version?}.
+// {option?, text?, from_audio?, expected_version?, mode?}. The web view
+// always sends mode ("option" or "text") so one answer never becomes another.
 func (a *API) AnswerDecision(w http.ResponseWriter, r *http.Request) {
 	service, ok := a.decisionService(w)
 	if !ok {
@@ -385,6 +386,7 @@ func (a *API) AnswerDecision(w http.ResponseWriter, r *http.Request) {
 		Text            string          `json:"text,omitempty"`
 		FromAudio       bool            `json:"from_audio,omitempty"`
 		ExpectedVersion *int64          `json:"expected_version,omitempty"`
+		Mode            string          `json:"mode,omitempty"`
 	}
 	if !decodeDecisionRequest(w, r, &input) {
 		return
@@ -395,7 +397,7 @@ func (a *API) AnswerDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	card, err := service.Answer(platformUIContext(r), application.AnswerDecisionCommand{
 		Ref: application.ParseDecisionRef(chi.URLParam(r, "ref")), ExpectedVersion: input.ExpectedVersion,
-		OptionID: rawText(input.Option), Text: input.Text, FromAudio: input.FromAudio, Channel: "web", Authorization: authorization,
+		OptionID: rawText(input.Option), Text: input.Text, FromAudio: input.FromAudio, Mode: input.Mode, Channel: "web", Authorization: authorization,
 	})
 	if err != nil {
 		respondApplicationError(w, err)

@@ -346,3 +346,55 @@ func TestDecisionMonitorCancelsStalePromptCardsOfASession(t *testing.T) {
 		t.Fatal("the last prompt card stayed open after the session ended")
 	}
 }
+
+// A text answer is recorded as text and never as an option, the event carries
+// the exact text, and mode refuses a request that mixes or lacks the answer
+// (a reported bug: free text recorded as option 1).
+func TestDecisionAnswerModeKeepsTextAndOptionApart(t *testing.T) {
+	f := newDecisionFixture(t)
+	ctx := context.Background()
+	card := f.create(t, nil).Card
+	ref := DecisionRef{ID: card.ID}
+	refused := []AnswerDecisionCommand{
+		{Ref: ref, Authorization: decisionHuman},
+		{Ref: ref, Text: "   ", Authorization: decisionHuman},
+		{Ref: ref, Mode: "text", Authorization: decisionHuman},
+		{Ref: ref, Mode: "text", Text: "  ", Authorization: decisionHuman},
+		{Ref: ref, Mode: "text", Text: "explico", OptionID: "1", Authorization: decisionHuman},
+		{Ref: ref, Mode: "option", Authorization: decisionHuman},
+		{Ref: ref, Mode: "option", OptionID: "1", Text: "junto", Authorization: decisionHuman},
+		{Ref: ref, Mode: "other", Text: "x", Authorization: decisionHuman},
+	}
+	for i, command := range refused {
+		if _, err := f.service.Answer(ctx, command); !ErrorIsKind(err, ErrorValidation) {
+			t.Fatalf("command %d err = %v, want a validation error", i, err)
+		}
+	}
+	const dictated = "É outra conta; o ID é 01B2C3, ditado pelo teclado"
+	answered, err := f.service.Answer(ctx, AnswerDecisionCommand{Ref: ref, Mode: "text", Text: "  " + dictated + " ", FromAudio: true, Channel: "web", Authorization: decisionHuman})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := answered.Answers[0]
+	if got.OptionID != "" || got.OptionLabel != "" || got.Text != dictated || !got.FromAudio {
+		t.Fatalf("answer = %+v", got)
+	}
+	events, _, err := f.db.ReadEventOutboxPage(ctx, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload string
+	for _, event := range events {
+		if event.EventType == DecisionEventAnswered {
+			payload = event.PayloadJSON
+		}
+	}
+	if !strings.Contains(payload, `"text":"`+dictated+`"`) || strings.Contains(payload, `"option_id":"1"`) {
+		t.Fatalf("answered event payload = %s", payload)
+	}
+	other := f.create(t, func(c *CreateDecisionCommand) { c.DedupeKey = "second" }).Card
+	byOption, err := f.service.Answer(ctx, AnswerDecisionCommand{Ref: DecisionRef{ID: other.ID}, Mode: "option", OptionID: "2", Authorization: decisionHuman})
+	if err != nil || byOption.Answers[0].OptionID != "2" || byOption.Answers[0].Text != "" {
+		t.Fatalf("option answer = %+v, %v", byOption, err)
+	}
+}

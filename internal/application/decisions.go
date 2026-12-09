@@ -317,8 +317,13 @@ type AnswerDecisionCommand struct {
 	OptionID        string
 	Text            string
 	FromAudio       bool
-	Channel         string
-	Authorization   ActionAuthorization
+	// Mode, when set, states which answer the person meant to send: "option"
+	// (an option and no text) or "text" (text and no option). A request that
+	// carries anything else is refused instead of being recorded as some
+	// other answer.
+	Mode          string
+	Channel       string
+	Authorization ActionAuthorization
 }
 
 type ComplementDecisionCommand struct {
@@ -932,6 +937,25 @@ func (s *DecisionService) Answer(ctx context.Context, command AnswerDecisionComm
 		return nil, err
 	}
 	optionID := strings.TrimSpace(command.OptionID)
+	switch strings.TrimSpace(command.Mode) {
+	case "":
+	case "option":
+		if optionID == "" {
+			return nil, validationError("decision_answer_empty", "choose an option")
+		}
+		if text != "" {
+			return nil, validationError("decision_answer_mode_mismatch", "an option answer carries no text")
+		}
+	case "text":
+		if text == "" {
+			return nil, validationError("decision_answer_empty", "write an answer")
+		}
+		if optionID != "" {
+			return nil, validationError("decision_answer_mode_mismatch", "a text answer carries no option")
+		}
+	default:
+		return nil, validationError("decision_answer_mode_invalid", "mode must be option or text")
+	}
 	var view *DecisionCardView
 	var changes []DecisionChange
 	err = s.store.WithDecisionTx(ctx, func(tx *database.DecisionTx) error {
