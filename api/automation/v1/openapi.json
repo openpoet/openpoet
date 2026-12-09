@@ -153,6 +153,13 @@
             "in": "query",
             "required": false,
             "schema": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$", "default": "events"}
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "required": false,
+            "description": "Only events whose event_type starts with this prefix (for example decision.). The cursor still advances past skipped events. /events/await and /events/stream take the same parameter.",
+            "schema": {"type": "string", "maxLength": 128}
           }
         ],
         "responses": {

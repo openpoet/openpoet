@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -279,5 +280,27 @@ func TestParseDecisionRef(t *testing.T) {
 		if got := ParseDecisionRef(input); got != want {
 			t.Errorf("%s = %+v, want %+v", input, got, want)
 		}
+	}
+}
+
+func TestDecisionEventsCarryTheProjectForScopedClients(t *testing.T) {
+	f := newDecisionFixture(t)
+	res, err := f.db.ExecContext(context.Background(), `INSERT INTO projects (name, path, type) VALUES ('demo', '/home/dev/demo', 'local')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectID, _ := res.LastInsertId()
+	f.create(t, func(c *CreateDecisionCommand) { c.ProjectID = &projectID })
+	f.create(t, func(c *CreateDecisionCommand) { c.Question = "Sem projeto?"; c.DedupeKey = "other" })
+	var payloads []string
+	if err := f.db.SelectContext(context.Background(), &payloads,
+		`SELECT payload_json FROM event_outbox WHERE event_type = ? ORDER BY sequence`, DecisionEventCreated); err != nil {
+		t.Fatal(err)
+	}
+	if len(payloads) != 2 {
+		t.Fatalf("payloads = %v", payloads)
+	}
+	if !strings.Contains(payloads[0], fmt.Sprintf(`"project_id":%d`, projectID)) || strings.Contains(payloads[1], "project_id") {
+		t.Fatalf("project_id not carried as expected: %v", payloads)
 	}
 }

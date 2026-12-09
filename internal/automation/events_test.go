@@ -233,3 +233,42 @@ func TestEventTransportRejectsInvalidAndAheadCursors(t *testing.T) {
 		t.Fatalf("scope status=%d body=%s", denied.Code, denied.Body.String())
 	}
 }
+
+func TestEventPageFiltersByEventTypePrefix(t *testing.T) {
+	db := automationTestDB(t)
+	client := provisionEventClient(t, db, "decision-events", 43, ScopeEventsRead)
+	handler := automationContractHandler(t, db)
+	now := time.Date(2026, 7, 9, 16, 0, 0, 0, time.UTC)
+	appendAutomationEvent(t, db, "event-1", "system", now)
+	tx, err := db.BeginTxx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision, err := database.AppendEventOutbox(context.Background(), tx, database.EventOutboxAppend{
+		EventID: "event-d1", EventType: "decision.answered", AggregateType: "decision_card", AggregateID: "card-1",
+		Actor: "user:local", SchemaVersion: 1, PayloadJSON: `{"ref":"D-1"}`, OccurredAt: now.Add(time.Second),
+	})
+	if err != nil {
+		_ = tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	last := appendAutomationEvent(t, db, "event-3", "system", now.Add(2*time.Second))
+
+	response := automationRequest(t, handler, client.Token, http.MethodGet, "/events?after=0&filter=decision.", "", nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	var page eventPage
+	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Events) != 1 || page.Events[0].Sequence != decision.Sequence || page.Events[0].EventType != "decision.answered" {
+		t.Fatalf("filtered page = %+v", page)
+	}
+	if page.NextCursor == nil || *page.NextCursor != strconv.FormatInt(last.Sequence, 10) {
+		t.Fatalf("cursor must pass skipped events: %+v", page.NextCursor)
+	}
+}

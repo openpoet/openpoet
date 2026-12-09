@@ -117,8 +117,14 @@ func (a *commandAPI) listEvents(w http.ResponseWriter, r *http.Request) {
 	// SSE push path — so a scoped client cannot read another group's events by
 	// simply choosing GET /events over GET /events/stream.
 	scope := resolveActorProjectScope(r.Context(), a.scopeStore, actor)
+	// filter is the same event_type prefix /events/await and /events/stream
+	// take (for example "decision."); the cursor still covers skipped rows.
+	filter := strings.TrimSpace(r.URL.Query().Get("filter"))
 	events := make([]automationEvent, 0, len(storedEvents))
 	for _, stored := range storedEvents {
+		if filter != "" && !strings.HasPrefix(stored.EventType, filter) {
+			continue
+		}
 		event, err := mapAutomationEvent(stored)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "event_payload_invalid", "a persisted event payload is invalid", false)

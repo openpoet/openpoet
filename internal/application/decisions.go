@@ -1081,6 +1081,10 @@ func (s *DecisionService) appendEvent(ctx context.Context, tx *database.Decision
 		"question": card.Question, "urgency": card.Urgency, "effort": card.Effort, "status": card.Status,
 		"origin_ref": card.OriginRef, "dedupe_key": card.DedupeKey, "source": card.Source, "version": card.Version,
 	}
+	// project_id lets the event transport apply a client's project_filter.
+	if card.ProjectID.Valid {
+		payload["project_id"] = card.ProjectID.Int64
+	}
 	for key, value := range extra {
 		payload[key] = value
 	}
