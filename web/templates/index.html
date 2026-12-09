@@ -110,16 +110,30 @@
                         <button class="btn btn-secondary" data-decision-action="queue" aria-pressed="false" title="Show the whole queue">Queue</button>
                     </div>
                 </header>
-                <div class="decision-layout">
-                    <div class="decision-stage"></div>
-                    <aside class="decision-queue hidden" aria-label="Decision queue">
-                        <div class="decision-row">
-                            <input class="decision-ref-input" type="text" placeholder="D-12" aria-label="Open a card by number">
+                <div class="dq-layout">
+                    <div class="dq-desk">
+                        <div class="dq-banner hidden" role="status" aria-live="polite"></div>
+                        <div class="dq-scroll"></div>
+                        <div class="dq-actionbar hidden"></div>
+                    </div>
+                    <aside class="dq-queue hidden" aria-label="Decision queue">
+                        <div class="dq-queue-head">
+                            <input class="decision-ref-input" type="text" inputmode="text" placeholder="D-12" aria-label="Open a card by number">
                             <button class="btn btn-secondary" data-decision-action="open-ref" title="Open this card">Open</button>
                         </div>
                         <ul class="decision-queue-list"></ul>
                         <button class="btn btn-secondary decision-prompts-toggle" data-decision-action="toggle-prompts" aria-pressed="true" title="Turn cards from sessions' pending questions on or off">Session questions: on</button>
                     </aside>
+                </div>
+                <div class="dq-review hidden" role="dialog" aria-modal="true" aria-labelledby="dq-review-title">
+                    <div class="dq-review-sheet">
+                        <h3 id="dq-review-title" class="dq-review-title">Confirm what will be sent</h3>
+                        <div class="dq-review-body"></div>
+                        <div class="dq-review-actions">
+                            <button class="btn btn-secondary" data-decision-action="review-back" title="Go back and edit">Back</button>
+                            <button class="btn btn-primary" data-decision-action="review-confirm" title="Send this answer">Confirm and send</button>
+                        </div>
+                    </div>
                 </div>
             </section>
 

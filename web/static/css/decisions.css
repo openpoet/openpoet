@@ -1,4 +1,6 @@
-/* Decision queue: one flashcard on the desk, the queue beside it. */
+/* Decision queue, phone first: the card scrolls, the action bar stays at the
+   bottom of the desk (above the on-screen keyboard), the queue is a panel
+   beside the desk on wide screens and its own screen on phones. */
 
 .nav-item[data-view="decisions"],
 .mobile-nav-item[data-view="decisions"] {
@@ -17,6 +19,10 @@
     top: 0;
     right: 50%;
     transform: translateX(14px);
+}
+
+#view-decisions {
+    position: relative;
 }
 
 #view-decisions .view-header {
@@ -43,37 +49,110 @@
     font-variant-numeric: tabular-nums;
 }
 
-.decision-layout {
-    /* .view clips its overflow: the layout is the view's scroll container,
-       so a tall card (long title, open text field) still reaches its send
-       button. */
+/* ---- layout ---------------------------------------------------------- */
+
+.dq-layout {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    gap: 16px;
+    padding: 0 max(0px, calc((100% - 1100px) / 2));
+}
+
+.dq-desk {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    max-width: 720px;
+    margin: 0 auto;
+    width: 100%;
+}
+
+.dq-scroll {
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    align-content: start;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 16px;
-    /* Full width so the scrollbar sits at the edge; the content stays
-       within 1100px through the side padding. */
-    padding: 16px max(16px, calc((100% - 1100px) / 2 + 16px));
-    width: 100%;
-    box-sizing: border-box;
+    -webkit-overflow-scrolling: touch;
+    padding: 16px;
 }
 
-.decision-layout:has(.decision-queue:not(.hidden)) {
-    grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
+.dq-banner {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 12px 16px 0;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--color-warning);
+    background: var(--color-bg-secondary);
+    color: var(--color-text);
+    font-size: 14px;
 }
 
-.decision-stage {
+.dq-banner.hidden,
+.dq-actionbar.hidden,
+.dq-queue.hidden,
+.dq-review.hidden {
+    display: none;
+}
+
+.dq-banner-text {
+    flex: 1 1 200px;
+}
+
+.dq-actionbar {
+    flex: none;
+    padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid var(--color-border);
+    background: var(--color-bg-secondary);
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    max-width: 640px;
-    width: 100%;
-    margin: 0 auto;
+    gap: 8px;
 }
+
+.dq-keyboard .dq-actionbar {
+    padding-bottom: 10px;
+}
+
+.dq-hint {
+    font-size: 13px;
+    color: var(--color-text-muted);
+}
+
+.dq-actions {
+    display: flex;
+    gap: 8px;
+}
+
+.dq-actions .btn {
+    min-height: 44px;
+}
+
+.dq-actions .dq-review-btn {
+    flex: 1 1 auto;
+}
+
+.dq-review-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.dq-later-menu {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.dq-later-menu[hidden] {
+    display: none;
+}
+
+/* ---- card ------------------------------------------------------------ */
 
 .decision-card,
 .decision-complement,
@@ -81,7 +160,7 @@
     background: var(--color-bg-secondary);
     border: 1px solid var(--color-border);
     border-radius: 14px;
-    padding: 18px;
+    padding: 16px;
 }
 
 .decision-card.urgency-now {
@@ -113,10 +192,11 @@
 .decision-front,
 .decision-owner {
     color: var(--color-text-secondary);
+    overflow-wrap: anywhere;
 }
 
-.decision-owner::before {
-    content: "· ";
+.decision-front {
+    flex-basis: 100%;
 }
 
 .decision-chip {
@@ -158,59 +238,97 @@
     margin: 0 0 6px;
     font-size: 13px;
     color: var(--color-text-muted);
+    overflow-wrap: anywhere;
 }
 
 .decision-read {
     margin: 6px 0 4px;
+    min-height: 44px;
 }
 
-.decision-options {
+/* ---- answer choices (one radio group) -------------------------------- */
+
+.dq-choices {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    margin: 12px 0;
+    margin: 16px 0 4px;
 }
 
-.decision-option {
+.dq-choices-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--color-text-secondary);
+}
+
+.dq-choice {
     display: flex;
-    flex-direction: column;
     align-items: flex-start;
-    gap: 2px;
+    gap: 10px;
     width: 100%;
+    min-height: 48px;
     text-align: left;
-    padding: 10px 12px;
+    padding: 12px;
     border-radius: 10px;
     border: 1px solid var(--color-border);
     background: var(--color-bg-tertiary);
     color: var(--color-text);
     font: inherit;
     cursor: pointer;
-    min-height: 44px;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
     transition: border-color 0.15s, background-color 0.15s;
 }
 
-.decision-option:hover,
-.decision-option:focus-visible {
-    border-color: var(--color-primary);
+.dq-choice:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
 }
 
-.decision-option.recommended {
-    border-color: var(--color-primary);
+.dq-choice-mark {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    margin-top: 1px;
+    border-radius: 50%;
+    border: 2px solid var(--color-text-muted);
+    box-sizing: border-box;
 }
 
-.decision-recommended {
+.dq-choice.selected {
+    border-color: var(--color-primary);
+    box-shadow: inset 4px 0 0 var(--color-primary);
+}
+
+.dq-choice.selected .dq-choice-mark {
+    border-color: var(--color-primary);
+    border-width: 6px;
+}
+
+.dq-choice-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.dq-choice-recommended {
     color: var(--color-primary);
     font-size: 12px;
 }
 
-.decision-option-consequence {
+.dq-choice-consequence {
     color: var(--color-text-muted);
     font-size: 13px;
 }
 
-.decision-other {
-    color: var(--color-text-secondary);
+.dq-choice-text {
     border-style: dashed;
+}
+
+.dq-text-panel[hidden] {
+    display: none;
 }
 
 .decision-input-row {
@@ -224,34 +342,20 @@
     flex: 1;
     min-width: 0;
     resize: vertical;
-    padding: 8px 10px;
+    padding: 10px 12px;
     border-radius: 8px;
     border: 1px solid var(--color-border);
     background: var(--color-bg);
     color: var(--color-text);
     font: inherit;
+    /* 16px keeps iOS from zooming into the field on focus. */
+    font-size: 16px;
 }
 
 .decision-mic {
     flex: none;
     min-width: 44px;
     min-height: 44px;
-}
-
-.decision-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-}
-
-.decision-send {
-    scroll-margin-bottom: 16px;
-}
-
-.decision-footer {
-    margin-top: 12px;
-    padding-top: 12px;
-    border-top: 1px solid var(--color-border);
 }
 
 .decision-complement {
@@ -263,7 +367,109 @@
     color: var(--color-text);
 }
 
-.decision-queue {
+.decision-complement-summary {
+    margin: 6px 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--color-text-secondary);
+}
+
+.decision-complement-hint {
+    margin: 6px 0 0;
+    font-size: 13px;
+    color: var(--color-text-muted);
+}
+
+/* ---- review sheet ---------------------------------------------------- */
+
+.dq-review {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(0, 0, 0, 0.45);
+}
+
+.dq-review-sheet {
+    width: 100%;
+    max-width: 560px;
+    max-height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--color-bg-secondary);
+    border: 1px solid var(--color-border);
+    border-radius: 14px;
+    overflow: hidden;
+}
+
+.dq-review-title {
+    margin: 0;
+    padding: 14px 16px 6px;
+    font-size: 1.05rem;
+    color: var(--color-text);
+}
+
+.dq-review-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0 16px;
+    color: var(--color-text);
+}
+
+.dq-review-ref {
+    font-size: 13px;
+    color: var(--color-text-muted);
+    overflow-wrap: anywhere;
+}
+
+.dq-review-label {
+    margin: 10px 0 4px;
+    font-weight: 600;
+}
+
+.dq-review-option,
+.dq-review-text {
+    margin: 0;
+    padding: 10px 12px;
+    border-left: 4px solid var(--color-primary);
+    background: var(--color-bg-tertiary);
+    border-radius: 6px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.dq-review-note {
+    margin: 8px 0;
+    font-size: 13px;
+    color: var(--color-text-muted);
+}
+
+.dq-review-actions {
+    display: flex;
+    gap: 8px;
+    padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid var(--color-border);
+}
+
+.dq-review-actions .btn {
+    min-height: 44px;
+}
+
+.dq-review-actions .btn-primary {
+    flex: 1 1 auto;
+}
+
+/* ---- queue ----------------------------------------------------------- */
+
+.dq-queue {
+    flex: 0 0 320px;
+    min-height: 0;
+    overflow-y: auto;
+    margin: 16px 16px 16px 0;
     background: var(--color-bg-secondary);
     border: 1px solid var(--color-border);
     border-radius: 14px;
@@ -271,21 +477,24 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    align-self: start;
+    align-self: flex-start;
+    max-height: calc(100% - 32px);
 }
 
-.decision-queue.hidden {
-    display: none;
+.dq-queue-head {
+    display: flex;
+    gap: 8px;
 }
 
 .decision-ref-input {
     flex: 1;
     min-width: 0;
-    padding: 6px 8px;
+    padding: 8px 10px;
     border-radius: 8px;
     border: 1px solid var(--color-border);
     background: var(--color-bg);
     color: var(--color-text);
+    font-size: 16px;
 }
 
 .decision-queue-list {
@@ -295,25 +504,31 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
-    max-height: 60vh;
-    overflow-y: auto;
 }
 
 .decision-queue-open {
     display: flex;
-    flex-wrap: wrap;
-    gap: 4px 6px;
-    align-items: center;
+    flex-direction: column;
+    gap: 4px;
     width: 100%;
+    min-height: 48px;
     text-align: left;
-    padding: 8px;
+    padding: 10px;
     border-radius: 8px;
     border: 1px solid var(--color-border);
     background: var(--color-bg-tertiary);
     color: var(--color-text);
     font: inherit;
-    font-size: 13px;
+    font-size: 14px;
     cursor: pointer;
+}
+
+.decision-queue-head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    align-items: center;
+    font-size: 12px;
 }
 
 .decision-queue-item.status-on_desk .decision-queue-open {
@@ -321,10 +536,13 @@
 }
 
 .decision-queue-question {
-    flex-basis: 100%;
     min-width: 0;
     overflow-wrap: anywhere;
     color: var(--color-text-secondary);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
 }
 
 .decision-queue-empty {
@@ -333,23 +551,40 @@
 }
 
 @media (max-width: 768px) {
-    .decision-layout,
-    .decision-layout:has(.decision-queue:not(.hidden)) {
-        grid-template-columns: minmax(0, 1fr);
-        padding: 12px 16px;
-    }
-
-    .decision-queue {
-        order: -1;
+    .dq-scroll {
+        padding: 12px;
     }
 
     .decision-card {
         padding: 14px;
     }
+
+    /* On a phone the queue is its own screen. */
+    .dq-layout.queue-open .dq-desk {
+        display: none;
+    }
+
+    .dq-queue {
+        flex: 1 1 auto;
+        margin: 12px;
+        max-height: none;
+        align-self: stretch;
+    }
+
+    .dq-review {
+        align-items: flex-end;
+        padding: 0;
+    }
+
+    .dq-review-sheet {
+        max-width: none;
+        border-radius: 14px 14px 0 0;
+        max-height: 90%;
+    }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .decision-option {
+    .dq-choice {
         transition: none;
     }
 }
