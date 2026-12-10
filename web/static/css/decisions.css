@@ -550,6 +550,229 @@
     font-size: 13px;
 }
 
+/* ---- decks ------------------------------------------------------------ */
+
+.dq-decks {
+    flex: 1 1 100%;
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+}
+
+.dq-decks::-webkit-scrollbar {
+    display: none;
+}
+
+.dq-deck {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg-secondary);
+    color: var(--color-text-secondary);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.dq-deck-list {
+    border-style: dashed;
+}
+
+.dq-deck[aria-pressed="true"] {
+    border-color: var(--color-primary);
+    border-style: solid;
+    color: var(--color-primary);
+}
+
+.dq-deck-count {
+    font-variant-numeric: tabular-nums;
+    color: var(--color-text-muted);
+}
+
+.dq-deck:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+}
+
+/* ---- context request, skip, star --------------------------------------- */
+
+.decision-meta .dq-star {
+    margin-left: auto;
+    font-size: 18px;
+    line-height: 1;
+    min-width: 36px;
+    min-height: 36px;
+    color: var(--color-text-muted);
+}
+
+.decision-meta .dq-star[aria-pressed="true"] {
+    color: var(--color-warning);
+}
+
+.decision-meta .dq-prev {
+    font-size: 20px;
+    line-height: 1;
+    min-width: 36px;
+    min-height: 36px;
+}
+
+.dq-choice-context {
+    border-style: dashed;
+}
+
+.dq-choice[hidden],
+.dq-context-panel[hidden] {
+    display: none;
+}
+
+.dq-context-status {
+    margin: 10px 0 4px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--color-border);
+    font-size: 14px;
+}
+
+.dq-context-status.hidden {
+    display: none;
+}
+
+.dq-context-status.waiting {
+    border-color: var(--color-warning);
+}
+
+.dq-context-status.returned {
+    border-color: var(--color-success);
+}
+
+.dq-context-title {
+    font-weight: 600;
+    color: var(--color-text);
+}
+
+.dq-context-sub,
+.dq-context-request summary {
+    color: var(--color-text-muted);
+    font-size: 13px;
+}
+
+.dq-context-reply {
+    margin: 6px 0 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.dq-context-request {
+    margin-top: 6px;
+}
+
+.dq-context-request summary {
+    cursor: pointer;
+}
+
+.dq-context-request p {
+    margin: 4px 0 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.decision-link {
+    color: var(--color-primary);
+    text-decoration: underline;
+    overflow-wrap: anywhere;
+}
+
+.dq-changed {
+    outline: 2px solid var(--color-success);
+    outline-offset: 3px;
+    border-radius: 4px;
+}
+
+.dq-skip-hint {
+    color: var(--color-warning);
+}
+
+.dq-review-strong {
+    font-weight: 600;
+    color: var(--color-text);
+}
+
+.dq-review-suggest {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--color-border);
+}
+
+.dq-undo {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 16px 8px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: var(--color-text);
+    color: var(--color-bg);
+    font-size: 14px;
+}
+
+.dq-undo.hidden {
+    display: none;
+}
+
+.dq-undo-text {
+    flex: 1 1 auto;
+}
+
+.dq-undo .dq-undo-btn {
+    min-height: 36px;
+}
+
+.decision-card {
+    touch-action: pan-y;
+}
+
+.decision-card.dq-swiping {
+    user-select: none;
+}
+
+.decision-queue-caption {
+    font-size: 13px;
+    color: var(--color-text-muted);
+    padding: 4px 2px;
+}
+
+.dq-chip-waiting {
+    border-color: var(--color-warning);
+    color: var(--color-warning);
+}
+
+.dq-chip-returned {
+    border-color: var(--color-success);
+    color: var(--color-success);
+}
+
+.dq-chip-important {
+    color: var(--color-warning);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .decision-card {
+        transition: transform 0.2s ease, opacity 0.2s ease;
+    }
+
+    .decision-card.dq-swiping {
+        transition: none;
+    }
+}
+
 @media (max-width: 768px) {
     .dq-scroll {
         padding: 12px;

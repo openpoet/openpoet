@@ -13,12 +13,33 @@
 // - Nothing is sent from a tap on an option. "Review answer" shows exactly
 //   what will be sent (the option or the text, never both) and only
 //   "Confirm and send" posts it, with mode so the server refuses a mix.
+// - "Ask for more context" is a third kind of choice in the same group: it
+//   never answers. Its review says the card leaves the queue and comes back
+//   when the owner updates it (or on its own after 30 minutes without an
+//   acknowledgement, 24 hours with one).
+// - "Skip" (button, or swiping the card to the left on a touch screen) puts
+//   the card at the back of the deck; "‹" goes back to the previous card and
+//   "Undo" brings a skipped card back. What was typed on a card stays with
+//   that card while the view is open.
+// - A card that changes while it is shown (new context or link from its
+//   owner) is patched in place: the choice, the text and the focus stay.
 
 const DECISION_URGENCY_LABELS = { now: 'Now', today: 'Today', week: 'This week', whenever: 'Whenever' };
 const DECISION_EFFORT_LABELS = { quick: 'Quick', medium: 'Medium', long: 'Long' };
 const DECISION_COMPLEMENT_MS = 10 * 60 * 1000;
 const DECISION_PROMPTS_SETTING = 'decisions_session_prompts';
 const DECISION_TEXT_CHOICE = '__text__';
+const DECISION_CONTEXT_CHOICE = '__context__';
+const DECISION_UNDO_MS = 6000;
+const DECISION_SWIPE_RATIO = 0.35;
+const DECISION_SWIPE_EDGE = 24;
+const DECISION_LINK_PATTERN = /(https?:\/\/[^\s<>"']+|\/app\/[^\s<>"']+)/g;
+const DECISION_RETURN_REASONS = {
+    updated: 'came back with new context',
+    reasked: 'came back: the session asked again',
+    timeout: 'came back without new context (24 h passed)',
+    not_received: 'came back: the request was not acknowledged within 30 minutes',
+};
 const DECISION_SNOOZES = [[60, 'Later (1h)'], [240, 'Later (4h)'], [24 * 60, 'Tomorrow']];
 
 class DecisionQueue {
@@ -26,8 +47,17 @@ class DecisionQueue {
         this.root = document.getElementById('view-decisions');
         this.card = null;        // the card shown (may differ from the server desk)
         this.cardClosed = '';    // set when the shown card was closed elsewhere
-        this.counts = { open: 0, queued: 0, quick: 0, snoozed: 0, now: 0, on_desk: 0 };
+        this.counts = { open: 0, queued: 0, quick: 0, snoozed: 0, now: 0, on_desk: 0, awaiting_context: 0, skipped: 0, important: 0 };
         this.quickOnly = false;
+        this.deck = 'all';       // the flow deck the next card comes from
+        this.listDeck = '';      // a list deck shown in the queue panel (waiting, skipped)
+        this.decks = [];
+        this.history = [];       // refs of the cards shown before, for "‹"
+        this.drafts = new Map(); // card id -> what was typed on it
+        this.contextDraft = '';
+        this.contextFromAudio = false;
+        this.undo = null;        // { ref, until }
+        this._undoTimer = null;
         this.queueOpen = false;
         this.queue = [];
         this.choice = '';        // '' | option id | DECISION_TEXT_CHOICE
@@ -47,10 +77,13 @@ class DecisionQueue {
         this.banner = this.root.querySelector('.dq-banner');
         this.desk = this.root.querySelector('.dq-desk');
         this.reviewBox = this.root.querySelector('.dq-review');
+        this.decksBar = this.root.querySelector('.dq-decks');
+        this.undoBox = this.root.querySelector('.dq-undo');
         this.root.addEventListener('click', (event) => this.onClick(event));
         this.root.addEventListener('input', (event) => this.onInput(event));
         document.addEventListener('keydown', (event) => this.onKey(event));
         this.watchViewport();
+        this.watchSwipe();
         // The app may have restored a decisions URL before this script ran.
         if (window.app?.currentView === 'decisions') {
             const ref = window.app._pendingDecisionRef || new URLSearchParams(window.location.search).get('decision');
@@ -114,9 +147,10 @@ class DecisionQueue {
                 return;
             }
             let desk = await this.api('GET', '/decisions/desk');
-            const needsCard = !desk.card || (this.quickOnly && desk.card.effort !== 'quick');
-            if (present && !this.complement && needsCard && (this.quickOnly ? desk.counts.quick : desk.counts.queued) > 0) {
-                desk = await this.api('POST', '/decisions/next', this.quickOnly ? { effort: 'quick' } : {});
+            // The server keeps a card on the desk that belongs to the deck,
+            // or brings up the next card of the deck.
+            if (present && !this.complement && (!desk.card || this.deck !== 'all') && desk.counts.queued > 0) {
+                desk = await this.api('POST', '/decisions/next', this.deck !== 'all' ? { deck: this.deck } : {});
             }
             this.applyCounts(desk);
             if (background) await this.reconcile(desk.card || null);
@@ -126,13 +160,18 @@ class DecisionQueue {
         }
     }
 
-    async openCard(ref) {
+    async openCard(ref, { remember = true } = {}) {
         if (window.app) window.app._pendingDecisionRef = '';
         try {
             const desk = await this.api('POST', `/decisions/${encodeURIComponent(ref)}/open`, {});
             this.applyCounts(desk);
             this.complement = null;
-            this.showCard(desk.card || null, { force: true });
+            if (this.card && desk.card && this.card.id === desk.card.id) {
+                this.patchCard({ ...this.card, ...desk.card });
+                window.app?._syncURLState?.({ replace: true });
+                return;
+            }
+            this.showCard(desk.card || null, { remember });
             window.app?._syncURLState?.({ replace: true });
         } catch (err) {
             window.app?.showToast('Decision', err.message || String(err), 'error');
@@ -142,7 +181,8 @@ class DecisionQueue {
 
     async loadQueue() {
         try {
-            const result = await this.api('GET', `/decisions?status=open${this.quickOnly ? '&effort=quick' : ''}`);
+            const deck = this.listDeck || (this.deck !== 'all' ? this.deck : '');
+            const result = await this.api('GET', `/decisions?status=open${deck ? `&deck=${encodeURIComponent(deck)}` : ''}`);
             this.queue = result.cards || [];
         } catch (err) {
             this.queue = [];
@@ -178,6 +218,9 @@ class DecisionQueue {
         if (data?.event === 'decision.presented' && data.urgency === 'now' && !this.isActive()) {
             window.app?.showToast('Urgent decision', `D-${data.number} is waiting for you`, 'warning', `/app/decision/D-${data.number}`);
         }
+        if (data?.event === 'decision.context_returned' && (!this.isActive() || this.card?.id !== data.card_id)) {
+            window.app?.showToast('Decision', `D-${data.number} is back in the queue with the context you asked for`, 'info', `/app/decision/D-${data.number}`);
+        }
     }
 
     // ---- state ---------------------------------------------------------
@@ -185,23 +228,36 @@ class DecisionQueue {
     // True while the person has started answering the shown card: then a
     // background change must not replace it.
     engaged() {
-        return !!this.choice || !!this.draft.trim() || !!this.review || this.busy;
+        return !!this.choice || !!this.draft.trim() || !!this.contextDraft.trim() || !!this.review || this.busy;
     }
 
     applyCounts(desk) {
-        this.counts = desk?.counts || this.counts;
+        this.counts = { ...this.counts, ...(desk?.counts || {}) };
+        if (Array.isArray(desk?.decks)) {
+            this.decks = desk.decks;
+            this.renderDecks();
+        }
         this.updateBadges();
     }
 
     // Shows a card (or the empty desk). The card is rebuilt only when it is a
     // different card or forced; otherwise nothing in it is touched.
-    showCard(card, { force = false } = {}) {
+    showCard(card, { force = false, remember = true } = {}) {
         const same = card && this.card && card.id === this.card.id;
         if (same && !force && this.scroll.querySelector(`.decision-card[data-id="${card.id}"]`)) {
-            this.card = { ...this.card, ...card };
+            this.patchCard({ ...this.card, ...card });
             return;
         }
-        if (!same) this.resetAnswer();
+        if (!same) {
+            if (this.card) {
+                this.saveDraft();
+                if (remember && card && this.history[this.history.length - 1] !== this.card.ref) {
+                    this.history.push(this.card.ref);
+                    if (this.history.length > 50) this.history.shift();
+                }
+            }
+            this.restoreDraft(card);
+        }
         this.card = card;
         this.cardClosed = '';
         this.hideBanner();
@@ -212,6 +268,82 @@ class DecisionQueue {
         this.choice = '';
         this.draft = '';
         this.fromAudio = false;
+        this.contextDraft = '';
+        this.contextFromAudio = false;
+    }
+
+    // What was typed on a card stays with it while the view is open, so
+    // skipping a card and coming back to it loses nothing.
+    saveDraft() {
+        if (!this.card) return;
+        if (this.choice || this.draft.trim() || this.contextDraft.trim()) {
+            this.drafts.set(this.card.id, {
+                choice: this.choice, draft: this.draft, fromAudio: this.fromAudio,
+                contextDraft: this.contextDraft, contextFromAudio: this.contextFromAudio,
+            });
+        } else {
+            this.drafts.delete(this.card.id);
+        }
+    }
+
+    restoreDraft(card) {
+        this.resetAnswer();
+        const saved = card && this.drafts.get(card.id);
+        if (!saved) return;
+        this.choice = saved.choice;
+        this.draft = saved.draft;
+        this.fromAudio = saved.fromAudio;
+        this.contextDraft = saved.contextDraft;
+        this.contextFromAudio = saved.contextFromAudio;
+        if (this.choice === DECISION_CONTEXT_CHOICE && !this.canRequestContext(card)) this.choice = '';
+    }
+
+    // Applies a newer version of the shown card without rebuilding it: the
+    // context, the document button, the star, the counters and the banner
+    // about a context request change; the choice and the typed text stay.
+    patchCard(card) {
+        const previous = this.card;
+        this.card = card;
+        const node = this.scroll.querySelector(`.decision-card[data-id="${card.id}"]`);
+        if (!node || !previous) return;
+        const changed = [];
+        const { context } = this.splitQuestion(card);
+        const contextNode = node.querySelector('.decision-context');
+        if ((previous.context || '') !== (card.context || '')) {
+            if (contextNode) {
+                this.linkifyInto(contextNode, context);
+            } else if (context) {
+                const fresh = this.el('p', 'decision-context');
+                this.linkifyInto(fresh, context);
+                node.querySelector('.decision-question')?.after(fresh);
+            }
+            changed.push('context');
+        }
+        if ((previous.link || '') !== (card.link || '') || (previous.artifact_id || '') !== (card.artifact_id || '')) {
+            node.querySelector('.decision-read')?.remove();
+            const read = this.renderReadButton(card);
+            if (read) node.querySelector('.dq-choices')?.before(read);
+            changed.push('link');
+        }
+        const star = node.querySelector('[data-decision-action="star"]');
+        if (star) this.applyStar(star, card.important);
+        const status = node.querySelector('.dq-context-status');
+        const fresh = this.renderContextStatus(card, changed);
+        if (status) status.replaceWith(fresh || this.el('div', 'dq-context-status hidden'));
+        if (changed.length) {
+            node.querySelectorAll('.dq-changed').forEach(item => item.classList.remove('dq-changed'));
+            if (changed.includes('context')) node.querySelector('.decision-context')?.classList.add('dq-changed');
+            if (changed.includes('link')) node.querySelector('.decision-read')?.classList.add('dq-changed');
+            if (this.review && this.review.kind !== 'complement') {
+                this.showBanner(`${card.ref} changed while you were reviewing (${changed.join(', ')}). Check it before you send.`, '');
+                this.closeReview();
+            }
+        }
+        // A context choice the card no longer takes is dropped.
+        const contextChoice = node.querySelector(`[data-choice="${DECISION_CONTEXT_CHOICE}"]`);
+        if (contextChoice) contextChoice.hidden = !this.canRequestContext(card);
+        if (this.choice === DECISION_CONTEXT_CHOICE && !this.canRequestContext(card)) this.select('');
+        this.updateActionbar();
     }
 
     // A background refresh: decides what to do with the shown card given the
@@ -227,7 +359,7 @@ class DecisionQueue {
         }
         const shown = this.card;
         if (deskCard && shown && deskCard.id === shown.id) {
-            if (deskCard.version !== shown.version) this.card = { ...shown, ...deskCard };
+            if (deskCard.version !== shown.version) this.patchCard({ ...shown, ...deskCard });
             return;
         }
         if (!shown || !this.engaged()) {
@@ -278,6 +410,9 @@ class DecisionQueue {
         if (target?.classList?.contains('decision-text')) {
             this.draft = target.value;
             this.updateActionbar();
+        } else if (target?.classList?.contains('decision-context-text')) {
+            this.contextDraft = target.value;
+            this.updateActionbar();
         } else if (target?.classList?.contains('decision-complement-text')) {
             this.complementDraft = target.value;
             this.updateActionbar();
@@ -320,6 +455,20 @@ class DecisionQueue {
                 return this.dictate('.decision-text', false);
             case 'dictate-complement':
                 return this.dictate('.decision-complement-text', true);
+            case 'dictate-context':
+                return this.dictate('.decision-context-text', false, true);
+            case 'review-as-context':
+                return this.reviewAsContext();
+            case 'skip':
+                return this.skip();
+            case 'prev':
+                return this.previous();
+            case 'undo':
+                return this.undoSkip();
+            case 'star':
+                return this.toggleStar();
+            case 'deck':
+                return this.chooseDeck(button.dataset.deck, button.dataset.flow === 'true');
             case 'next':
                 this.complement = null;
                 this.complementDraft = '';
@@ -389,7 +538,24 @@ class DecisionQueue {
             panel.hidden = !showText;
             if (showText && focus) panel.querySelector('.decision-text')?.focus({ preventScroll: true });
         }
+        const contextPanel = this.scroll.querySelector('.dq-context-panel');
+        if (contextPanel) {
+            const showContext = choice === DECISION_CONTEXT_CHOICE;
+            contextPanel.hidden = !showContext;
+            if (showContext && focus) contextPanel.querySelector('.decision-context-text')?.focus({ preventScroll: true });
+        }
         this.updateActionbar();
+    }
+
+    canRequestContext(card) {
+        return !!card && card.context_requestable && !card.awaiting_context;
+    }
+
+    ownerName(card) {
+        if (card?.owner?.agent) return card.owner.agent;
+        if (card?.owner?.type === 'session') return 'the session';
+        if (card?.owner?.type === 'automation_client') return 'the agent';
+        return 'the owner';
     }
 
     hasOptions(card) {
@@ -404,6 +570,10 @@ class DecisionQueue {
             const text = this.draft.trim();
             return text ? { mode: 'text', text, from_audio: this.fromAudio } : null;
         }
+        if (this.choice === DECISION_CONTEXT_CHOICE) {
+            const text = this.contextDraft.trim();
+            return text && this.canRequestContext(card) ? { mode: 'context', text, from_audio: this.contextFromAudio } : null;
+        }
         if (this.choice) {
             const option = (card.options || []).find(o => o.id === this.choice);
             return option ? { mode: 'option', option: option.id } : null;
@@ -411,7 +581,7 @@ class DecisionQueue {
         return null;
     }
 
-    dictate(selector, complement) {
+    dictate(selector, complement, contextRequest = false) {
         if (!window.voiceInput) return;
         window.voiceInput.startRecordingWithCallback((text) => {
             const field = this.root.querySelector(selector);
@@ -420,6 +590,9 @@ class DecisionQueue {
             if (complement) {
                 this.complementFromAudio = true;
                 this.complementDraft = field.value;
+            } else if (contextRequest) {
+                this.contextFromAudio = true;
+                this.contextDraft = field.value;
             } else {
                 this.fromAudio = true;
                 this.draft = field.value;
@@ -443,7 +616,7 @@ class DecisionQueue {
             if (this.cardClosed) return;
             payload = this.currentAnswer();
             if (!payload) return;
-            kind = 'answer';
+            kind = payload.mode === 'context' ? 'context' : 'answer';
             payload.expected_version = this.card.version;
         }
         const cardId = kind === 'complement' ? this.complement.id : this.card.id;
@@ -470,6 +643,13 @@ class DecisionQueue {
         if (kind === 'complement') {
             body.appendChild(this.el('p', 'dq-review-label', `Complement to your answer${payload.from_audio ? ' (dictated)' : ''}:`));
             body.appendChild(this.el('blockquote', 'dq-review-text', payload.text));
+        } else if (kind === 'context') {
+            const owner = this.ownerName(this.card);
+            body.appendChild(this.el('p', 'dq-review-label', `You are asking ${owner} for more context${payload.from_audio ? ' (dictated)' : ''}:`));
+            body.appendChild(this.el('blockquote', 'dq-review-text', payload.text));
+            body.appendChild(this.el('p', 'dq-review-note dq-review-strong', 'This is not your answer. Nothing is decided.'));
+            body.appendChild(this.el('p', 'dq-review-note',
+                `${ref} leaves the queue and comes back when ${owner} updates it. If ${owner} does not confirm it got the request within 30 minutes, it comes back then; if ${owner} confirms, it comes back within 24 hours anyway.`));
         } else if (payload.mode === 'option') {
             const options = this.card.options || [];
             const index = options.findIndex(o => o.id === payload.option);
@@ -480,9 +660,45 @@ class DecisionQueue {
             body.appendChild(this.el('p', 'dq-review-label', `You are answering with your text${payload.from_audio ? ' (dictated)' : ''}:`));
             body.appendChild(this.el('blockquote', 'dq-review-text', payload.text));
             if (this.hasOptions(this.card)) body.appendChild(this.el('p', 'dq-review-note', 'No option will be sent.'));
+            body.appendChild(this.el('p', 'dq-review-note', 'This answers the card and closes it.'));
+            if (this.canRequestContext(this.card) && this.looksLikeContextRequest(payload.text)) {
+                const hint = this.el('div', 'dq-review-suggest');
+                hint.appendChild(this.el('p', 'dq-review-note', 'This reads like a request for more information, not an answer.'));
+                const button = this.el('button', 'btn btn-secondary', 'Send it as a context request instead');
+                button.dataset.decisionAction = 'review-as-context';
+                button.title = 'Ask the owner for this instead of answering; the card comes back';
+                hint.appendChild(button);
+                body.appendChild(hint);
+            }
         }
         const confirm = this.reviewBox.querySelector('[data-decision-action="review-confirm"]');
-        confirm.textContent = kind === 'complement' ? 'Confirm and send complement' : 'Confirm and send';
+        confirm.textContent = kind === 'complement' ? 'Confirm and send complement' : kind === 'context' ? 'Send context request' : 'Confirm and send';
+        confirm.title = kind === 'context' ? 'Send this request; the card comes back later' : 'Send this answer';
+    }
+
+    // A text answer that asks for something (a question, a link) instead of
+    // deciding: offered as a context request in the review.
+    looksLikeContextRequest(text) {
+        const value = String(text || '').trim();
+        if (!value) return false;
+        if (/\?\s*$/.test(value)) return true;
+        return /\b(link|manda|mande|envia|envie|send me|qual [eé]|which|what is|onde|where|preciso (de|saber)|need (to know|more))\b/i.test(value);
+    }
+
+    // Turns the text answer under review into a context request.
+    reviewAsContext() {
+        if (!this.review || this.review.kind !== 'answer' || this.review.payload.mode !== 'text') return;
+        this.contextDraft = this.review.payload.text;
+        this.contextFromAudio = !!this.review.payload.from_audio;
+        this.draft = '';
+        this.fromAudio = false;
+        const textField = this.scroll.querySelector('.decision-text');
+        if (textField) textField.value = '';
+        const contextField = this.scroll.querySelector('.decision-context-text');
+        if (contextField) contextField.value = this.contextDraft;
+        this.select(DECISION_CONTEXT_CHOICE);
+        this.review = { ...this.review, kind: 'context', payload: { mode: 'context', text: this.contextDraft, from_audio: this.contextFromAudio, expected_version: this.card.version } };
+        this.renderReview();
     }
 
     async confirmReview() {
@@ -503,6 +719,21 @@ class DecisionQueue {
                 await this.loadDesk({ present: true });
                 return;
             }
+            if (kind === 'context') {
+                await this.api('POST', `/decisions/${encodeURIComponent(cardId)}/request-context`, {
+                    text: payload.text, from_audio: !!payload.from_audio, expected_version: payload.expected_version,
+                });
+                window.app?.showToast('Decision', `${ref} is waiting for context from ${this.ownerName(this.card)}. It comes back to the queue.`, 'success');
+                this.closeReview();
+                this.drafts.delete(cardId);
+                this.resetAnswer();
+                this.history.push(ref);
+                this.card = null;
+                this.busy = false;
+                await this.loadDesk({ present: true });
+                if (this.queueOpen) await this.loadQueue();
+                return;
+            }
             const answered = await this.api('POST', `/decisions/${encodeURIComponent(cardId)}/answer`, payload);
             const recorded = answered?.answers?.[0];
             const summary = recorded?.option_id
@@ -512,6 +743,7 @@ class DecisionQueue {
             this.complement = { ref, id: cardId, question: this.card?.question || '', summary, until: Date.now() + DECISION_COMPLEMENT_MS };
             this.complementDraft = '';
             this.complementFromAudio = false;
+            this.drafts.delete(cardId);
             this.card = null;
             this.resetAnswer();
             this.hideBanner();
@@ -553,6 +785,241 @@ class DecisionQueue {
         }
         await this.loadDesk({ present: true });
         if (this.queueOpen) await this.loadQueue();
+    }
+
+    // ---- skip, previous, undo, decks, star ----------------------------
+
+    async skip() {
+        if (!this.card || this.busy || this.review) return;
+        const skipped = this.card;
+        this.busy = true;
+        this.setBusy(true);
+        try {
+            const result = await this.api('POST', `/decisions/${encodeURIComponent(skipped.id)}/skip`, this.deck !== 'all' ? { deck: this.deck } : {});
+            this.applyCounts(result.desk);
+            this.busy = false;
+            this.showCard(result.desk?.card || null);
+            const waiting = result.skipped?.status === 'snoozed';
+            this.showUndo(skipped.ref, waiting ? `${skipped.ref} is back to waiting for context.` : `${skipped.ref} skipped.`);
+        } catch (err) {
+            window.app?.showToast('Decision', err.message || String(err), 'error');
+        } finally {
+            this.busy = false;
+            this.setBusy(false);
+        }
+        if (this.queueOpen) await this.loadQueue();
+    }
+
+    async previous() {
+        if (this.busy) return;
+        while (this.history.length) {
+            const ref = this.history.pop();
+            if (ref && ref !== this.card?.ref) return this.openCard(ref, { remember: false });
+        }
+    }
+
+    showUndo(ref, text) {
+        if (!this.undoBox) return;
+        clearTimeout(this._undoTimer);
+        this.undo = { ref, until: Date.now() + DECISION_UNDO_MS };
+        this.undoBox.textContent = '';
+        this.undoBox.appendChild(this.el('span', 'dq-undo-text', text));
+        const button = this.el('button', 'btn btn-secondary dq-undo-btn', 'Undo');
+        button.dataset.decisionAction = 'undo';
+        button.title = `Bring ${ref} back`;
+        this.undoBox.appendChild(button);
+        this.undoBox.classList.remove('hidden');
+        this._undoTimer = setTimeout(() => this.hideUndo(), DECISION_UNDO_MS);
+    }
+
+    hideUndo() {
+        clearTimeout(this._undoTimer);
+        this.undo = null;
+        if (!this.undoBox) return;
+        this.undoBox.classList.add('hidden');
+        this.undoBox.textContent = '';
+    }
+
+    async undoSkip() {
+        const ref = this.undo?.ref;
+        this.hideUndo();
+        if (ref) await this.openCard(ref, { remember: false });
+    }
+
+    async chooseDeck(id, flow) {
+        if (!id) return;
+        if (!flow) {
+            // A list deck (waiting, skipped) opens in the queue panel.
+            this.listDeck = this.listDeck === id ? '' : id;
+            this.queueOpen = !!this.listDeck || this.queueOpen;
+            this.renderDecks();
+            this.applyQueueVisibility();
+            await this.loadQueue();
+            return;
+        }
+        this.listDeck = '';
+        this.deck = id;
+        this.quickOnly = id === 'quick';
+        this.renderDecks();
+        if (!this.engaged()) {
+            if (this.card) this.saveDraft();
+            this.card = null;
+            await this.loadDesk({ present: true });
+        }
+        if (this.queueOpen) await this.loadQueue();
+    }
+
+    applyStar(button, on) {
+        button.setAttribute('aria-pressed', String(!!on));
+        button.textContent = on ? '★' : '☆';
+        button.title = on ? 'Important: tap to remove the star' : 'Mark as important';
+        button.setAttribute('aria-label', button.title);
+    }
+
+    async toggleStar() {
+        if (!this.card || this.busy) return;
+        const important = !this.card.important;
+        try {
+            const card = await this.api('POST', `/decisions/${encodeURIComponent(this.card.id)}/mark`, { important });
+            if (this.card && card?.id === this.card.id) this.patchCard({ ...this.card, ...card });
+            this.loadCounts();
+        } catch (err) {
+            window.app?.showToast('Decision', err.message || String(err), 'error');
+        }
+    }
+
+    renderDecks() {
+        const bar = this.decksBar;
+        if (!bar) return;
+        bar.textContent = '';
+        const decks = this.decks.length ? this.decks : [{ id: 'all', label: 'All', count: this.counts.queued, flow: true }];
+        decks.forEach(deck => {
+            const always = ['all', 'urgent', 'quick', 'important', 'waiting'].includes(deck.id);
+            if (!always && !deck.count && this.deck !== deck.id && this.listDeck !== deck.id) return;
+            const active = deck.flow ? this.deck === deck.id : this.listDeck === deck.id;
+            const button = this.el('button', `dq-deck${deck.flow ? '' : ' dq-deck-list'}`);
+            button.type = 'button';
+            button.dataset.decisionAction = 'deck';
+            button.dataset.deck = deck.id;
+            button.dataset.flow = String(!!deck.flow);
+            button.setAttribute('aria-pressed', String(active));
+            button.title = deck.flow ? `Decide the ${deck.label.toLowerCase()} cards one by one` : `List the ${deck.label.toLowerCase()} cards`;
+            button.appendChild(this.el('span', 'dq-deck-label', deck.label));
+            button.appendChild(this.el('span', 'dq-deck-count', String(deck.count || 0)));
+            bar.appendChild(button);
+        });
+    }
+
+    // ---- swipe to skip ---------------------------------------------------
+
+    // Swiping the card to the left skips it. Only a touch that starts on the
+    // card's text (not on a choice, a field, a button or a link, and not at
+    // the screen edges where the system back gesture lives) counts; a mostly
+    // vertical move is a scroll; letting go before 35% of the width (and
+    // without a quick flick) puts the card back. Nothing is selected or sent.
+    watchSwipe() {
+        if (!this.scroll) return;
+        let gesture = null;
+        const reduced = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        const reset = (card) => {
+            if (!card) return;
+            card.style.transform = '';
+            card.style.opacity = '';
+            card.classList.remove('dq-swiping');
+        };
+        this.scroll.addEventListener('pointerdown', (event) => {
+            if (event.pointerType !== 'touch' || this.busy || this.review || this.complement) return;
+            const card = event.target.closest?.('.decision-card');
+            if (!card || !this.card || event.target.closest('button, a, textarea, input, select, .dq-choices, .dq-text-panel, .dq-context-panel')) return;
+            if (this.desk?.classList.contains('dq-keyboard')) return;
+            const active = document.activeElement;
+            if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT')) return;
+            if (event.clientX < DECISION_SWIPE_EDGE || event.clientX > window.innerWidth - DECISION_SWIPE_EDGE) return;
+            gesture = { card, id: event.pointerId, x: event.clientX, y: event.clientY, t: performance.now(), dx: 0, axis: '' };
+        });
+        this.scroll.addEventListener('pointermove', (event) => {
+            if (!gesture || event.pointerId !== gesture.id) return;
+            const dx = event.clientX - gesture.x;
+            const dy = event.clientY - gesture.y;
+            if (!gesture.axis) {
+                if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+                gesture.axis = Math.abs(dx) > Math.abs(dy) * 1.3 ? 'x' : 'y';
+                if (gesture.axis === 'y') { gesture = null; return; }
+                gesture.card.classList.add('dq-swiping');
+            }
+            gesture.dx = Math.min(0, dx);
+            if (!reduced()) {
+                gesture.card.style.transform = `translateX(${gesture.dx}px)`;
+                gesture.card.style.opacity = String(Math.max(0.4, 1 + gesture.dx / (gesture.card.offsetWidth * 1.5)));
+            }
+        });
+        const finish = (event) => {
+            if (!gesture || event.pointerId !== gesture.id) return;
+            const { card, dx, t, axis } = gesture;
+            gesture = null;
+            if (axis !== 'x') { reset(card); return; }
+            const velocity = Math.abs(dx) / Math.max(1, performance.now() - t);
+            const far = -dx > card.offsetWidth * DECISION_SWIPE_RATIO;
+            if (event.type === 'pointerup' && (far || (velocity > 0.6 && -dx > 40))) {
+                if (!reduced()) {
+                    card.style.transform = `translateX(-${card.offsetWidth}px)`;
+                    card.style.opacity = '0';
+                }
+                this.skip().finally(() => reset(card));
+            } else {
+                reset(card);
+            }
+        };
+        this.scroll.addEventListener('pointerup', finish);
+        this.scroll.addEventListener('pointercancel', finish);
+    }
+
+    // ---- links -------------------------------------------------------------
+
+    // Fills a node with text in which http(s) URLs and /app/ paths are links.
+    // Built from text nodes and anchors, never from HTML.
+    linkifyInto(node, text) {
+        node.textContent = '';
+        const value = String(text || '');
+        let last = 0;
+        for (const match of value.matchAll(DECISION_LINK_PATTERN)) {
+            let url = match[0];
+            const trail = url.match(/[.,;:!?)\]}'"]+$/);
+            if (trail) url = url.slice(0, -trail[0].length);
+            if (!url) continue;
+            const start = match.index;
+            if (start > last) node.appendChild(document.createTextNode(value.slice(last, start)));
+            node.appendChild(this.linkNode(url));
+            last = start + url.length;
+        }
+        if (last < value.length) node.appendChild(document.createTextNode(value.slice(last)));
+    }
+
+    linkNode(url) {
+        const link = document.createElement('a');
+        link.className = 'decision-link';
+        link.href = url;
+        link.title = url;
+        if (url.startsWith('/app/')) {
+            link.textContent = url;
+            link.addEventListener('click', (event) => {
+                event.preventDefault();
+                window.notifBadge?._navigateToLink(url);
+            });
+            return link;
+        }
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        let label = url;
+        try {
+            const parsed = new URL(url);
+            label = parsed.host + (parsed.pathname.length > 1 ? parsed.pathname : '');
+            if (label.length > 48) label = `${label.slice(0, 47)}…`;
+        } catch (err) {
+            label = url;
+        }
+        link.textContent = label;
+        return link;
     }
 
     openDocument() {
@@ -624,8 +1091,12 @@ class DecisionQueue {
         });
         const counter = this.root?.querySelector('.decision-counter');
         if (counter) {
-            const snoozed = this.counts.snoozed ? ` · ${this.counts.snoozed} later` : '';
-            counter.textContent = `${this.counts.queued} in queue · ${this.counts.quick} quick${snoozed}`;
+            const waiting = this.counts.awaiting_context || 0;
+            const later = Math.max(0, (this.counts.snoozed || 0) - waiting);
+            const parts = [`${this.counts.queued} in queue`, `${this.counts.quick} quick`];
+            if (waiting) parts.push(`${waiting} waiting for context`);
+            if (later) parts.push(`${later} later`);
+            counter.textContent = parts.join(' · ');
         }
     }
 
@@ -663,8 +1134,9 @@ class DecisionQueue {
             this.scroll.appendChild(this.renderCard(this.card));
         } else {
             let text = 'Nothing to decide. New questions from agents and sessions appear here.';
-            if (this.quickOnly && this.counts.queued > 0) text = 'No quick decisions left. Turn off "Quick only" to see the others.';
-            else if (this.counts.snoozed > 0) text = `Nothing to decide now. ${this.counts.snoozed} card(s) come back later.`;
+            const deck = this.decks.find(item => item.id === this.deck);
+            if (this.deck !== 'all' && this.counts.queued > 0) text = `No cards left in "${deck?.label || this.deck}". Pick another deck above.`;
+            else if (this.counts.snoozed > 0) text = `Nothing to decide now. ${this.counts.snoozed} card(s) come back later (${this.counts.awaiting_context || 0} waiting for context).`;
             this.scroll.appendChild(this.el('div', 'decision-empty', text));
         }
         this.renderActionbar();
@@ -698,6 +1170,14 @@ class DecisionQueue {
         node.dataset.kind = card.kind;
 
         const meta = this.el('div', 'decision-meta');
+        if (this.history.length) {
+            const prev = this.el('button', 'btn btn-icon dq-prev', '‹');
+            prev.type = 'button';
+            prev.dataset.decisionAction = 'prev';
+            prev.title = 'Back to the previous card';
+            prev.setAttribute('aria-label', 'Back to the previous card');
+            meta.appendChild(prev);
+        }
         meta.appendChild(this.el('span', 'decision-ref', card.ref));
         meta.appendChild(this.el('span', `decision-chip urgency-${card.urgency}`, DECISION_URGENCY_LABELS[card.urgency] || card.urgency));
         meta.appendChild(this.el('span', 'decision-chip', DECISION_EFFORT_LABELS[card.effort] || card.effort));
@@ -706,22 +1186,33 @@ class DecisionQueue {
             const label = `${card.overdue ? 'Overdue · ' : 'Due '}${due.toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`;
             meta.appendChild(this.el('span', `decision-chip${card.overdue ? ' overdue' : ''}`, label));
         }
+        if (card.skip_count) meta.appendChild(this.el('span', 'decision-chip dq-skip-chip', `skipped ${card.skip_count}×`));
         if (card.owner?.agent) meta.appendChild(this.el('span', 'decision-owner', card.owner.agent));
         if (card.front) meta.appendChild(this.el('span', 'decision-front', card.front));
+        const star = this.el('button', 'btn btn-icon dq-star');
+        star.type = 'button';
+        star.dataset.decisionAction = 'star';
+        this.applyStar(star, card.important);
+        meta.appendChild(star);
         node.appendChild(meta);
+
+        node.appendChild(this.renderContextStatus(card, []) || this.el('div', 'dq-context-status hidden'));
+        if ((card.skip_count || 0) >= 3) {
+            node.appendChild(this.el('p', 'decision-note dq-skip-hint', `You skipped this card ${card.skip_count} times: put it off, ask for more context, or answer it.`));
+        }
 
         const { title, context } = this.splitQuestion(card);
         node.appendChild(this.el('h3', 'decision-question', title));
-        if (context) node.appendChild(this.el('p', 'decision-context', context));
+        if (context) {
+            const contextNode = this.el('p', 'decision-context');
+            this.linkifyInto(contextNode, context);
+            node.appendChild(contextNode);
+        }
         if (card.blocks) node.appendChild(this.el('p', 'decision-note', `Blocked: ${card.blocks}`));
         if (card.authorizes) node.appendChild(this.el('p', 'decision-note', `Authorizes only: ${card.authorizes}`));
 
-        if (card.link || card.artifact_id) {
-            const read = this.el('button', 'btn btn-secondary decision-read', card.read_minutes ? `Read the document (${card.read_minutes} min)` : 'Read the document');
-            read.dataset.decisionAction = 'read';
-            read.title = 'Open the document this card asks about';
-            node.appendChild(read);
-        }
+        const read = this.renderReadButton(card);
+        if (read) node.appendChild(read);
 
         const group = this.el('div', 'dq-choices');
         group.setAttribute('role', 'radiogroup');
@@ -730,7 +1221,14 @@ class DecisionQueue {
         (card.options || []).forEach((option, index) => {
             group.appendChild(this.renderChoice(option.id, `${index + 1}. ${option.label}`, option.consequence, option.id === card.recommended));
         });
-        group.appendChild(this.renderChoice(DECISION_TEXT_CHOICE, this.hasOptions(card) ? 'Write my own answer' : 'Write your answer', '', false, 'dq-choice-text'));
+        group.appendChild(this.renderChoice(DECISION_TEXT_CHOICE, this.hasOptions(card) ? 'Write my own answer' : 'Write your answer',
+            'Decides and closes the card', false, 'dq-choice-text'));
+        if (card.context_requestable) {
+            const ask = this.renderChoice(DECISION_CONTEXT_CHOICE, 'Ask for more context',
+                `Does not decide. Goes to ${this.ownerName(card)}, and the card comes back updated.`, false, 'dq-choice-context');
+            ask.hidden = !this.canRequestContext(card);
+            group.appendChild(ask);
+        }
         node.appendChild(group);
 
         const panel = this.el('div', 'dq-text-panel');
@@ -750,7 +1248,70 @@ class DecisionQueue {
         row.appendChild(mic);
         panel.appendChild(row);
         node.appendChild(panel);
+
+        if (card.context_requestable) {
+            const contextPanel = this.el('div', 'dq-context-panel');
+            contextPanel.hidden = this.choice !== DECISION_CONTEXT_CHOICE;
+            const contextRow = this.el('div', 'decision-input-row');
+            const contextField = this.el('textarea', 'decision-context-text');
+            contextField.rows = 3;
+            contextField.placeholder = 'What is missing? A question, a link, some information';
+            contextField.setAttribute('aria-label', 'What is missing');
+            contextField.value = this.contextDraft;
+            contextRow.appendChild(contextField);
+            const contextMic = this.el('button', 'btn btn-icon decision-mic');
+            contextMic.dataset.decisionAction = 'dictate-context';
+            contextMic.title = 'Dictate what is missing';
+            contextMic.setAttribute('aria-label', 'Dictate what is missing');
+            contextMic.innerHTML = DECISION_MIC_ICON;
+            contextRow.appendChild(contextMic);
+            contextPanel.appendChild(contextRow);
+            node.appendChild(contextPanel);
+        }
         return node;
+    }
+
+    renderReadButton(card) {
+        if (!card.link && !card.artifact_id) return null;
+        const read = this.el('button', 'btn btn-secondary decision-read', card.read_minutes ? `Read the document (${card.read_minutes} min)` : (card.kind === 'read' ? 'Read the document' : 'Open the link'));
+        read.dataset.decisionAction = 'read';
+        read.title = card.link ? `Open ${card.link}` : 'Open the document this card asks about';
+        return read;
+    }
+
+    // Where the card stands with the person's context request: waiting for
+    // it (opened from the waiting deck), or back with it.
+    renderContextStatus(card, changed) {
+        const request = card.context_request;
+        if (!request) return null;
+        const box = this.el('div', 'dq-context-status');
+        const owner = this.ownerName(card);
+        const time = (value) => value ? new Date(value).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : '';
+        if (card.awaiting_context) {
+            box.classList.add('waiting');
+            let state = request.received_at ? `${owner} got your request` : (request.delivery === 'failed' ? `the request did not reach ${owner}` : `waiting for ${owner} to confirm`);
+            if (request.delivery === 'event_only' && !request.received_at) state = `sent to ${owner}; not confirmed yet`;
+            box.appendChild(this.el('div', 'dq-context-title', `Waiting for context · ${state}`));
+            if (request.return_by) box.appendChild(this.el('div', 'dq-context-sub', `Comes back by ${time(request.return_by)} even without an answer.`));
+        } else if (request.returned_at) {
+            box.classList.add('returned');
+            box.appendChild(this.el('div', 'dq-context-title', `↩ ${DECISION_RETURN_REASONS[request.return_reason] || 'came back'}${changed.length ? ' · just updated' : ''}`));
+            if (request.reply) {
+                const reply = this.el('p', 'dq-context-reply');
+                reply.appendChild(this.el('strong', '', `${owner}: `));
+                const text = this.el('span', '');
+                this.linkifyInto(text, request.reply);
+                reply.appendChild(text);
+                box.appendChild(reply);
+            }
+        } else {
+            return null;
+        }
+        const details = this.el('details', 'dq-context-request');
+        details.appendChild(this.el('summary', '', `Your request${request.count > 1 ? ` (#${request.count})` : ''}`));
+        details.appendChild(this.el('p', '', request.text));
+        box.appendChild(details);
+        return box;
     }
 
     renderChoice(id, label, consequence, recommended, extraClass = '') {
@@ -818,21 +1379,25 @@ class DecisionQueue {
             send.title = 'Review the complement before sending it';
             row.append(next, send);
         } else {
-            const later = this.el('button', 'btn btn-secondary dq-later', 'Later');
+            const skip = this.el('button', 'btn btn-secondary dq-skip', 'Skip ›');
+            skip.dataset.decisionAction = 'skip';
+            skip.title = 'Skip: put this card at the back of the deck and see the next one';
+            const later = this.el('button', 'btn btn-secondary dq-later', '⋯');
             later.dataset.decisionAction = 'later';
-            later.title = 'Put this card off';
+            later.title = 'More: put this card off for a while';
+            later.setAttribute('aria-label', 'More: put this card off for a while');
             later.setAttribute('aria-expanded', 'false');
             const send = this.el('button', 'btn btn-primary dq-review-btn', 'Review answer');
             send.dataset.decisionAction = 'review';
             send.title = 'Review what will be sent';
-            row.append(later, send);
+            row.append(skip, later, send);
             const menu = this.el('div', 'dq-later-menu');
             menu.hidden = true;
             DECISION_SNOOZES.forEach(([minutes, label]) => {
                 const item = this.el('button', 'btn btn-secondary', label);
                 item.dataset.decisionAction = 'snooze';
                 item.dataset.minutes = String(minutes);
-                item.title = label;
+                item.title = `Put this card off: ${label}`;
                 menu.appendChild(item);
             });
             bar.appendChild(menu);
@@ -859,7 +1424,13 @@ class DecisionQueue {
             ready = !!this.currentAnswer();
             if (ready) message = '';
             else if (this.choice === DECISION_TEXT_CHOICE) message = 'Write your answer to continue.';
+            else if (this.choice === DECISION_CONTEXT_CHOICE) message = 'Say what is missing to continue.';
             else message = this.hasOptions(this.card) ? 'Pick an option or write your own answer.' : 'Write your answer to continue.';
+            const label = this.choice === DECISION_CONTEXT_CHOICE ? 'Review request' : 'Review answer';
+            if (send.textContent !== label) send.textContent = label;
+            send.title = this.choice === DECISION_CONTEXT_CHOICE ? 'Review the context request before sending it' : 'Review what will be sent';
+            const skip = this.actionbar.querySelector('.dq-skip');
+            if (skip) skip.disabled = this.busy;
         }
         send.disabled = !ready || this.busy;
         hint.textContent = message;
@@ -870,8 +1441,12 @@ class DecisionQueue {
         const list = this.root.querySelector('.decision-queue-list');
         if (!list) return;
         list.textContent = '';
+        if (this.listDeck) {
+            const deck = this.decks.find(item => item.id === this.listDeck);
+            list.appendChild(this.el('li', 'decision-queue-caption', `${deck?.label || this.listDeck}: ${this.queue.length} card(s)`));
+        }
         if (!this.queue.length) {
-            list.appendChild(this.el('li', 'decision-queue-empty', 'The queue is empty.'));
+            list.appendChild(this.el('li', 'decision-queue-empty', this.listDeck ? 'No cards here.' : 'The queue is empty.'));
             return;
         }
         this.queue.forEach(card => {
@@ -884,7 +1459,12 @@ class DecisionQueue {
             head.appendChild(this.el('span', 'decision-ref', card.ref));
             head.appendChild(this.el('span', `decision-chip urgency-${card.urgency}`, DECISION_URGENCY_LABELS[card.urgency] || card.urgency));
             head.appendChild(this.el('span', 'decision-chip', DECISION_EFFORT_LABELS[card.effort] || card.effort));
-            if (card.status !== 'queued') head.appendChild(this.el('span', 'decision-chip', card.status === 'on_desk' ? 'on the desk' : 'later'));
+            if (card.important) head.appendChild(this.el('span', 'decision-chip dq-chip-important', '★'));
+            if (card.awaiting_context) head.appendChild(this.el('span', 'decision-chip dq-chip-waiting', 'waiting for context'));
+            else if (card.status === 'snoozed') head.appendChild(this.el('span', 'decision-chip', 'later'));
+            else if (card.status === 'on_desk') head.appendChild(this.el('span', 'decision-chip', 'on the desk'));
+            if (card.skipped) head.appendChild(this.el('span', 'decision-chip', 'skipped'));
+            if (card.context_request?.returned_at && !card.awaiting_context && card.status !== 'snoozed') head.appendChild(this.el('span', 'decision-chip dq-chip-returned', '↩ context'));
             button.appendChild(head);
             button.appendChild(this.el('span', 'decision-queue-question', card.question));
             item.appendChild(button);

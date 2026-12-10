@@ -106,14 +106,15 @@
                     <h2>Decisions</h2>
                     <div class="decision-toolbar">
                         <span class="decision-counter" aria-live="polite"></span>
-                        <button class="btn btn-secondary" data-decision-action="quick" aria-pressed="false" title="Show only quick decisions">Quick only</button>
                         <button class="btn btn-secondary" data-decision-action="queue" aria-pressed="false" title="Show the whole queue">Queue</button>
                     </div>
+                    <div class="dq-decks" role="group" aria-label="Decks"></div>
                 </header>
                 <div class="dq-layout">
                     <div class="dq-desk">
                         <div class="dq-banner hidden" role="status" aria-live="polite"></div>
                         <div class="dq-scroll"></div>
+                        <div class="dq-undo hidden" role="status" aria-live="polite"></div>
                         <div class="dq-actionbar hidden"></div>
                     </div>
                     <aside class="dq-queue hidden" aria-label="Decision queue">
