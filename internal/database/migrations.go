@@ -109,6 +109,7 @@ var migrations = []Migration{
 	{Version: 89, Description: "tool policies: allowlists that grant the retired Docs tools grant the artifact tools that replace them (create_document: create/update/patch_artifact and resolve_artifact_annotation; read_document: read_artifact, list_artifacts, list_artifact_annotations and get_link)", Up: migrateV89},
 	{Version: 90, Description: "devbox ports: the ports agents publish from their devbox container (devbox_port_publications: app, container, project, session, container and host port, relay mode)", Up: migrateV90},
 	{Version: 91, Description: "decision queue: cards that ask the human one question at a time (decision_cards: owner, question, context, kind, options, urgency, effort, due date, dedupe key, desk/queue status) and their answers and complements (decision_card_answers)", Up: migrateV91},
+	{Version: 92, Description: "decision queue: context requests (the person asks the owner for context; the card waits and comes back), skipping a card to the back of the deck, and the important flag (decision_cards: context_request*, context_delivery, context_received_at, context_return_by, context_reply, context_returned_at, context_return_reason, context_requestable, skip_count, skipped_at, skip_hold, important)", Up: migrateV92},
 }
 
 // RunMigrations applies all pending migrations to the database.
@@ -2736,6 +2737,50 @@ func migrateV91(tx *sqlx.Tx) error {
 	for _, stmt := range stmts {
 		if _, err := tx.Exec(stmt); err != nil {
 			return fmt.Errorf("migrateV91 failed: %w\nSQL: %s", err, stmt)
+		}
+	}
+	return nil
+}
+
+// decisionCardV92Columns are the columns migrateV92 adds to decision_cards.
+// Every one has a default and every reader of decision_cards names its
+// columns, so a binary from before this migration keeps working on the
+// migrated table.
+var decisionCardV92Columns = []struct{ name, definition string }{
+	{"context_request", "TEXT NOT NULL DEFAULT ''"},
+	{"context_request_from_audio", "INTEGER NOT NULL DEFAULT 0"},
+	{"context_request_channel", "TEXT NOT NULL DEFAULT ''"},
+	{"context_requested_by", "TEXT NOT NULL DEFAULT ''"},
+	{"context_requested_at", "TIMESTAMP"},
+	{"context_request_count", "INTEGER NOT NULL DEFAULT 0"},
+	{"context_delivery", "TEXT NOT NULL DEFAULT ''"},
+	{"context_received_at", "TIMESTAMP"},
+	{"context_return_by", "TIMESTAMP"},
+	{"context_reply", "TEXT NOT NULL DEFAULT ''"},
+	{"context_returned_at", "TIMESTAMP"},
+	{"context_return_reason", "TEXT NOT NULL DEFAULT ''"},
+	{"context_requestable", "INTEGER NOT NULL DEFAULT 1"},
+	{"skip_count", "INTEGER NOT NULL DEFAULT 0"},
+	{"skipped_at", "TIMESTAMP"},
+	{"skip_hold", "INTEGER NOT NULL DEFAULT 0"},
+	{"important", "INTEGER NOT NULL DEFAULT 0"},
+}
+
+// migrateV92 adds the context request, skip and important columns to
+// decision_cards. A column already there is skipped, so running the
+// migration again (after schema_version was set back by hand) does not fail.
+func migrateV92(tx *sqlx.Tx) error {
+	for _, column := range decisionCardV92Columns {
+		var present int
+		if err := tx.Get(&present, `SELECT COUNT(*) FROM pragma_table_info('decision_cards') WHERE name = ?`, column.name); err != nil {
+			return fmt.Errorf("migrateV92 failed: %w", err)
+		}
+		if present > 0 {
+			continue
+		}
+		stmt := `ALTER TABLE decision_cards ADD COLUMN ` + column.name + ` ` + column.definition
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrateV92 failed: %w\nSQL: %s", err, stmt)
 		}
 	}
 	return nil

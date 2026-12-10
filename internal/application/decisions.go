@@ -32,6 +32,12 @@ const (
 	DecisionEventAnswered     = "decision.answered"
 	DecisionEventComplemented = "decision.complemented"
 	DecisionEventCancelled    = "decision.cancelled"
+	// A context request: the person asks the owner for what is missing
+	// instead of deciding. It is never an answer and authorizes nothing.
+	DecisionEventContextRequested = "decision.context_requested"
+	DecisionEventContextReceived  = "decision.context_received"
+	DecisionEventContextReturned  = "decision.context_returned"
+	DecisionEventSkipped          = "decision.skipped"
 
 	decisionAggregateType = "decision_card"
 
@@ -199,6 +205,36 @@ type DecisionCardView struct {
 	UpdatedAt    time.Time            `json:"updated_at"`
 	ClosedAt     *time.Time           `json:"closed_at,omitempty"`
 	Answers      []DecisionAnswerView `json:"answers,omitempty"`
+	// Important is the person's star. SkipCount counts the skips; Skipped
+	// says the card was skipped in this round.
+	Important bool `json:"important"`
+	SkipCount int  `json:"skip_count,omitempty"`
+	Skipped   bool `json:"skipped,omitempty"`
+	// ContextRequestable says the person can ask the owner for context.
+	// AwaitingContext says the card waits for it; ContextRequest is the last
+	// request (absent when there was none).
+	ContextRequestable bool                        `json:"context_requestable"`
+	AwaitingContext    bool                        `json:"awaiting_context"`
+	ContextRequest     *DecisionContextRequestView `json:"context_request,omitempty"`
+}
+
+// DecisionContextRequestView is the last context request of a card and
+// where it stands.
+type DecisionContextRequestView struct {
+	Text        string    `json:"text"`
+	FromAudio   bool      `json:"from_audio"`
+	Channel     string    `json:"channel"`
+	RequestedBy string    `json:"requested_by"`
+	RequestedAt time.Time `json:"requested_at"`
+	Count       int       `json:"count"`
+	// Delivery: delivered or failed (typed into the owning session),
+	// event_only (published for an automation client), or empty (pending).
+	Delivery     string     `json:"delivery,omitempty"`
+	ReceivedAt   *time.Time `json:"received_at,omitempty"`
+	ReturnBy     *time.Time `json:"return_by,omitempty"`
+	Reply        string     `json:"reply,omitempty"`
+	ReturnedAt   *time.Time `json:"returned_at,omitempty"`
+	ReturnReason string     `json:"return_reason,omitempty"`
 }
 
 // DecisionOptionInput is an option as a client sends it. ID is optional:
@@ -229,6 +265,9 @@ type CreateDecisionCommand struct {
 	OriginRef   string
 	DedupeKey   string
 	Source      string
+	// NoContextRequest hides "ask for more context" (a card whose owner
+	// cannot be asked, such as a session question that takes no text).
+	NoContextRequest bool
 	// Authorization is the acting principal.
 	Authorization ActionAuthorization
 }
@@ -268,7 +307,18 @@ type UpdateDecisionCommand struct {
 	ClearDueAt      bool
 	Context         *string
 	Blocks          *string
-	Authorization   ActionAuthorization
+	// Link and ArtifactID replace the document to read ("" clears it).
+	Link       *string
+	ArtifactID *string
+	// ContextReply answers the person's context request in a few lines.
+	ContextReply *string
+	// Received acknowledges a context request: the card then waits up to
+	// 24 hours instead of 30 minutes.
+	Received bool
+	// Hold keeps a card that waits for context waiting: without it, a new
+	// context, link, artifact or reply sends the card back to the queue.
+	Hold          bool
+	Authorization ActionAuthorization
 }
 
 type CancelDecisionCommand struct {
@@ -278,6 +328,8 @@ type CancelDecisionCommand struct {
 }
 
 type DecisionListQuery struct {
+	// Deck keeps only the cards of one deck (see DecisionDeck).
+	Deck       string
 	Statuses   []string
 	OwnerType  string
 	OwnerID    string
@@ -291,9 +343,14 @@ type DecisionListQuery struct {
 type DecisionDeskView struct {
 	Card   *DecisionCardView            `json:"card"`
 	Counts database.DecisionQueueCounts `json:"counts"`
+	// Decks lists the decks with their open cards (a card is in every deck
+	// it matches).
+	Decks []DecisionDeckCount `json:"decks"`
 }
 
 type NextDecisionCommand struct {
+	// Deck names the deck the next card comes from (all by default).
+	Deck          string
 	Effort        string
 	Via           string
 	Authorization ActionAuthorization
@@ -363,7 +420,7 @@ func (s *DecisionService) Create(ctx context.Context, command CreateDecisionComm
 	err = s.store.WithDecisionTx(ctx, func(tx *database.DecisionTx) error {
 		changes = nil
 		now := database.DecisionTime(s.now())
-		if _, err := tx.WakeSnoozed(ctx, now); err != nil {
+		if err := s.wake(ctx, tx, now, &changes); err != nil {
 			return err
 		}
 		if card.DedupeKey != "" {
@@ -484,6 +541,16 @@ func (s *DecisionService) writeUpdate(ctx context.Context, tx *database.Decision
 		return err
 	}
 	changed := map[string]any{"fields": fields, "context": next.Context, "blocks": next.Blocks, "due_at": nullableTime(next.DueAt)}
+	for _, field := range fields {
+		switch field {
+		case "link":
+			changed["link"] = next.LinkURL
+		case "artifact_id":
+			changed["artifact_id"] = next.ArtifactID
+		case "context_reply":
+			changed["context_reply"] = next.ContextReply
+		}
+	}
 	if err := s.appendEvent(ctx, tx, DecisionEventUpdated, next, authorization, changed); err != nil {
 		return err
 	}
@@ -521,9 +588,14 @@ func (s *DecisionService) present(ctx context.Context, tx *database.DecisionTx, 
 		}
 		displaced = desk.ID
 	}
+	if err := tx.CountDownSkipHolds(ctx, card.ID); err != nil {
+		return err
+	}
 	previous := card.Version
 	card.Status = "on_desk"
 	card.SnoozedUntil = sql.NullTime{}
+	card.SkippedAt = sql.NullTime{}
+	card.SkipHold = 0
 	card.PresentedAt = sql.NullTime{Time: now, Valid: true}
 	card.PresentedVia = via
 	card.Version++
@@ -549,15 +621,16 @@ func (s *DecisionService) Update(ctx context.Context, command UpdateDecisionComm
 	if err := requireActionActor(command.Authorization); err != nil {
 		return nil, err
 	}
-	if command.Urgency == nil && command.DueAt == nil && !command.ClearDueAt && command.Context == nil && command.Blocks == nil {
-		return nil, validationError("decision_update_empty", "nothing to update: send urgency, due_at, context or blocks")
+	if command.Urgency == nil && command.DueAt == nil && !command.ClearDueAt && command.Context == nil && command.Blocks == nil &&
+		command.Link == nil && command.ArtifactID == nil && command.ContextReply == nil && !command.Received {
+		return nil, validationError("decision_update_empty", "nothing to update: send urgency, due_at, context, blocks, link, artifact_id, context_reply or received")
 	}
 	var view *DecisionCardView
 	var changes []DecisionChange
 	err := s.store.WithDecisionTx(ctx, func(tx *database.DecisionTx) error {
 		changes = nil
 		now := database.DecisionTime(s.now())
-		if _, err := tx.WakeSnoozed(ctx, now); err != nil {
+		if err := s.wake(ctx, tx, now, &changes); err != nil {
 			return err
 		}
 		card, err := loadDecisionCard(ctx, tx, command.Ref)
@@ -612,6 +685,35 @@ func (s *DecisionService) Update(ctx context.Context, command UpdateDecisionComm
 				fields = append(fields, "blocks")
 			}
 		}
+		if command.Link != nil {
+			link, err := decisionLink(*command.Link)
+			if err != nil {
+				return err
+			}
+			if link != card.LinkURL {
+				next.LinkURL = link
+				fields = append(fields, "link")
+			}
+		}
+		if command.ArtifactID != nil {
+			artifactID, err := decisionPlainText(*command.ArtifactID, "artifact_id", 64)
+			if err != nil {
+				return err
+			}
+			if artifactID != card.ArtifactID {
+				next.ArtifactID = artifactID
+				fields = append(fields, "artifact_id")
+			}
+		}
+		if next.Kind == "read" && next.LinkURL == "" && next.ArtifactID == "" {
+			return validationError("decision_link_required", "a read card needs a link or an artifact_id")
+		}
+		var events []contextEvent
+		contextFields, err := s.applyContextUpdate(card, &next, command, now, &events)
+		if err != nil {
+			return err
+		}
+		fields = append(fields, contextFields...)
 		if len(fields) == 0 {
 			v := decisionView(*card, nil, s.now())
 			view = &v
@@ -619,6 +721,12 @@ func (s *DecisionService) Update(ctx context.Context, command UpdateDecisionComm
 		}
 		if err := s.writeUpdate(ctx, tx, card, &next, fields, command.Authorization, now, &changes); err != nil {
 			return err
+		}
+		for _, event := range events {
+			if err := s.appendEvent(ctx, tx, event.name, &next, command.Authorization, event.payload); err != nil {
+				return err
+			}
+			changes = append(changes, DecisionChange{Event: event.name, Card: decisionView(next, nil, s.now()), Fields: fields, Authorization: command.Authorization})
 		}
 		v := decisionView(next, nil, s.now())
 		view = &v
@@ -736,6 +844,10 @@ func (s *DecisionService) List(ctx context.Context, query DecisionListQuery) ([]
 		}
 		effort = normalized
 	}
+	deck, err := ParseDecisionDeck(query.Deck)
+	if err != nil {
+		return nil, err
+	}
 	cards, err := s.store.ListDecisionCards(ctx, database.DecisionCardFilter{
 		Statuses: statuses, OwnerType: query.OwnerType, OwnerID: query.OwnerID, OwnerAgent: query.OwnerAgent,
 		OriginRef: query.OriginRef, DedupeKey: query.DedupeKey, Effort: effort, Limit: query.Limit,
@@ -744,6 +856,15 @@ func (s *DecisionService) List(ctx context.Context, query DecisionListQuery) ([]
 		return nil, err
 	}
 	now := s.now()
+	if deck.id != "" && deck.id != DecisionDeckAll {
+		kept := cards[:0]
+		for i := range cards {
+			if deck.contains(&cards[i], now) {
+				kept = append(kept, cards[i])
+			}
+		}
+		cards = kept
+	}
 	views := make([]DecisionCardView, len(cards))
 	for i := range cards {
 		views[i] = decisionView(cards[i], nil, now)
@@ -770,6 +891,11 @@ func (s *DecisionService) Desk(ctx context.Context) (*DecisionDeskView, error) {
 		return nil, err
 	}
 	desk := &DecisionDeskView{Counts: counts}
+	open, err := s.store.ListDecisionCards(ctx, database.DecisionCardFilter{Statuses: decisionOpenStatuses})
+	if err != nil {
+		return nil, err
+	}
+	desk.Decks = decisionDeckCounts(open, s.now())
 	if len(cards) > 0 {
 		view := decisionView(cards[0], nil, s.now())
 		desk.Card = &view
@@ -793,6 +919,13 @@ func (s *DecisionService) Next(ctx context.Context, command NextDecisionCommand)
 		}
 		effort = normalized
 	}
+	deck, err := ParseDecisionDeck(command.Deck)
+	if err != nil {
+		return nil, err
+	}
+	if effort != "" {
+		deck.effort = effort
+	}
 	via, err := decisionChannel(command.Via, command.Authorization)
 	if err != nil {
 		return nil, err
@@ -801,17 +934,17 @@ func (s *DecisionService) Next(ctx context.Context, command NextDecisionCommand)
 	err = s.store.WithDecisionTx(ctx, func(tx *database.DecisionTx) error {
 		changes = nil
 		now := database.DecisionTime(s.now())
-		if _, err := tx.WakeSnoozed(ctx, now); err != nil {
+		if err := s.wake(ctx, tx, now, &changes); err != nil {
 			return err
 		}
 		desk, err := tx.DeskCard(ctx)
 		if err != nil {
 			return err
 		}
-		if desk != nil && (effort == "" || desk.Effort == effort) {
+		if desk != nil && deck.matches(desk, now) {
 			return nil
 		}
-		head, err := tx.HeadOfQueue(ctx, effort)
+		head, err := s.headOfDeck(ctx, tx, deck, "", now)
 		if err != nil {
 			return err
 		}
@@ -841,7 +974,7 @@ func (s *DecisionService) Open(ctx context.Context, command OpenDecisionCommand)
 	err = s.store.WithDecisionTx(ctx, func(tx *database.DecisionTx) error {
 		changes = nil
 		now := database.DecisionTime(s.now())
-		if _, err := tx.WakeSnoozed(ctx, now); err != nil {
+		if err := s.wake(ctx, tx, now, &changes); err != nil {
 			return err
 		}
 		card, err := loadDecisionCard(ctx, tx, command.Ref)
@@ -878,7 +1011,7 @@ func (s *DecisionService) Snooze(ctx context.Context, command SnoozeDecisionComm
 	err := s.store.WithDecisionTx(ctx, func(tx *database.DecisionTx) error {
 		changes = nil
 		now := database.DecisionTime(s.now())
-		if _, err := tx.WakeSnoozed(ctx, now); err != nil {
+		if err := s.wake(ctx, tx, now, &changes); err != nil {
 			return err
 		}
 		card, err := loadDecisionCardOrDesk(ctx, tx, command.Ref)
@@ -1081,24 +1214,7 @@ func (s *DecisionService) Complement(ctx context.Context, command ComplementDeci
 // with a dedupe key other than keep (all of them when keep is empty). The
 // session question monitor uses it when a session's question goes away.
 func (s *DecisionService) CancelOpenBySource(ctx context.Context, owner DecisionOwner, source, keep, reason string, authorization ActionAuthorization) error {
-	cards, err := s.store.ListDecisionCards(ctx, database.DecisionCardFilter{
-		Statuses: decisionOpenStatuses, OwnerType: owner.Type, OwnerID: owner.ID,
-	})
-	if err != nil {
-		return err
-	}
-	for _, card := range cards {
-		if card.Source != source || (keep != "" && card.DedupeKey == keep) {
-			continue
-		}
-		// The cards were selected by owner, so the monitor (a system actor)
-		// cancels them on the owner's behalf.
-		if _, err := s.cancel(ctx, CancelDecisionCommand{Ref: DecisionRef{ID: card.ID}, Reason: reason, Authorization: authorization}, &owner); err != nil &&
-			!ErrorIsKind(err, ErrorConflict) && !ErrorIsKind(err, ErrorNotFound) {
-			return err
-		}
-	}
-	return nil
+	return s.CancelStaleBySource(ctx, owner, source, keep, reason, false, authorization)
 }
 
 func (s *DecisionService) emit(ctx context.Context, changes []DecisionChange) {
@@ -1239,6 +1355,7 @@ func (s *DecisionService) validateNewCard(command CreateDecisionCommand) (*datab
 		Context: contextText, Kind: kind, OptionsJSON: string(optionsJSON), Recommended: recommended, LinkURL: link,
 		ArtifactID: artifactID, ReadMinutes: command.ReadMinutes, Urgency: urgency, Effort: effort, DueAt: due,
 		Blocks: blocks, Authorizes: authorizes, OriginRef: originRef, DedupeKey: dedupeKey, Source: source,
+		ContextRequestable: !command.NoContextRequest && owner.Type != DecisionOwnerUser,
 	}
 	if command.ProjectID != nil && *command.ProjectID > 0 {
 		card.ProjectID = sql.NullInt64{Int64: *command.ProjectID, Valid: true}
@@ -1516,6 +1633,20 @@ func decisionView(card database.DecisionCard, answers []database.DecisionCardAns
 	}
 	if card.DueAt.Valid && (card.Status == "queued" || card.Status == "on_desk" || card.Status == "snoozed") {
 		view.Overdue = card.DueAt.Time.Before(now)
+	}
+	view.Important = card.Important
+	view.SkipCount = card.SkipCount
+	view.Skipped = card.SkippedAt.Valid && card.Status == "queued"
+	open := card.Status == "queued" || card.Status == "on_desk" || card.Status == "snoozed"
+	view.ContextRequestable = card.ContextRequestable && card.OwnerType != DecisionOwnerUser
+	view.AwaitingContext = open && card.AwaitingContext()
+	if card.ContextRequestedAt.Valid {
+		view.ContextRequest = &DecisionContextRequestView{
+			Text: card.ContextRequest, FromAudio: card.ContextRequestFromAudio, Channel: card.ContextRequestChannel,
+			RequestedBy: card.ContextRequestedBy, RequestedAt: card.ContextRequestedAt.Time.UTC(), Count: card.ContextRequestCount,
+			Delivery: card.ContextDelivery, ReceivedAt: nullableTime(card.ContextReceivedAt), ReturnBy: nullableTime(card.ContextReturnBy),
+			Reply: card.ContextReply, ReturnedAt: nullableTime(card.ContextReturnedAt), ReturnReason: card.ContextReturnReason,
+		}
 	}
 	return view
 }

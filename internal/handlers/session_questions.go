@@ -369,7 +369,7 @@ func (a *API) startSessionQuestionMonitor(questions platformSessionQuestions, ef
 					}
 					a.recovery().PersistAwaitingInput(id, current != "")
 					// The pending question is also a card in the decision queue.
-					a.syncDecisionPrompt(ctx, id, q)
+					a.syncDecisionPromptState(ctx, id, q, true)
 				}
 				for id := range last {
 					if !running[id] {

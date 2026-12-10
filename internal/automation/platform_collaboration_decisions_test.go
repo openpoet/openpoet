@@ -99,7 +99,7 @@ func TestDecisionCapabilitiesSpeakTheClientContract(t *testing.T) {
 
 func TestDecisionCapabilitiesAreDescribed(t *testing.T) {
 	definitions := decisionCollaborationDefinitions()
-	if len(definitions) != 11 {
+	if len(definitions) != 14 {
 		t.Fatalf("definitions = %d", len(definitions))
 	}
 	scopes := map[string]string{}
@@ -125,5 +125,59 @@ func TestDecisionCapabilitiesAreDescribed(t *testing.T) {
 	}
 	if _, ok := knownScopes[ScopeDecisionsAnswer]; !ok || !strings.HasPrefix(string(ScopeDecisionsAnswer), "decisions:") {
 		t.Fatal("decisions:answer is not a known scope")
+	}
+}
+
+func TestDecisionContextRequestCapabilities(t *testing.T) {
+	executor := newDecisionExecutor(t)
+	client := application.Actor{Type: "automation_client", ID: "client-a"}
+	channel := application.Actor{Type: "automation_client", ID: "client-channel"}
+	for _, key := range []string{"billing", "region"} {
+		if _, err := runDecisionCommand(t, executor, "decisions.create", `{"agent":"assistant","question":"Qual conta de faturamento?",
+			"context":"O projeto GCP precisa de uma conta de faturamento antes do deploy de amanhã.","kind":"aberta",
+			"urgency":"hoje","effort":"rapido","dedupe_key":"`+key+`"}`, client); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requested, err := runDecisionCommand(t, executor, "decisions.request_context", `{"ref":"D-1","text":"me manda o link do console","channel":"whatsapp","from_audio":true}`, channel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := requested.(*application.DecisionCardView)
+	if card.Status != "snoozed" || !card.AwaitingContext || card.ContextRequest.Channel != "whatsapp" || card.ContextRequest.Delivery != "event_only" {
+		t.Fatalf("requested = %+v %+v", card, card.ContextRequest)
+	}
+	if _, err := runDecisionCommand(t, executor, "decisions.update", `{"ref":"D-1","received":true}`, channel); err == nil {
+		t.Fatal("a client that does not own the card acknowledged it")
+	}
+	acked, err := runDecisionCommand(t, executor, "decisions.update", `{"ref":"D-1","received":true}`, client)
+	if err != nil || acked.(*application.DecisionCardView).ContextRequest.ReceivedAt == nil {
+		t.Fatalf("received = %+v %v", acked, err)
+	}
+	back, err := runDecisionCommand(t, executor, "decisions.update", `{"ref":"D-1","link":"https://console.example.com/billing","context_reply":"Crie a conta e me passe o ID."}`, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if card := back.(*application.DecisionCardView); card.Status != "queued" || card.Link != "https://console.example.com/billing" || card.ContextRequest.ReturnReason != "updated" {
+		t.Fatalf("back = %+v", card)
+	}
+	if _, err := runDecisionCommand(t, executor, "decisions.next", `{"deck":"all"}`, channel); err != nil {
+		t.Fatal(err)
+	}
+	skipped, err := runDecisionCommand(t, executor, "decisions.skip", `{"via":"whatsapp"}`, channel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := skipped.(*application.DecisionSkipResult)
+	if result.Skipped.Ref != "D-1" || result.Desk.Card == nil || result.Desk.Card.Ref != "D-2" {
+		t.Fatalf("skip = %+v / %+v", result.Skipped, result.Desk.Card)
+	}
+	marked, err := runDecisionCommand(t, executor, "decisions.mark", `{"ref":"D-2","important":true}`, channel)
+	if err != nil || !marked.(*application.DecisionCardView).Important {
+		t.Fatalf("mark = %+v %v", marked, err)
+	}
+	listed, err := runDecisionCommand(t, executor, "decisions.list", `{"all_owners":true,"deck":"important"}`, channel)
+	if err != nil || len(listed.(map[string]any)["cards"].([]application.DecisionCardView)) != 1 {
+		t.Fatalf("important deck = %+v %v", listed, err)
 	}
 }

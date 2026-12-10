@@ -33,6 +33,9 @@ func decisionTestRouter(t *testing.T) (*API, http.Handler) {
 		r.Post("/decisions/{ref}/snooze", api.SnoozeDecision)
 		r.Post("/decisions/{ref}/answer", api.AnswerDecision)
 		r.Post("/decisions/{ref}/complement", api.ComplementDecision)
+		r.Post("/decisions/{ref}/request-context", api.RequestDecisionContext)
+		r.Post("/decisions/{ref}/skip", api.SkipDecision)
+		r.Post("/decisions/{ref}/mark", api.MarkDecision)
 	})
 	return api, router
 }
@@ -143,10 +146,14 @@ func (r *recordingDecisionInput) SendInput(_ context.Context, command applicatio
 
 type recordingDecisionAnswerer struct {
 	commands []application.AnswerSessionQuestionCommand
+	err      error
 }
 
 func (r *recordingDecisionAnswerer) Answer(_ context.Context, command application.AnswerSessionQuestionCommand) (*application.AnswerSessionQuestionResult, error) {
 	r.commands = append(r.commands, command)
+	if r.err != nil {
+		return nil, r.err
+	}
 	return &application.AnswerSessionQuestionResult{}, nil
 }
 
@@ -177,5 +184,139 @@ func TestDecisionAnswerIsDeliveredToTheOwningSession(t *testing.T) {
 		Answer: &application.DecisionAnswerView{OptionID: "2", OptionLabel: "No"}, Authorization: human})
 	if len(answerer.commands) != 1 || answerer.commands[0].QuestionID != "q-9" || answerer.commands[0].Answer.Option != 2 || answerer.commands[0].Authorization.Actor.Type != "user" {
 		t.Fatalf("prompt answer = %+v", answerer.commands)
+	}
+}
+
+type recordedDelivery struct {
+	cardID   string
+	delivery string
+}
+
+func TestDecisionContextRequestIsDeliveredAsNotAnAnswer(t *testing.T) {
+	input, answerer := &recordingDecisionInput{}, &recordingDecisionAnswerer{}
+	var deliveries []recordedDelivery
+	effects := &decisionEffects{sessions: input, questions: answerer,
+		recordDelivery: func(_ context.Context, cardID string, _ time.Time, delivery string) error {
+			deliveries = append(deliveries, recordedDelivery{cardID, delivery})
+			return nil
+		}}
+	requestedAt := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	card := application.DecisionCardView{ID: "dc_1", Ref: "D-40", Question: "Qual conta de faturamento?",
+		Owner: application.DecisionOwner{Type: "session", ID: "sess-a"}, Status: "snoozed", AwaitingContext: true,
+		ContextRequest: &application.DecisionContextRequestView{Text: "Me manda o link do console", RequestedAt: requestedAt}}
+	effects.deliverContextRequest(context.Background(), application.DecisionChange{Event: application.DecisionEventContextRequested, Card: card})
+	if len(input.commands) != 1 || !input.commands[0].RejectIfAwaitingInput || input.commands[0].SessionID != "sess-a" {
+		t.Fatalf("input = %+v", input.commands)
+	}
+	text := input.commands[0].Text
+	for _, want := range []string{"[OpenPoet decision D-40 needs context]", "did NOT decide", `"Me manda o link do console"`, "update_decision D-40 received=true", "authorizes nothing"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("message lacks %q: %s", want, text)
+		}
+	}
+	if strings.Contains(text, "answered]") || strings.Contains(text, "\n") {
+		t.Errorf("message reads as an answer or spans lines: %q", text)
+	}
+	if len(deliveries) != 1 || deliveries[0].delivery != application.DecisionContextDelivered {
+		t.Fatalf("deliveries = %+v", deliveries)
+	}
+
+	// A card made from the session's pending question answers it with text.
+	prompt := card
+	prompt.Source, prompt.DedupeKey = decisionPromptSource, "prompt:q-7"
+	effects.deliverContextRequest(context.Background(), application.DecisionChange{Event: application.DecisionEventContextRequested, Card: prompt})
+	if len(answerer.commands) != 1 || answerer.commands[0].QuestionID != "q-7" || answerer.commands[0].Answer.Option != 0 ||
+		!strings.Contains(answerer.commands[0].Answer.Text, "NOT my answer") || !strings.Contains(answerer.commands[0].Answer.Text, "ask me the same question again") {
+		t.Fatalf("prompt context request = %+v", answerer.commands)
+	}
+	answerer.err = context.DeadlineExceeded
+	effects.deliverContextRequest(context.Background(), application.DecisionChange{Event: application.DecisionEventContextRequested, Card: prompt})
+	if last := deliveries[len(deliveries)-1]; last.delivery != application.DecisionContextFailed {
+		t.Fatalf("failed delivery recorded as %+v", last)
+	}
+
+	// An answer to a returned prompt card whose question is gone is typed.
+	before := len(input.commands)
+	prompt.Status = "answered"
+	effects.deliver(context.Background(), application.DecisionChange{Event: application.DecisionEventAnswered, Card: prompt,
+		Answer: &application.DecisionAnswerView{OptionID: "1", OptionLabel: "Sim"}})
+	if len(input.commands) != before+1 || !strings.Contains(input.commands[before].Text, "[OpenPoet decision D-40 answered]") {
+		t.Fatalf("fallback answer = %+v", input.commands[before:])
+	}
+}
+
+func TestDecisionPromptTakesContextRequest(t *testing.T) {
+	session := &database.Session{ID: "sess-q", ProjectID: 3, Name: "refactor"}
+	ask := &sessionprompt.Question{ID: "q-1", Kind: sessionprompt.KindAskUserQuestion, Text: "Which DB?", AcceptsText: true,
+		Options: []sessionprompt.Option{{Index: 1, Label: "Postgres"}, {Index: 2, Label: "SQLite"}}}
+	if command, _ := decisionPromptCard(session, "web", ask); command.NoContextRequest {
+		t.Fatal("AskUserQuestion does not take a context request")
+	}
+	confirm := &sessionprompt.Question{ID: "q-2", Kind: sessionprompt.KindConfirm, Text: "Continue? (y/n)", AcceptsText: true}
+	if command, _ := decisionPromptCard(session, "web", confirm); !command.NoContextRequest {
+		t.Fatal("a y/n terminal prompt takes a context request")
+	}
+	noText := &sessionprompt.Question{ID: "q-3", Kind: sessionprompt.KindToolPermission, Text: "Allow?",
+		Options: []sessionprompt.Option{{Index: 1, Label: "Yes"}, {Index: 2, Label: "No"}}}
+	if command, _ := decisionPromptCard(session, "web", noText); !command.NoContextRequest {
+		t.Fatal("a question without text takes a context request")
+	}
+}
+
+func TestDecisionContextSkipAndMarkRoutes(t *testing.T) {
+	api, router := decisionTestRouter(t)
+	ctx := context.Background()
+	project := &database.Project{Name: "decisions", Path: "/tmp/decisions", Type: "local", Backend: "claude_code", BackendConfig: "{}"}
+	if err := api.db.CreateProject(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.db.CreateSession(ctx, &database.Session{ID: "sess-ctx", ProjectID: project.ID, Status: "running", Name: "s", StartTime: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	session := application.Actor{Type: "session", ID: "sess-ctx"}
+	refs := []string{}
+	for _, question := range []string{"Which billing account?", "Which region?"} {
+		created, body := artifactRequest(t, router, http.MethodPost, "/api/decisions", map[string]any{
+			"question": question, "context": "Context long enough for the card, with what is at stake and the options.",
+			"kind": "open", "urgency": "today", "effort": "quick", "dedupe_key": question,
+		}, &session)
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create = %d %s", created.Code, created.Body.String())
+		}
+		refs = append(refs, body["card"].(map[string]any)["ref"].(string))
+	}
+	if response, body := artifactRequest(t, router, http.MethodPost, "/api/decisions/"+refs[0]+"/request-context", map[string]any{"text": "link?"}, &session); response.Code != http.StatusForbidden || body["code"] != "decision_human_only" {
+		t.Fatalf("session asked for context: %d %v", response.Code, body)
+	}
+	response, body := artifactRequest(t, router, http.MethodPost, "/api/decisions/"+refs[0]+"/request-context", map[string]any{"text": "Send me the console link", "from_audio": true}, nil)
+	if response.Code != http.StatusOK || body["status"] != "snoozed" || body["awaiting_context"] != true {
+		t.Fatalf("request context = %d %v", response.Code, body)
+	}
+	received := true
+	if response, body := artifactRequest(t, router, http.MethodPatch, "/api/decisions/"+refs[0], map[string]any{"received": received}, &session); response.Code != http.StatusOK || body["status"] != "snoozed" {
+		t.Fatalf("received = %d %v", response.Code, body)
+	}
+	if response, body := artifactRequest(t, router, http.MethodPatch, "/api/decisions/"+refs[0], map[string]any{
+		"link": "https://console.example.com/billing", "context_reply": "Here is the link; create the account and tell me its id.",
+	}, &session); response.Code != http.StatusOK || body["status"] != "queued" || body["link"] != "https://console.example.com/billing" {
+		t.Fatalf("returned = %d %v", response.Code, body)
+	}
+	if next, desk := artifactRequest(t, router, http.MethodPost, "/api/decisions/next", map[string]any{"deck": "all"}, nil); next.Code != http.StatusOK || desk["card"].(map[string]any)["ref"] != refs[0] {
+		t.Fatalf("next = %d %v", next.Code, desk)
+	}
+	skipped, result := artifactRequest(t, router, http.MethodPost, "/api/decisions/"+refs[0]+"/skip", map[string]any{}, nil)
+	if skipped.Code != http.StatusOK || result["skipped"].(map[string]any)["skip_count"] != float64(1) ||
+		result["desk"].(map[string]any)["card"].(map[string]any)["ref"] != refs[1] {
+		t.Fatalf("skip = %d %v", skipped.Code, result)
+	}
+	if response, body := artifactRequest(t, router, http.MethodPost, "/api/decisions/"+refs[1]+"/mark", map[string]any{"important": true}, nil); response.Code != http.StatusOK || body["important"] != true {
+		t.Fatalf("mark = %d %v", response.Code, body)
+	}
+	_, desk := artifactRequest(t, router, http.MethodGet, "/api/decisions/desk", nil, nil)
+	if decks, _ := desk["decks"].([]any); len(decks) < 6 {
+		t.Fatalf("decks = %v", desk["decks"])
+	}
+	if _, listed := artifactRequest(t, router, http.MethodGet, "/api/decisions?deck=skipped", nil, nil); len(listed["cards"].([]any)) != 1 {
+		t.Fatalf("skipped deck = %v", listed)
 	}
 }

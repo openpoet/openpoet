@@ -18,8 +18,8 @@ import (
 
 const (
 	decisionCardTargetDescription = `{} (the card is named in the payload: "ref" is its id or "D-N")`
-	decisionCardNotes             = "A card is {id, number, ref:\"D-N\", owner{type,id,agent}, front, question, context, kind, options[{id,label,consequence}], recommended, link, artifact_id, read_minutes, urgency, effort, due_at, overdue, blocks, authorizes, origin_ref, dedupe_key, source, status (queued|on_desk|snoozed|answered|cancelled), version, answers[...]}. "
-	decisionEventsNotes           = "Changes are published as events decision.created|updated|presented|snoozed|answered|complemented|cancelled (aggregate decision_card); filter /events with ?types=decision.* and match payload.owner."
+	decisionCardNotes             = "A card is {id, number, ref:\"D-N\", owner{type,id,agent}, front, question, context, kind, options[{id,label,consequence}], recommended, link, artifact_id, read_minutes, urgency, effort, due_at, overdue, blocks, authorizes, origin_ref, dedupe_key, source, status (queued|on_desk|snoozed|answered|cancelled), version, answers[...], important, skip_count, skipped, context_requestable, awaiting_context, context_request{text, from_audio, channel, requested_by, requested_at, count, delivery, received_at, return_by, reply, returned_at, return_reason}}. "
+	decisionEventsNotes           = "Changes are published as events decision.created|updated|presented|snoozed|answered|complemented|cancelled|context_requested|context_received|context_returned|skipped (aggregate decision_card); filter /events with ?filter=decision. and match payload.owner. Only decision.answered is an answer: decision.context_requested means the person did NOT decide and needs context (acknowledge with decisions.update received=true, then bring it with decisions.update context/link/artifact_id/context_reply)."
 	maxDecisionAutomationPayload  = 32 << 10
 )
 
@@ -81,6 +81,11 @@ type decisionUpdatePayload struct {
 	Deadline        *string `json:"deadline,omitempty" doc:"ISO 8601 date-time with time zone; empty string clears it"`
 	Context         *string `json:"context,omitempty" doc:"new context, 40 to 700 characters"`
 	Blocked         *string `json:"blocked,omitempty" doc:"what is blocked; empty string clears it"`
+	Link            *string `json:"link,omitempty" doc:"document to read: http(s) URL or /app/ path; empty string clears it"`
+	ArtifactID      *string `json:"artifact_id,omitempty" doc:"OpenPoet artifact to read; empty string clears it"`
+	ContextReply    *string `json:"context_reply,omitempty" doc:"short answer to the person's context request (up to 700), shown on top of the card when it comes back"`
+	Received        bool    `json:"received,omitempty" doc:"acknowledge the person's context request: the card then waits up to 24 hours (without it, 30 minutes)"`
+	Hold            bool    `json:"hold,omitempty" doc:"keep a card that waits for context waiting while you update it (by default new context, link, artifact_id or context_reply send it back to the queue)"`
 	ExpectedVersion *int64  `json:"expected_version,omitempty" doc:"refuse the update if the card is no longer at this version"`
 }
 
@@ -96,10 +101,12 @@ type decisionListPayload struct {
 	OriginRef string   `json:"origin_ref,omitempty" doc:"only cards with this origin_ref"`
 	DedupeKey string   `json:"dedupe_key,omitempty" doc:"only cards with this dedupe_key"`
 	Effort    string   `json:"effort,omitempty" doc:"only cards of this effort (quick for the 'rápidas' filter)"`
+	Deck      string   `json:"deck,omitempty" doc:"only cards of this deck: all, urgent, quick, important, waiting, skipped or front:<name>"`
 	Limit     int      `json:"limit,omitempty" doc:"at most this many cards (default and maximum 500)"`
 }
 
 type decisionNextPayload struct {
+	Deck   string `json:"deck,omitempty" doc:"deck the next card comes from: all (default), urgent, quick, important or front:<name>"`
 	Effort string `json:"effort,omitempty" doc:"quick for 'rápidas': only cards of that effort come to the desk"`
 	Via    string `json:"via,omitempty" doc:"channel that shows the card (web, whatsapp)"`
 }
@@ -129,6 +136,25 @@ type decisionComplementPayload struct {
 	Text      string `json:"text" doc:"complement to the answer (up to 10 minutes after it)"`
 	FromAudio bool   `json:"from_audio,omitempty" doc:"text is a transcription of audio"`
 	Channel   string `json:"channel,omitempty" doc:"where the human answered (web, whatsapp, api)"`
+}
+
+type decisionRequestContextPayload struct {
+	Ref             string `json:"ref,omitempty" doc:"card id or D-N; default: the card on the desk"`
+	Text            string `json:"text" doc:"what is missing: a question, a link, information (up to 4000)"`
+	FromAudio       bool   `json:"from_audio,omitempty" doc:"text is a transcription of audio"`
+	Channel         string `json:"channel,omitempty" doc:"where the human asked (web, whatsapp, api)"`
+	ExpectedVersion *int64 `json:"expected_version,omitempty" doc:"refuse the request if the card is no longer at this version"`
+}
+
+type decisionSkipPayload struct {
+	Ref  string `json:"ref,omitempty" doc:"card id or D-N; default: the card on the desk"`
+	Deck string `json:"deck,omitempty" doc:"deck the next card comes from: all (default), urgent, quick, important or front:<name>"`
+	Via  string `json:"via,omitempty" doc:"channel that shows the next card (web, whatsapp)"`
+}
+
+type decisionMarkPayload struct {
+	Ref       string `json:"ref" doc:"card id or D-N"`
+	Important bool   `json:"important" doc:"true stars the card (deck important), false clears it"`
 }
 
 func decisionCollaborationDefinitions() []PlatformCapabilityDefinition {
@@ -161,6 +187,12 @@ func decisionCollaborationDefinitions() []PlatformCapabilityDefinition {
 			"The one answer of a card (a second one is refused with decision_already_answered). Returns the card. "+decisionEventsNotes),
 		write("decisions.complement", "decisions:answer", decisionComplementPayload{}, `{"ref":"D-12","text":"e avise o pedreiro"}`,
 			"Adds text to the answer, up to 10 minutes after it. Returns the card."),
+		write("decisions.request_context", "decisions:answer", decisionRequestContextPayload{}, `{"ref":"D-12","text":"me manda o link do console de faturamento","channel":"whatsapp"}`,
+			"'preciso de mais contexto': NOT an answer. The card leaves the queue (status snoozed, awaiting_context) and the owner gets decision.context_requested; it comes back when the owner updates it, or after 30 minutes without an acknowledgement, or 24 hours after one. Returns the card."),
+		write("decisions.skip", "decisions:answer", decisionSkipPayload{}, `{"deck":"urgent","via":"whatsapp"}`,
+			"'pular': the card goes to the back of the deck (an urgent one comes back after the next 3 cards) and the next card comes to the desk. Returns {skipped, desk}."),
+		write("decisions.mark", "decisions:answer", decisionMarkPayload{}, `{"ref":"D-12","important":true}`,
+			"Stars a card as important (deck important) or clears the star. Returns the card."),
 	}
 }
 
@@ -215,7 +247,10 @@ func (e *decisionCollaborationExecutor) Validate(_ context.Context, input Platfo
 		if err != nil {
 			return nil, err
 		}
-		update := application.UpdateDecisionCommand{Ref: ref, ExpectedVersion: payload.ExpectedVersion, Urgency: payload.Urgency, Context: payload.Context, Blocks: payload.Blocked}
+		update := application.UpdateDecisionCommand{
+			Ref: ref, ExpectedVersion: payload.ExpectedVersion, Urgency: payload.Urgency, Context: payload.Context, Blocks: payload.Blocked,
+			Link: payload.Link, ArtifactID: payload.ArtifactID, ContextReply: payload.ContextReply, Received: payload.Received, Hold: payload.Hold,
+		}
 		if payload.Deadline != nil {
 			if strings.TrimSpace(*payload.Deadline) == "" {
 				update.ClearDueAt = true
@@ -259,7 +294,7 @@ func (e *decisionCollaborationExecutor) Validate(_ context.Context, input Platfo
 		return command(map[string]any{"all_owners": payload.AllOwners}, func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
 			query := application.DecisionListQuery{
 				Statuses: payload.Status, OwnerAgent: strings.ToLower(strings.TrimSpace(payload.Agent)), OriginRef: payload.OriginRef,
-				DedupeKey: payload.DedupeKey, Effort: payload.Effort, Limit: payload.Limit,
+				DedupeKey: payload.DedupeKey, Effort: payload.Effort, Deck: payload.Deck, Limit: payload.Limit,
 			}
 			if !payload.AllOwners {
 				owner := decisionOwnerFor(authorization, "")
@@ -283,8 +318,8 @@ func (e *decisionCollaborationExecutor) Validate(_ context.Context, input Platfo
 		if err := decodeCollaborationPayload(input.Payload, &payload); err != nil {
 			return nil, err
 		}
-		return command(map[string]any{"effort": payload.Effort}, func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
-			return e.service.Next(ctx, application.NextDecisionCommand{Effort: payload.Effort, Via: payload.Via, Authorization: authorization})
+		return command(map[string]any{"effort": payload.Effort, "deck": payload.Deck}, func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
+			return e.service.Next(ctx, application.NextDecisionCommand{Effort: payload.Effort, Deck: payload.Deck, Via: payload.Via, Authorization: authorization})
 		})
 	case "decisions.open":
 		var payload decisionOpenPayload
@@ -341,6 +376,39 @@ func (e *decisionCollaborationExecutor) Validate(_ context.Context, input Platfo
 			return e.service.Complement(ctx, application.ComplementDecisionCommand{
 				Ref: ref, Text: payload.Text, FromAudio: payload.FromAudio, Channel: payload.Channel, Authorization: authorization,
 			})
+		})
+	case "decisions.request_context":
+		var payload decisionRequestContextPayload
+		if err := decodeCollaborationPayload(input.Payload, &payload); err != nil {
+			return nil, err
+		}
+		return command(map[string]any{"ref": payload.Ref}, func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
+			return e.service.RequestContext(ctx, application.RequestDecisionContextCommand{
+				Ref: application.ParseDecisionRef(payload.Ref), ExpectedVersion: payload.ExpectedVersion, Text: payload.Text,
+				FromAudio: payload.FromAudio, Channel: payload.Channel, Authorization: authorization,
+			})
+		})
+	case "decisions.skip":
+		var payload decisionSkipPayload
+		if err := decodeCollaborationPayload(input.Payload, &payload); err != nil {
+			return nil, err
+		}
+		return command(map[string]any{"ref": payload.Ref, "deck": payload.Deck}, func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
+			return e.service.Skip(ctx, application.SkipDecisionCommand{
+				Ref: application.ParseDecisionRef(payload.Ref), Deck: payload.Deck, Via: payload.Via, Authorization: authorization,
+			})
+		})
+	case "decisions.mark":
+		var payload decisionMarkPayload
+		if err := decodeCollaborationPayload(input.Payload, &payload); err != nil {
+			return nil, err
+		}
+		ref, err := requiredDecisionRef(payload.Ref)
+		if err != nil {
+			return nil, err
+		}
+		return command(map[string]any{"ref": payload.Ref, "important": payload.Important}, func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
+			return e.service.Mark(ctx, application.MarkDecisionCommand{Ref: ref, Important: payload.Important, Authorization: authorization})
 		})
 	}
 	return nil, platformFailure("platform_handler_unsupported", "the decision capability handler is unsupported", false)

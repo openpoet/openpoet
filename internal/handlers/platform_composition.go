@@ -51,8 +51,8 @@ const (
 	// The decision queue added decisions.get/list/desk (reads) and
 	// decisions.create/update/cancel/next/open/snooze/answer/complement
 	// (mutations): +11 capabilities, +8 mutations, +3 reads.
-	expectedPlatformCapabilities = 210
-	expectedPlatformMutations    = 139
+	expectedPlatformCapabilities = 213
+	expectedPlatformMutations    = 142
 	expectedPlatformReads        = 71
 )
 
@@ -180,6 +180,8 @@ func (a *API) ConfigurePlatformServices(services PlatformServices) error {
 	artifactService := newPlatformArtifactService(a, services.DB, effects, sessionService)
 	documentService := application.NewDocumentService(services.DB, platformMemoryMirror{api: a}, effects)
 	documentService.SetArtifactPublisher(artifactService.Create)
+	decisionEffectsReceiver := &decisionEffects{hub: services.Hub, sessions: sessionService, questions: sessionQuestions, notify: decisionUrgentNotify(services)}
+	decisions := application.NewDecisionService(services.DB, decisionEffectsReceiver)
 	collaboration := automation.CollaborationPlatformServices{
 		Documents: documentService,
 		Artifacts: artifactService,
@@ -195,8 +197,10 @@ func (a *API) ConfigurePlatformServices(services PlatformServices) error {
 		AIQueries:            services.DB,
 		TokenUsageQueries:    services.DB,
 		Links:                a.Links(),
-		Decisions:            application.NewDecisionService(services.DB, &decisionEffects{hub: services.Hub, sessions: sessionService, questions: sessionQuestions, notify: decisionUrgentNotify(services)}),
+		Decisions:            decisions,
 	}
+	decisionEffectsReceiver.recordDelivery = decisions.RecordContextDelivery
+	a.decisionWakerOnce.Do(func() { go decisions.RunWaker(context.Background()) })
 
 	registry, err := automation.NewPlatformCapabilityRegistry(a.capabilities)
 	if err != nil {

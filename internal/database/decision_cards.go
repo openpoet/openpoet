@@ -52,6 +52,35 @@ type DecisionCard struct {
 	CreatedAt    time.Time     `db:"created_at"`
 	UpdatedAt    time.Time     `db:"updated_at"`
 	ClosedAt     sql.NullTime  `db:"closed_at"`
+
+	// A context request: the person asked the owner for what is missing
+	// instead of deciding. The card waits (status snoozed, until
+	// ContextReturnBy) and comes back when the owner updates it.
+	ContextRequest          string       `db:"context_request"`
+	ContextRequestFromAudio bool         `db:"context_request_from_audio"`
+	ContextRequestChannel   string       `db:"context_request_channel"`
+	ContextRequestedBy      string       `db:"context_requested_by"`
+	ContextRequestedAt      sql.NullTime `db:"context_requested_at"`
+	ContextRequestCount     int          `db:"context_request_count"`
+	ContextDelivery         string       `db:"context_delivery"`
+	ContextReceivedAt       sql.NullTime `db:"context_received_at"`
+	ContextReturnBy         sql.NullTime `db:"context_return_by"`
+	ContextReply            string       `db:"context_reply"`
+	ContextReturnedAt       sql.NullTime `db:"context_returned_at"`
+	ContextReturnReason     string       `db:"context_return_reason"`
+	ContextRequestable      bool         `db:"context_requestable"`
+	// Skipping: a skipped card goes behind the cards not skipped in this
+	// round; SkipHold > 0 brings it back after that many other cards.
+	SkipCount int          `db:"skip_count"`
+	SkippedAt sql.NullTime `db:"skipped_at"`
+	SkipHold  int          `db:"skip_hold"`
+	Important bool         `db:"important"`
+}
+
+// AwaitingContext reports whether the card waits for the context the person
+// asked for.
+func (c *DecisionCard) AwaitingContext() bool {
+	return c.ContextRequestedAt.Valid && !c.ContextReturnedAt.Valid
 }
 
 // DecisionCardAnswer is an answer to a card or a complement sent after it.
@@ -85,11 +114,19 @@ type DecisionCardFilter struct {
 const decisionCardColumns = `id, number, owner_type, owner_id, owner_agent, project_id, front, question,
 	context, kind, options_json, recommended, link_url, artifact_id, read_minutes, urgency, effort,
 	due_at, blocks, authorizes, origin_ref, dedupe_key, source, status, queued_at, snoozed_until,
-	presented_at, presented_via, cancel_reason, version, created_by, created_at, updated_at, closed_at`
+	presented_at, presented_via, cancel_reason, version, created_by, created_at, updated_at, closed_at,
+	context_request, context_request_from_audio, context_request_channel, context_requested_by, context_requested_at,
+	context_request_count, context_delivery, context_received_at, context_return_by, context_reply, context_returned_at,
+	context_return_reason, context_requestable, skip_count, skipped_at, skip_hold, important`
 
 // DecisionQueueOrder is the queue order: urgency, then due date (earliest
 // first, none last), then the effort of answering (quick first), then the
 // time the card entered the queue.
+//
+// DecisionDeckOrder puts the cards skipped in this round behind the others,
+// in the same order among themselves.
+const DecisionDeckOrder = `CASE WHEN skipped_at IS NULL THEN 0 ELSE 1 END, ` + DecisionQueueOrder
+
 const DecisionQueueOrder = `CASE urgency WHEN 'now' THEN 0 WHEN 'today' THEN 1 WHEN 'week' THEN 2 ELSE 3 END,
 	CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at,
 	CASE effort WHEN 'quick' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
@@ -133,7 +170,18 @@ func (t *DecisionTx) WakeSnoozed(ctx context.Context, now time.Time) ([]Decision
 	}
 	for i := range cards {
 		card := &cards[i]
-		card.QueuedAt = DecisionTime(card.SnoozedUntil.Time)
+		if card.AwaitingContext() {
+			// The owner did not bring the context in time: the card comes
+			// back with the priority it had.
+			card.ContextReturnedAt = sql.NullTime{Time: DecisionTime(now), Valid: true}
+			card.ContextReturnReason = "not_received"
+			if card.ContextReceivedAt.Valid {
+				card.ContextReturnReason = "timeout"
+			}
+			card.ContextReturnBy = sql.NullTime{}
+		} else {
+			card.QueuedAt = DecisionTime(card.SnoozedUntil.Time)
+		}
 		card.Status = "queued"
 		card.SnoozedUntil = sql.NullTime{}
 		previous := card.Version
@@ -157,7 +205,10 @@ func (t *DecisionTx) InsertCard(ctx context.Context, card *DecisionCard) error {
 		:id, :number, :owner_type, :owner_id, :owner_agent, :project_id, :front, :question,
 		:context, :kind, :options_json, :recommended, :link_url, :artifact_id, :read_minutes, :urgency, :effort,
 		:due_at, :blocks, :authorizes, :origin_ref, :dedupe_key, :source, :status, :queued_at, :snoozed_until,
-		:presented_at, :presented_via, :cancel_reason, :version, :created_by, :created_at, :updated_at, :closed_at)`, card)
+		:presented_at, :presented_via, :cancel_reason, :version, :created_by, :created_at, :updated_at, :closed_at,
+		:context_request, :context_request_from_audio, :context_request_channel, :context_requested_by, :context_requested_at,
+		:context_request_count, :context_delivery, :context_received_at, :context_return_by, :context_reply, :context_returned_at,
+		:context_return_reason, :context_requestable, :skip_count, :skipped_at, :skip_hold, :important)`, card)
 	return err
 }
 
@@ -170,7 +221,15 @@ func (t *DecisionTx) UpdateCard(ctx context.Context, card *DecisionCard, previou
 		urgency = :urgency, effort = :effort, due_at = :due_at, blocks = :blocks, authorizes = :authorizes,
 		status = :status, queued_at = :queued_at, snoozed_until = :snoozed_until, presented_at = :presented_at,
 		presented_via = :presented_via, cancel_reason = :cancel_reason, version = :version,
-		updated_at = :updated_at, closed_at = :closed_at
+		updated_at = :updated_at, closed_at = :closed_at, kind = :kind, dedupe_key = :dedupe_key,
+		context_request = :context_request, context_request_from_audio = :context_request_from_audio,
+		context_request_channel = :context_request_channel, context_requested_by = :context_requested_by,
+		context_requested_at = :context_requested_at, context_request_count = :context_request_count,
+		context_delivery = :context_delivery, context_received_at = :context_received_at,
+		context_return_by = :context_return_by, context_reply = :context_reply,
+		context_returned_at = :context_returned_at, context_return_reason = :context_return_reason,
+		context_requestable = :context_requestable, skip_count = :skip_count, skipped_at = :skipped_at,
+		skip_hold = :skip_hold, important = :important
 		WHERE id = :id AND version = :previous_version`, struct {
 		*DecisionCard
 		PreviousVersion int64 `db:"previous_version"`
@@ -204,18 +263,60 @@ func (t *DecisionTx) DeskCard(ctx context.Context) (*DecisionCard, error) {
 	return getDecisionCard(ctx, t.tx, `status = 'on_desk'`)
 }
 
+// DecisionDeckFilter narrows the queue to one deck. Empty fields do not
+// filter.
+type DecisionDeckFilter struct {
+	Effort    string
+	Urgent    bool
+	UrgentBy  time.Time // with Urgent: due before this time counts as urgent
+	Important bool
+	Front     string
+	ProjectID int64
+	ExcludeID string
+}
+
+func (f DecisionDeckFilter) where() (string, []any) {
+	where := `status = 'queued'`
+	args := []any{}
+	if f.Effort != "" {
+		where += ` AND effort = ?`
+		args = append(args, f.Effort)
+	}
+	if f.Urgent {
+		where += ` AND (urgency = 'now' OR (due_at IS NOT NULL AND due_at <= ?))`
+		args = append(args, DecisionTime(f.UrgentBy))
+	}
+	if f.Important {
+		where += ` AND important = 1`
+	}
+	if f.Front != "" {
+		where += ` AND front = ?`
+		args = append(args, f.Front)
+	}
+	if f.ProjectID > 0 {
+		where += ` AND project_id = ?`
+		args = append(args, f.ProjectID)
+	}
+	if f.ExcludeID != "" {
+		where += ` AND id <> ?`
+		args = append(args, f.ExcludeID)
+	}
+	return where, args
+}
+
 // HeadOfQueue returns the first queued card in queue order, optionally only
 // cards of one effort.
 func (t *DecisionTx) HeadOfQueue(ctx context.Context, effort string) (*DecisionCard, error) {
-	where := `status = 'queued'`
-	args := []any{}
-	if effort != "" {
-		where += ` AND effort = ?`
-		args = append(args, effort)
-	}
+	return t.HeadOfDeck(ctx, DecisionDeckFilter{Effort: effort})
+}
+
+// HeadOfDeck returns the first queued card of a deck: the cards skipped in
+// this round come after the others.
+func (t *DecisionTx) HeadOfDeck(ctx context.Context, filter DecisionDeckFilter) (*DecisionCard, error) {
+	where, args := filter.where()
 	var card DecisionCard
 	err := t.tx.GetContext(ctx, &card, `SELECT `+decisionCardColumns+` FROM decision_cards WHERE `+where+
-		` ORDER BY `+DecisionQueueOrder+` LIMIT 1`, args...)
+		` ORDER BY `+DecisionDeckOrder+` LIMIT 1`, args...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -223,6 +324,39 @@ func (t *DecisionTx) HeadOfQueue(ctx context.Context, effort string) (*DecisionC
 		return nil, err
 	}
 	return &card, nil
+}
+
+// CloseSkipRound starts a new round in a deck: its queued cards are no
+// longer skipped (their skip count stays).
+func (t *DecisionTx) CloseSkipRound(ctx context.Context, filter DecisionDeckFilter) error {
+	filter.ExcludeID = ""
+	where, args := filter.where()
+	_, err := t.tx.ExecContext(ctx, `UPDATE decision_cards SET skipped_at = NULL, skip_hold = 0 WHERE `+where+
+		` AND skipped_at IS NOT NULL`, args...)
+	return err
+}
+
+// CountDownSkipHolds is called when a card other than presentedID is put on
+// the desk: every held skip counts one card down, and a card whose hold runs
+// out is no longer skipped. It does not change versions: only the order.
+func (t *DecisionTx) CountDownSkipHolds(ctx context.Context, presentedID string) error {
+	// SET reads the old values: a hold of 1 runs out in this statement.
+	_, err := t.tx.ExecContext(ctx, `UPDATE decision_cards SET skip_hold = skip_hold - 1,
+		skipped_at = CASE WHEN skip_hold = 1 THEN NULL ELSE skipped_at END
+		WHERE skip_hold > 0 AND id <> ? AND status = 'queued'`, presentedID)
+	return err
+}
+
+// SetContextDelivery records how a context request reached the owner. It is
+// bookkeeping about delivery, not a change of the card: the version stays.
+func (t *DecisionTx) SetContextDelivery(ctx context.Context, id, delivery string, requestedAt time.Time) (bool, error) {
+	result, err := t.tx.ExecContext(ctx, `UPDATE decision_cards SET context_delivery = ?
+		WHERE id = ? AND context_requested_at = ?`, delivery, id, DecisionTime(requestedAt))
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	return affected == 1, err
 }
 
 func (t *DecisionTx) CountOpenNowByOwner(ctx context.Context, ownerType, ownerID string) (int, error) {
@@ -264,6 +398,12 @@ type DecisionQueueCounts struct {
 	Snoozed int `db:"snoozed" json:"snoozed"`
 	Now     int `db:"now" json:"now"`
 	OnDesk  int `db:"on_desk" json:"on_desk"`
+	// AwaitingContext counts the snoozed cards that wait for context the
+	// person asked for (they are included in Snoozed too). Skipped counts the
+	// queued cards skipped in this round.
+	AwaitingContext int `db:"awaiting_context" json:"awaiting_context"`
+	Skipped         int `db:"skipped" json:"skipped"`
+	Important       int `db:"important" json:"important"`
 }
 
 // GetDecisionCard reads a card outside a transaction (by id, or by number
@@ -355,7 +495,10 @@ func decisionQueueCounts(ctx context.Context, q sqlx.QueryerContext) (DecisionQu
 		COALESCE(SUM(status IN ('queued', 'on_desk') AND effort = 'quick'), 0) AS quick,
 		COALESCE(SUM(status = 'snoozed'), 0) AS snoozed,
 		COALESCE(SUM(status IN ('queued', 'on_desk') AND urgency = 'now'), 0) AS now,
-		COALESCE(SUM(status = 'on_desk'), 0) AS on_desk
+		COALESCE(SUM(status = 'on_desk'), 0) AS on_desk,
+		COALESCE(SUM(status = 'snoozed' AND context_requested_at IS NOT NULL AND context_returned_at IS NULL), 0) AS awaiting_context,
+		COALESCE(SUM(status = 'queued' AND skipped_at IS NOT NULL), 0) AS skipped,
+		COALESCE(SUM(status IN ('queued', 'on_desk') AND important = 1), 0) AS important
 		FROM decision_cards WHERE status IN ('queued', 'on_desk', 'snoozed')`)
 	return counts, err
 }

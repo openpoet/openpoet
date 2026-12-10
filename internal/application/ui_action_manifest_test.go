@@ -151,10 +151,11 @@ func validateUIActionManifest(t *testing.T, manifest uiActionManifest) (map[stri
 	// answer mutations (answers.save/withdraw); 137 with artifacts.patch; 138
 	// with artifacts.annotations.send ("Send to agent"); 146 with the eight
 	// decision queue mutations (create/update/cancel by owners, next/open/
-	// snooze/answer/complement by the person). Internal transports:
+	// snooze/answer/complement by the person); 149 with the three decision
+	// queue mutations request_context/skip/mark. Internal transports:
 	// 4 with hooks.ingest_antigravity (the agy CLI hook bridge).
-	if implemented != 146 || internal != 4 {
-		t.Errorf("manifest convergence = %d implemented/%d internal, want 146/4", implemented, internal)
+	if implemented != 149 || internal != 4 {
+		t.Errorf("manifest convergence = %d implemented/%d internal, want 149/4", implemented, internal)
 	}
 	allowlist := make(map[string]struct{}, len(manifest.Allowlist))
 	for _, item := range manifest.Allowlist {

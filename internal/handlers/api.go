@@ -122,7 +122,9 @@ type API struct {
 	notifService *notifications.Service
 	hookHandler  *HookHandler
 	// questionMonitorOnce starts the awaiting_input event monitor once.
-	questionMonitorOnce  sync.Once
+	questionMonitorOnce sync.Once
+	// decisionWakerOnce starts the decision queue's snooze clock once.
+	decisionWakerOnce    sync.Once
 	aiHandler            *AIHandler
 	otelHandler          *OTELHandler
 	taskService          *application.ProjectTaskService

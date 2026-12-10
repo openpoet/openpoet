@@ -535,7 +535,8 @@ func AllToolDefs() []ToolDef {
 				"Ask ONE short question with self-contained context (40-700 characters: what is at stake, what you found, what each option implies), so it can be answered without opening anything else. " +
 				"The answer comes back to this session as a message starting with \"[OpenPoet decision D-N answered]\" while it runs; if this session was stopped, read it with get_decision. " +
 				"The answer authorizes only what the card asked (say it in authorizes), nothing more. Use urgency now only when the deadline is within 24 hours or work is blocked (blocked). " +
-				"Calling it again with the same dedupe_key while the card is open does not create a second card: it updates urgency, deadline, context or blocked.",
+				"Calling it again with the same dedupe_key while the card is open does not create a second card: it updates urgency, deadline, context or blocked. " +
+				"The person may ask for more context instead of deciding: a message starting with \"[OpenPoet decision D-N needs context]\". That is NOT an answer and authorizes nothing: acknowledge it with update_decision received=true (otherwise the card comes back in 30 minutes), then bring what is missing with update_decision (context, link, artifact_id, context_reply), which sends the card back to the queue.",
 			InputSchema: ToolDefinitionInput{
 				Type: "object",
 				Properties: map[string]ToolPropertySchema{
@@ -589,16 +590,23 @@ func AllToolDefs() []ToolDef {
 			Context: ToolContextSession,
 		},
 		{
-			Name:        "update_decision",
-			Description: "Change an open decision card this session asked: urgency, deadline, context or what is blocked. Raising it to now puts it on the desk.",
+			Name: "update_decision",
+			Description: "Change an open decision card this session asked: urgency, deadline, context, what is blocked, or the document to read. Raising it to now puts it on the desk. " +
+				"When the person asked for more context (\"[OpenPoet decision D-N needs context]\"): send received=true first to acknowledge it (the card then waits up to 24 hours instead of 30 minutes), " +
+				"then the context, link, artifact_id and/or context_reply (a short direct answer to the request): any of them sends the card back to the queue with its priority, unless hold=true.",
 			InputSchema: ToolDefinitionInput{
 				Type: "object",
 				Properties: map[string]ToolPropertySchema{
-					"ref":      {Type: "string", Description: "The card: D-N or its id"},
-					"urgency":  {Type: "string", Description: "now, today, week or whenever", Enum: []string{"now", "today", "week", "whenever"}},
-					"deadline": {Type: "string", Description: "ISO 8601 date-time with time zone; empty string clears it"},
-					"context":  {Type: "string", Description: "New context, 40 to 700 characters"},
-					"blocked":  {Type: "string", Description: "What is blocked; empty string clears it"},
+					"ref":           {Type: "string", Description: "The card: D-N or its id"},
+					"urgency":       {Type: "string", Description: "now, today, week or whenever", Enum: []string{"now", "today", "week", "whenever"}},
+					"deadline":      {Type: "string", Description: "ISO 8601 date-time with time zone; empty string clears it"},
+					"context":       {Type: "string", Description: "New context, 40 to 700 characters"},
+					"blocked":       {Type: "string", Description: "What is blocked; empty string clears it"},
+					"link":          {Type: "string", Description: "Document or page to open (http(s) URL or /app/ path); empty string clears it"},
+					"artifact_id":   {Type: "string", Description: "OpenPoet artifact to read; empty string clears it"},
+					"context_reply": {Type: "string", Description: "Short answer to the person's context request (up to 700 characters), shown on top of the card when it comes back"},
+					"received":      {Type: "boolean", Description: "true acknowledges the person's context request"},
+					"hold":          {Type: "boolean", Description: "true keeps a card that waits for context waiting while you update it"},
 				},
 				Required: []string{"ref"},
 			},

@@ -174,7 +174,7 @@ func (a *API) ListDecisions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	query := application.DecisionListQuery{Effort: r.URL.Query().Get("effort"), OriginRef: r.URL.Query().Get("origin_ref")}
+	query := application.DecisionListQuery{Effort: r.URL.Query().Get("effort"), OriginRef: r.URL.Query().Get("origin_ref"), Deck: r.URL.Query().Get("deck")}
 	for _, value := range r.URL.Query()["status"] {
 		for _, status := range strings.Split(value, ",") {
 			if status = strings.TrimSpace(status); status != "" {
@@ -217,7 +217,9 @@ func (a *API) GetDecision(w http.ResponseWriter, r *http.Request) {
 }
 
 // UpdateDecision handles PATCH /api/decisions/{ref}: urgency, deadline
-// ("" clears it), context, blocked. Owner (or the user) only.
+// ("" clears it), context, blocked, link, artifact_id, and for a card the
+// person asked context about: received, context_reply and hold. Owner (or
+// the user) only.
 func (a *API) UpdateDecision(w http.ResponseWriter, r *http.Request) {
 	service, ok := a.decisionService(w)
 	if !ok {
@@ -228,6 +230,11 @@ func (a *API) UpdateDecision(w http.ResponseWriter, r *http.Request) {
 		Deadline        *string `json:"deadline,omitempty"`
 		Context         *string `json:"context,omitempty"`
 		Blocked         *string `json:"blocked,omitempty"`
+		Link            *string `json:"link,omitempty"`
+		ArtifactID      *string `json:"artifact_id,omitempty"`
+		ContextReply    *string `json:"context_reply,omitempty"`
+		Received        bool    `json:"received,omitempty"`
+		Hold            bool    `json:"hold,omitempty"`
 		ExpectedVersion *int64  `json:"expected_version,omitempty"`
 	}
 	if !decodeDecisionRequest(w, r, &input) {
@@ -235,7 +242,8 @@ func (a *API) UpdateDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	command := application.UpdateDecisionCommand{
 		Ref: application.ParseDecisionRef(chi.URLParam(r, "ref")), ExpectedVersion: input.ExpectedVersion,
-		Urgency: input.Urgency, Context: input.Context, Blocks: input.Blocked, Authorization: platformUIAuthorization(r),
+		Urgency: input.Urgency, Context: input.Context, Blocks: input.Blocked, Link: input.Link, ArtifactID: input.ArtifactID,
+		ContextReply: input.ContextReply, Received: input.Received, Hold: input.Hold, Authorization: platformUIAuthorization(r),
 	}
 	if input.Deadline != nil {
 		if strings.TrimSpace(*input.Deadline) == "" {
@@ -297,8 +305,8 @@ func (a *API) DecisionDesk(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, desk)
 }
 
-// NextDecision handles POST /api/decisions/next {effort?}: "próxima" and
-// "rápidas".
+// NextDecision handles POST /api/decisions/next {effort?, deck?}: "próxima",
+// "rápidas", or the next card of a deck.
 func (a *API) NextDecision(w http.ResponseWriter, r *http.Request) {
 	service, ok := a.decisionService(w)
 	if !ok {
@@ -306,6 +314,7 @@ func (a *API) NextDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	var input struct {
 		Effort string `json:"effort,omitempty"`
+		Deck   string `json:"deck,omitempty"`
 	}
 	if !decodeDecisionRequest(w, r, &input) {
 		return
@@ -314,7 +323,7 @@ func (a *API) NextDecision(w http.ResponseWriter, r *http.Request) {
 	if !requireDecisionHuman(w, authorization) {
 		return
 	}
-	desk, err := service.Next(platformUIContext(r), application.NextDecisionCommand{Effort: input.Effort, Via: "web", Authorization: authorization})
+	desk, err := service.Next(platformUIContext(r), application.NextDecisionCommand{Effort: input.Effort, Deck: input.Deck, Via: "web", Authorization: authorization})
 	if err != nil {
 		respondApplicationError(w, err)
 		return
@@ -426,6 +435,93 @@ func (a *API) ComplementDecision(w http.ResponseWriter, r *http.Request) {
 	card, err := service.Complement(platformUIContext(r), application.ComplementDecisionCommand{
 		Ref: application.ParseDecisionRef(chi.URLParam(r, "ref")), Text: input.Text, FromAudio: input.FromAudio,
 		Channel: "web", Authorization: authorization,
+	})
+	if err != nil {
+		respondApplicationError(w, err)
+		return
+	}
+	respondJSON(w, http.StatusOK, card)
+}
+
+// RequestDecisionContext handles POST /api/decisions/{ref}/request-context
+// {text, from_audio?, expected_version?}: the person needs more context
+// before deciding. The card leaves the queue and comes back when its owner
+// updates it; nothing is answered.
+func (a *API) RequestDecisionContext(w http.ResponseWriter, r *http.Request) {
+	service, ok := a.decisionService(w)
+	if !ok {
+		return
+	}
+	var input struct {
+		Text            string `json:"text"`
+		FromAudio       bool   `json:"from_audio,omitempty"`
+		ExpectedVersion *int64 `json:"expected_version,omitempty"`
+	}
+	if !decodeDecisionRequest(w, r, &input) {
+		return
+	}
+	authorization := platformUIAuthorization(r)
+	if !requireDecisionHuman(w, authorization) {
+		return
+	}
+	card, err := service.RequestContext(platformUIContext(r), application.RequestDecisionContextCommand{
+		Ref: application.ParseDecisionRef(chi.URLParam(r, "ref")), ExpectedVersion: input.ExpectedVersion,
+		Text: input.Text, FromAudio: input.FromAudio, Channel: "web", Authorization: authorization,
+	})
+	if err != nil {
+		respondApplicationError(w, err)
+		return
+	}
+	respondJSON(w, http.StatusOK, card)
+}
+
+// SkipDecision handles POST /api/decisions/{ref}/skip {deck?}: the card goes
+// to the back of the deck and the next one comes to the desk. Returns
+// {skipped, desk}.
+func (a *API) SkipDecision(w http.ResponseWriter, r *http.Request) {
+	service, ok := a.decisionService(w)
+	if !ok {
+		return
+	}
+	var input struct {
+		Deck string `json:"deck,omitempty"`
+	}
+	if !decodeDecisionRequest(w, r, &input) {
+		return
+	}
+	authorization := platformUIAuthorization(r)
+	if !requireDecisionHuman(w, authorization) {
+		return
+	}
+	result, err := service.Skip(platformUIContext(r), application.SkipDecisionCommand{
+		Ref: application.ParseDecisionRef(chi.URLParam(r, "ref")), Deck: input.Deck, Via: "web", Authorization: authorization,
+	})
+	if err != nil {
+		respondApplicationError(w, err)
+		return
+	}
+	respondJSON(w, http.StatusOK, result)
+}
+
+// MarkDecision handles POST /api/decisions/{ref}/mark {important}: the
+// person's star.
+func (a *API) MarkDecision(w http.ResponseWriter, r *http.Request) {
+	service, ok := a.decisionService(w)
+	if !ok {
+		return
+	}
+	var input struct {
+		Important bool `json:"important"`
+	}
+	if !decodeDecisionRequest(w, r, &input) {
+		return
+	}
+	authorization := platformUIAuthorization(r)
+	if !requireDecisionHuman(w, authorization) {
+		return
+	}
+	card, err := service.Mark(platformUIContext(r), application.MarkDecisionCommand{
+		Ref: application.ParseDecisionRef(chi.URLParam(r, "ref")), Important: input.Important, Authorization: authorization,
 	})
 	if err != nil {
 		respondApplicationError(w, err)

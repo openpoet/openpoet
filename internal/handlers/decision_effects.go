@@ -46,6 +46,9 @@ type decisionEffects struct {
 	questions decisionQuestionAnswerer
 	// notify, when set, receives every change (urgent-card notifications).
 	notify func(context.Context, application.DecisionChange)
+	// recordDelivery, when set, records how a context request reached the
+	// owning session (DecisionService.RecordContextDelivery).
+	recordDelivery func(ctx context.Context, cardID string, requestedAt time.Time, delivery string) error
 }
 
 func (e *decisionEffects) DecisionChanged(ctx context.Context, change application.DecisionChange) {
@@ -60,6 +63,10 @@ func (e *decisionEffects) DecisionChanged(ctx context.Context, change applicatio
 	}
 	if e.notify != nil {
 		e.notify(ctx, change)
+	}
+	if change.Card.Owner.Type == application.DecisionOwnerSession && change.Event == application.DecisionEventContextRequested && change.Card.ContextRequest != nil {
+		go e.deliverContextRequest(context.WithoutCancel(ctx), change)
+		return
 	}
 	if change.Card.Owner.Type != application.DecisionOwnerSession || change.Answer == nil {
 		return
@@ -83,13 +90,21 @@ func (e *decisionEffects) deliver(ctx context.Context, change application.Decisi
 		if index, err := strconv.Atoi(change.Answer.OptionID); err == nil {
 			answer.Option = index
 		}
-		if _, err := e.questions.Answer(ctx, application.AnswerSessionQuestionCommand{
+		_, err := e.questions.Answer(ctx, application.AnswerSessionQuestionCommand{
 			SessionID: card.Owner.ID, QuestionID: strings.TrimPrefix(card.DedupeKey, decisionPromptPrefix),
 			Answer: answer, Authorization: change.Authorization,
-		}); err != nil {
-			log.Printf("[decisions] %s: answering the pending question of session %s failed: %v", card.Ref, card.Owner.ID, err)
+		})
+		if err == nil {
+			return
 		}
-		return
+		// A card that came back after a context request may no longer have
+		// its question on screen (the session answered without asking
+		// again): the answer then goes to the session as a line.
+		if card.ContextRequest == nil || e.sessions == nil {
+			log.Printf("[decisions] %s: answering the pending question of session %s failed: %v", card.Ref, card.Owner.ID, err)
+			return
+		}
+		log.Printf("[decisions] %s: the question of session %s is gone (%v); typing the answer instead", card.Ref, card.Owner.ID, err)
 	}
 	if e.sessions == nil {
 		return
@@ -104,6 +119,67 @@ func (e *decisionEffects) deliver(ctx context.Context, change application.Decisi
 	if err != nil {
 		log.Printf("[decisions] %s: the answer did not reach session %s (it can read it with get_decision): %v", card.Ref, card.Owner.ID, err)
 	}
+}
+
+// deliverContextRequest sends a context request to the session that owns
+// the card and records whether it got there. A card made from the session's
+// pending question answers that question with the request as text (the
+// session is blocked on it, so a typed line would answer the dialog anyway).
+func (e *decisionEffects) deliverContextRequest(ctx context.Context, change application.DecisionChange) {
+	ctx, cancel := context.WithTimeout(ctx, decisionDeliveryWait)
+	defer cancel()
+	card := change.Card
+	request := card.ContextRequest
+	var err error
+	switch {
+	case card.Source == decisionPromptSource:
+		if e.questions == nil {
+			return
+		}
+		_, err = e.questions.Answer(ctx, application.AnswerSessionQuestionCommand{
+			SessionID: card.Owner.ID, QuestionID: strings.TrimPrefix(card.DedupeKey, decisionPromptPrefix),
+			Answer: sessionprompt.Answer{Text: decisionPromptContextText(card)}, Authorization: change.Authorization,
+		})
+	case e.sessions != nil:
+		err = e.sessions.SendInput(ctx, application.SendSessionInputCommand{
+			SessionID: card.Owner.ID, Text: decisionContextRequestMessage(card),
+			Authorization: application.ActionAuthorization{
+				Actor: application.Actor{Type: "system", ID: "decision-queue"}, Reason: "decision card " + card.Ref + " context request",
+			},
+			RejectIfAwaitingInput: true,
+		})
+	default:
+		return
+	}
+	delivery := application.DecisionContextDelivered
+	if err != nil {
+		delivery = application.DecisionContextFailed
+		log.Printf("[decisions] %s: the context request did not reach session %s (the card comes back on its own): %v", card.Ref, card.Owner.ID, err)
+	}
+	if e.recordDelivery != nil {
+		if err := e.recordDelivery(context.WithoutCancel(ctx), card.ID, request.RequestedAt, delivery); err != nil {
+			log.Printf("[decisions] %s: recording the context delivery failed: %v", card.Ref, err)
+		}
+	}
+}
+
+// decisionContextRequestMessage is the line typed into a session asked for
+// context. It says plainly that nothing was decided.
+func decisionContextRequestMessage(card application.DecisionCardView) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "[OpenPoet decision %s needs context] The person did NOT decide %q yet. They ask: %q", card.Ref, oneLine(card.Question), oneLine(card.ContextRequest.Text))
+	sb.WriteString(" This is not an answer and authorizes nothing. The card left the queue. First confirm you got this:")
+	fmt.Fprintf(&sb, " update_decision %s received=true (otherwise it comes back in 30 minutes).", card.Ref)
+	fmt.Fprintf(&sb, " Then update it with context, link and/or context_reply and it returns to the queue (within 24 hours it comes back anyway). If the question itself is wrong, cancel_decision %s and ask again.", card.Ref)
+	return truncateRunes(sb.String(), 8000)
+}
+
+// decisionPromptContextText answers a session's pending question with a
+// context request.
+func decisionPromptContextText(card application.DecisionCardView) string {
+	text := fmt.Sprintf("[OpenPoet decision %s needs context] I have not decided yet: this is NOT my answer. Before deciding I need: %q. "+
+		"Reply with that context, then ask me the same question again.", card.Ref, oneLine(card.ContextRequest.Text))
+	return truncateRunes(text, 3900)
 }
 
 // decisionSessionMessage is the one line typed into the owning session.
@@ -173,8 +249,9 @@ func decisionPromptCard(session *database.Session, projectName string, q *sessio
 		return application.CreateDecisionCommand{}, false
 	}
 	command := application.CreateDecisionCommand{
-		Owner: application.DecisionOwner{Type: application.DecisionOwnerSession, ID: session.ID},
-		Front: projectName, Question: truncateRunes(text, 200), Kind: kind,
+		NoContextRequest: !decisionPromptTakesContextRequest(q),
+		Owner:            application.DecisionOwner{Type: application.DecisionOwnerSession, ID: session.ID},
+		Front:            projectName, Question: truncateRunes(text, 200), Kind: kind,
 		Urgency: "today", Effort: "quick", OriginRef: "session:" + session.ID,
 		DedupeKey: decisionPromptPrefix + q.ID, Source: decisionPromptSource,
 		Authorizes: "only this answer to the session's question",
@@ -217,11 +294,33 @@ func decisionPromptCard(session *database.Session, projectName string, q *sessio
 	return command, true
 }
 
+// decisionPromptTakesContextRequest reports whether a pending question can
+// carry a context request: one that takes free text as the answer the agent
+// reads (an "Other" answer, a permission denied with a reason, plan
+// feedback). A y/n terminal prompt does not: its text would be typed blind.
+func decisionPromptTakesContextRequest(q *sessionprompt.Question) bool {
+	if q == nil || !q.AcceptsText {
+		return false
+	}
+	switch q.Kind {
+	case sessionprompt.KindAskUserQuestion, sessionprompt.KindToolPermission, sessionprompt.KindPlanApproval:
+		return true
+	}
+	return false
+}
+
 // syncDecisionPrompt keeps the decision queue in step with a session's
 // pending question: a new question becomes a card (once: the dedupe key is
 // the question id), and the cards of questions that went away are cancelled.
 // q is nil when the session has no pending question or stopped.
 func (a *API) syncDecisionPrompt(ctx context.Context, sessionID string, q *sessionprompt.Question) {
+	a.syncDecisionPromptState(ctx, sessionID, q, false)
+}
+
+// syncDecisionPromptState is syncDecisionPrompt for a session that may still
+// be running: then a card waiting for context the person asked for is kept,
+// and the session's next question brings that same card back.
+func (a *API) syncDecisionPromptState(ctx context.Context, sessionID string, q *sessionprompt.Question, running bool) {
 	services, ok := a.platformApplicationServices()
 	if !ok || services.Collaboration.Decisions == nil {
 		return
@@ -233,7 +332,7 @@ func (a *API) syncDecisionPrompt(ctx context.Context, sessionID string, q *sessi
 	if q != nil {
 		keep = decisionPromptPrefix + q.ID
 	}
-	if err := decisions.CancelOpenBySource(ctx, owner, decisionPromptSource, keep, "the session's question was answered or went away", system); err != nil {
+	if err := decisions.CancelStaleBySource(ctx, owner, decisionPromptSource, keep, "the session's question was answered or went away", running, system); err != nil {
 		log.Printf("[decisions] cancelling the prompt cards of session %s failed: %v", sessionID, err)
 	}
 	if q == nil || a.db == nil {
@@ -255,6 +354,11 @@ func (a *API) syncDecisionPrompt(ctx context.Context, sessionID string, q *sessi
 		return
 	}
 	command.Authorization = system
+	if returned, err := decisions.ReturnWithQuestion(ctx, command); err != nil {
+		log.Printf("[decisions] the new question of session %s did not bring its card back: %v", sessionID, err)
+	} else if returned {
+		return
+	}
 	if _, err := decisions.Create(ctx, command); err != nil {
 		log.Printf("[decisions] the pending question of session %s did not become a card: %v", sessionID, err)
 	}

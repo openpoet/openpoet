@@ -60,3 +60,38 @@ func TestDecisionToolsCallTheDecisionRoutes(t *testing.T) {
 		t.Fatalf("cancel path = %s, %v", gotPath, err)
 	}
 }
+
+func TestDecisionToolsCarryContextRequests(t *testing.T) {
+	var gotBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotBody = nil
+		if data, _ := io.ReadAll(r.Body); len(data) > 0 {
+			_ = json.Unmarshal(data, &gotBody)
+		}
+		_, _ = io.WriteString(w, `{"ref":"D-9","status":"snoozed","question":"Which account?","urgency":"today","effort":"quick",
+			"link":"https://console.example.com/billing","awaiting_context":true,
+			"context_request":{"text":"send me the link","count":1,"requested_at":"2026-12-10T12:00:00Z","return_by":"2026-12-10T12:30:00Z"}}`)
+	}))
+	defer server.Close()
+	client := NewAPIClient(server.URL)
+	out, err := executeDecisionTool(client, "openpoet_update_decision", map[string]interface{}{
+		"ref": "D-9", "received": true, "hold": "true", "link": "https://console.example.com/billing", "context_reply": "here it is",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotBody["received"] != true || gotBody["hold"] != true || gotBody["link"] != "https://console.example.com/billing" || gotBody["context_reply"] != "here it is" {
+		t.Fatalf("update body = %v", gotBody)
+	}
+	for _, want := range []string{`Context request #1`, `"send me the link"`, "update_decision D-9 received=true", "Link: https://console.example.com/billing"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q: %s", want, out)
+		}
+	}
+	if _, err := executeDecisionTool(client, "openpoet_update_decision", map[string]interface{}{"ref": "D-9", "received": false}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := gotBody["received"]; ok {
+		t.Fatalf("received=false was sent: %v", gotBody)
+	}
+}
