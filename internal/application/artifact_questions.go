@@ -470,7 +470,7 @@ func (s *ArtifactService) WithdrawAnswer(ctx context.Context, command WithdrawAr
 
 // PendingDecisionQuestions returns the questions of the current version of
 // an artifact that wait for the person: the choices (single, multi) without
-// an open answer. When the version declares no choice, its free-text
+// an answer. When the version declares no choice, its free-text
 // questions without an answer are the ones that wait. A free-text question
 // next to choices ("anything else?") never keeps a decision waiting.
 func (s *ArtifactService) PendingDecisionQuestions(ctx context.Context, artifactID string) ([]ArtifactQuestionView, error) {
@@ -481,7 +481,10 @@ func (s *ArtifactService) PendingDecisionQuestions(ctx context.Context, artifact
 	if len(questions.Questions) == 0 {
 		return nil, nil
 	}
-	annotations, err := s.ListAnnotations(ctx, artifactID, "open")
+	// An answer counts open or resolved: the agent resolves an answer once it
+	// acted on it, and that does not make the question wait again. A
+	// withdrawn answer is deleted, so it does not count.
+	annotations, err := s.ListAnnotations(ctx, artifactID, "all")
 	if err != nil {
 		return nil, err
 	}

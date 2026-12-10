@@ -214,6 +214,23 @@ func TestArtifactQuestionsBecomeOneCardUntilAnswered(t *testing.T) {
 		t.Fatalf("cancelled = %+v", cancelled)
 	}
 
+	// The agent resolves the answers it acted on: the questions do not wait
+	// again, and no new card is made.
+	answers, err := artifacts.ListAnnotations(ctx, published.Artifact.ID, "open")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, answer := range answers {
+		if _, err := artifacts.ResolveAnnotation(ctx, application.ResolveArtifactAnnotationCommand{ArtifactID: published.Artifact.ID, AnnotationID: answer.ID,
+			ResolutionNote: "done", Authorization: sessionActor}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	api.syncArtifactDecision(ctx, published.Artifact)
+	if open := sessionCards(t, api, "sess-enf", "queued", "on_desk"); len(open) != 0 {
+		t.Fatalf("resolving the answers asked the artifact's questions again: %+v", open)
+	}
+
 	// An artifact published outside a session has no owner for a card.
 	orphan, err := artifacts.Create(ctx, application.CreateArtifactCommand{Title: "Chat page", Content: page, ProjectID: &pid,
 		Authorization: application.ActionAuthorization{Actor: application.Actor{Type: "user", ID: "local-ui"}}})
