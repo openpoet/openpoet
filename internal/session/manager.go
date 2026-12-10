@@ -1869,6 +1869,9 @@ func (m *Manager) buildMCPConfigJSON(ctx context.Context, project *database.Proj
 		if sharesErr == nil && len(shares) > 0 {
 			effectivePolicy = effectivePolicy.AllowTools(mcp.ShareToolNames)
 		}
+		// The decision tools are always allowed, so every session gets the
+		// OpenPoet MCP server to put its questions in the decision queue.
+		effectivePolicy = effectivePolicy.WithSessionDefaults()
 		shouldInjectOpenPoet = effectivePolicy.HasTools(mcp.AllTools())
 		log.Printf("[MCP inject] project=%d globalPolicy=%q projectPolicy=%q effectiveMode=%s shares=%d inject=%v",
 			project.ID, globalPolicyStr, project.ToolPolicy, effectivePolicy.Mode, len(shares), shouldInjectOpenPoet)

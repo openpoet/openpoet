@@ -111,6 +111,8 @@ func (h *RequestHandler) fetchPolicy() ToolPolicy {
 				}
 			}
 		}
+		// A session can always put a question to the person.
+		policy = policy.WithSessionDefaults()
 	}
 
 	return policy

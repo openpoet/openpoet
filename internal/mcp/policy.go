@@ -117,9 +117,27 @@ var ShareToolNames = []string{
 	"openpoet_copy_shared_folder",
 }
 
+// DecisionToolNames are the MCP tools a session uses to put questions to the
+// person through the decision queue. A session is always allowed to ask: every
+// question for the person must reach the queue, so no tool policy hides them.
+var DecisionToolNames = []string{
+	"openpoet_ask_decision",
+	"openpoet_list_decisions",
+	"openpoet_get_decision",
+	"openpoet_update_decision",
+	"openpoet_cancel_decision",
+}
+
+// WithSessionDefaults returns the policy a session really gets: the decision
+// tools are always allowed, whatever the global or project policy says.
+func (p ToolPolicy) WithSessionDefaults() ToolPolicy {
+	return p.AllowTools(DecisionToolNames)
+}
+
 // AllowTools returns a copy of the policy with the given tools explicitly allowed.
 // For "deny_all": adds them to the Allowed list.
-// For "allow_all"/"custom": removes them from the Denied list.
+// For "allow_all"/"custom": removes them from the Denied list, and a "custom"
+// policy with an allowlist also gets them added to it.
 func (p ToolPolicy) AllowTools(names []string) ToolPolicy {
 	result := ToolPolicy{Mode: p.Mode}
 	switch p.Mode {
@@ -138,6 +156,19 @@ func (p ToolPolicy) AllowTools(names []string) ToolPolicy {
 		result.Denied = append([]string{}, p.Denied...)
 	default: // "allow_all", "custom", ""
 		result.Allowed = append([]string{}, p.Allowed...)
+		if p.Mode == "custom" && len(p.Allowed) > 0 {
+			// A custom allowlist admits only what it names: add the tools.
+			listed := make(map[string]bool, len(p.Allowed))
+			for _, a := range p.Allowed {
+				listed[a] = true
+			}
+			for _, n := range names {
+				if !listed[n] {
+					listed[n] = true
+					result.Allowed = append(result.Allowed, n)
+				}
+			}
+		}
 		remove := make(map[string]bool)
 		for _, n := range names {
 			remove[n] = true

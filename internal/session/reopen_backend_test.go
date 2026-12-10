@@ -50,6 +50,9 @@ func TestManagerReopenUsesSessionBackendAndConversation(t *testing.T) {
 				if remote.backend.Type() != BackendType(tc.backend) {
 					t.Fatalf("selected executable %q for session backend %q", remote.backendCommand(), tc.backend)
 				}
+				// Every session gets the OpenPoet MCP server (the decision
+				// tools are always allowed); what is checked here is resume.
+				args = withoutMCPConfig(args)
 				if !reflect.DeepEqual(args, tc.wantArgs) {
 					t.Fatalf("resume args = %#v, want %#v", args, tc.wantArgs)
 				}
@@ -171,4 +174,17 @@ func TestManagerReopenCodexOverrideSelectsRemoteAppServer(t *testing.T) {
 	if project.Backend != "claude_code" {
 		t.Fatal("reopen mutated the project default")
 	}
+}
+
+// withoutMCPConfig drops the --mcp-config flag and its value from args.
+func withoutMCPConfig(args []string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--mcp-config" && i+1 < len(args) {
+			i++
+			continue
+		}
+		out = append(out, args[i])
+	}
+	return out
 }
