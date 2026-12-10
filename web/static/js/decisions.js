@@ -1273,7 +1273,9 @@ class DecisionQueue {
 
     renderReadButton(card) {
         if (!card.link && !card.artifact_id) return null;
-        const read = this.el('button', 'btn btn-secondary decision-read', card.read_minutes ? `Read the document (${card.read_minutes} min)` : (card.kind === 'read' ? 'Read the document' : 'Open the link'));
+        const label = card.read_minutes ? `Read the document (${card.read_minutes} min)`
+            : (card.kind === 'read' ? 'Read the document' : (!card.link ? 'Open the artifact' : 'Open the link'));
+        const read = this.el('button', 'btn btn-secondary decision-read', label);
         read.dataset.decisionAction = 'read';
         read.title = card.link ? `Open ${card.link}` : 'Open the document this card asks about';
         return read;

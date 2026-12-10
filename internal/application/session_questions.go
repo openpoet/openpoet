@@ -36,6 +36,66 @@ type SessionQuestionService struct {
 	port    SessionQuestionPort
 	effects SessionEffects
 	inputs  SessionInputRecorder
+	// escalator sends a pending question to the decision queue at once
+	// (sessions.escalate_prompt).
+	escalator SessionQuestionEscalator
+}
+
+// SessionQuestionEscalator turns a session's pending question into a card
+// of the decision queue, with the given urgency ("" keeps the default).
+type SessionQuestionEscalator interface {
+	EscalateQuestion(ctx context.Context, sessionID string, question *sessionprompt.Question, urgency string) (*DecisionCardView, error)
+}
+
+// SetEscalator lets an actor send a routine prompt to the person's decision
+// queue without waiting for its grace period.
+func (s *SessionQuestionService) SetEscalator(escalator SessionQuestionEscalator) {
+	s.escalator = escalator
+}
+
+// EscalateSessionQuestionCommand asks the person, through the decision
+// queue, the question a session is stopped on.
+type EscalateSessionQuestionCommand struct {
+	SessionID     string
+	QuestionID    string
+	Urgency       string
+	Authorization ActionAuthorization
+}
+
+// Escalate turns the session's pending question into a decision card now.
+// The question must still be the pending one; the card answers it.
+func (s *SessionQuestionService) Escalate(ctx context.Context, command EscalateSessionQuestionCommand) (*DecisionCardView, error) {
+	if s == nil || s.port == nil || s.escalator == nil {
+		return nil, conflictError("session_question_escalation_unavailable", "escalating a session question is unavailable")
+	}
+	if err := requireActionActor(command.Authorization); err != nil {
+		return nil, err
+	}
+	sessionID, err := validateActionSessionID(command.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	command.SessionID = sessionID
+	switch command.Urgency {
+	case "", "now", "today", "week", "whenever":
+	default:
+		return nil, validationError("session_question_urgency_invalid", "urgency must be now, today, week or whenever")
+	}
+	question, err := s.port.PendingQuestion(ctx, command.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if question == nil || question.ID != command.QuestionID {
+		return nil, conflictError("session_question_changed", "the session is no longer waiting on that question; re-read sessions.get")
+	}
+	card, err := s.escalator.EscalateQuestion(ctx, command.SessionID, question, command.Urgency)
+	if err != nil {
+		return nil, err
+	}
+	if card == nil {
+		return nil, validationError("session_question_not_a_card", "this question cannot become a decision card (decision cards from session prompts are turned off, or it has no answer a card can carry)")
+	}
+	return card, nil
 }
 
 // SetInputRecorder lets text answers be attributed to their sender when the

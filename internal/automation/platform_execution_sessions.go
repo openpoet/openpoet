@@ -313,6 +313,8 @@ func sessionPlatformDefinitions() []PlatformCapabilityDefinition {
 		withPayloadSchema(executionPayloadLimit(executionWriteCapability("sessions.create", "sessions", "sessions:write"), 128<<10), projectTargetDescription, sessionCreatePayload{}, "", sessionCreateNotes),
 		withPayloadSchema(executionPayloadLimit(executionWriteCapability("sessions.answer_prompt", "sessions", "sessions:write"), 64<<10), session, sessionAnswerPromptPayload{},
 			`{"question_id":"t_3f2a9c0d1e4b5a67","option":2}`, sessionAnswerPromptNotes),
+		withPayloadSchema(executionWriteCapability("sessions.escalate_prompt", "sessions", "sessions:write"), session, sessionEscalatePromptPayload{},
+			`{"question_id":"t_3f2a9c0d1e4b5a67","urgency":"today"}`, sessionEscalatePromptNotes),
 		withPayloadSchema(executionDestructiveCapability("sessions.stop", "sessions", "sessions:write"), session, nil, "", sessionStopNotes),
 		withPayloadSchema(executionWriteCapability("sessions.close_completed", "sessions", "sessions:write"), session, nil, "", sessionCloseCompletedNotes),
 		// Destructive: isolating restarts a live session, which discards its
@@ -502,6 +504,15 @@ const sessionAnswerPromptNotes = "Answers the question in the session's awaiting
 	"Send option (1-based index from awaiting_input.options); text only where accepts_text is true (deny reason, plan feedback, free-text answer, y/n text; text alone on a tool_permission denies with that reason); " +
 	"options for a single multi-select ask_user_question; answers {question text: label or free text} for ask_user_question with several questions. " +
 	"Risk: options with grants_permission (allow a tool, accept bypass-permissions mode) or ends_session require a command reason; accepting bypass-permissions mode also requires a session created with dangerously_skip_permissions."
+
+const sessionEscalatePromptNotes = "Sends the question in the session's awaiting_input to the person's decision queue now, as a card (D-N) whose answer answers the question. " +
+	"Use it for a prompt that only the account owner can answer. Routine prompts (workspace trust, tool permissions, confirmations, menus) become a card by themselves only after they wait unanswered for the grace period (setting decisions_prompt_grace_seconds, 60 by default); " +
+	"the agent's own questions (ask_user_question) and plan approvals become a card at once. urgency is now, today (default), week or whenever. question_id must be the current one."
+
+type sessionEscalatePromptPayload struct {
+	QuestionID string `json:"question_id" doc:"awaiting_input.question_id from sessions.get or sessions.active"`
+	Urgency    string `json:"urgency,omitempty" doc:"now, today (default), week or whenever"`
+}
 
 type sessionAnswerPromptPayload struct {
 	QuestionID string            `json:"question_id" doc:"awaiting_input.question_id from sessions.get or sessions.active"`
@@ -764,6 +775,42 @@ func (e *sessionPlatformExecutor) Validate(_ context.Context, input PlatformExec
 				return nil, err
 			}
 			return result, nil
+		}}, nil
+	case "sessions.escalate_prompt":
+		sessionID, err := executionStringID(target, "session id")
+		if err != nil {
+			return nil, err
+		}
+		var payload sessionEscalatePromptPayload
+		if err := decodeExecutionPayload(input.Payload, &payload); err != nil {
+			return nil, err
+		}
+		payload.QuestionID = strings.TrimSpace(payload.QuestionID)
+		payload.Urgency = strings.TrimSpace(payload.Urgency)
+		if payload.QuestionID == "" {
+			return nil, missingPayloadField("question_id", "the awaiting_input.question_id read from sessions.get")
+		}
+		scope := input.ProjectScope
+		return &executionValidatedCommand{preview: executionPreview(input.Handler, map[string]any{
+			"session_id": sessionID, "question_id": payload.QuestionID, "urgency": payload.Urgency,
+		}), execute: func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
+			if e.questions == nil {
+				return nil, platformFailure("platform_service_unavailable", "session question escalation is unavailable", true)
+			}
+			item, err := e.queries.GetSession(ctx, sessionID)
+			if err != nil {
+				return nil, err
+			}
+			if item == nil || !scope.Allows(item.ProjectID) {
+				return nil, platformFailure("session_not_found", "session not found", false)
+			}
+			card, err := e.questions.Escalate(ctx, application.EscalateSessionQuestionCommand{
+				SessionID: item.ID, QuestionID: payload.QuestionID, Urgency: payload.Urgency, Authorization: authorization,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"session_id": item.ID, "question_id": payload.QuestionID, "card": card}, nil
 		}}, nil
 	case "sessions.stop":
 		return e.sessionWithoutPayload(input, target, func(ctx context.Context, sessionID string, authorization application.ActionAuthorization) (any, error) {

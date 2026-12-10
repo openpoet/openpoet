@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -465,4 +466,86 @@ func (s *ArtifactService) WithdrawAnswer(ctx context.Context, command WithdrawAr
 	}
 	s.annotationsChanged(ctx, artifact, "answer_withdrawn")
 	return nil
+}
+
+// PendingDecisionQuestions returns the questions of the current version of
+// an artifact that wait for the person: the choices (single, multi) without
+// an open answer. When the version declares no choice, its free-text
+// questions without an answer are the ones that wait. A free-text question
+// next to choices ("anything else?") never keeps a decision waiting.
+func (s *ArtifactService) PendingDecisionQuestions(ctx context.Context, artifactID string) ([]ArtifactQuestionView, error) {
+	questions, err := s.Questions(ctx, artifactID, 0)
+	if err != nil {
+		return nil, err
+	}
+	if len(questions.Questions) == 0 {
+		return nil, nil
+	}
+	annotations, err := s.ListAnnotations(ctx, artifactID, "open")
+	if err != nil {
+		return nil, err
+	}
+	answered := make(map[string]bool, len(annotations))
+	for _, annotation := range annotations {
+		if annotation.Kind == "answer" && annotation.QuestionID != "" {
+			answered[annotation.QuestionID] = true
+		}
+	}
+	var choices, texts []ArtifactQuestionView
+	hasChoice := false
+	for _, question := range questions.Questions {
+		if question.Type == ArtifactQuestionText {
+			if !answered[question.ID] {
+				texts = append(texts, question)
+			}
+			continue
+		}
+		hasChoice = true
+		if !answered[question.ID] {
+			choices = append(choices, question)
+		}
+	}
+	if hasChoice {
+		return choices, nil
+	}
+	return texts, nil
+}
+
+var (
+	// artifactHTMLHeadingPattern finds the headings of an HTML document and
+	// artifactMarkdownHeadingPattern those of a markdown one.
+	artifactHTMLHeadingPattern     = regexp.MustCompile(`(?is)<h[1-6]\b[^>]*>(.*?)</h[1-6]\s*>`)
+	artifactMarkdownHeadingPattern = regexp.MustCompile(`(?m)^#{1,6}[ \t]+(.+?)[ \t#]*$`)
+	artifactHeadingTagPattern      = regexp.MustCompile(`(?s)<[^>]*>`)
+	// artifactDecisionHeadingPattern matches a heading that asks the reader to
+	// decide: "Decisions", "Decisões pendentes", "Open questions", "Perguntas
+	// para você", "Preciso que você decida"... It is a hint for the
+	// publisher, never a reason to refuse or to make a card.
+	artifactDecisionHeadingPattern = regexp.MustCompile(`(?i)\b(decis(?:ion|ions|ão|ões|oes|ao)|pend[êe]ncias?|perguntas?|open questions?|questions? for you|to decide|para decidir|precis[oa] que voc[êe]|aprova[çc][ãa]o)\b`)
+)
+
+// artifactUndeclaredDecisions returns the first heading that looks like
+// decisions for the reader in a document that declares no question, or "".
+// Only declared questions become a decision card, so the publisher is told
+// to declare them (or to ask with ask_decision).
+func artifactUndeclaredDecisions(format, content string, declared int) string {
+	if declared > 0 {
+		return ""
+	}
+	var headings [][]string
+	if format == "markdown" {
+		headings = artifactMarkdownHeadingPattern.FindAllStringSubmatch(content, 200)
+	} else {
+		headings = artifactHTMLHeadingPattern.FindAllStringSubmatch(content, 200)
+	}
+	for _, match := range headings {
+		text := strings.Join(strings.Fields(html.UnescapeString(artifactHeadingTagPattern.ReplaceAllString(match[1], " "))), " ")
+		if text == "" || utf8.RuneCountInString(text) > 160 {
+			continue
+		}
+		if artifactDecisionHeadingPattern.MatchString(text) {
+			return text
+		}
+	}
+	return ""
 }

@@ -707,3 +707,28 @@ func (s *DecisionService) CancelStaleBySource(ctx context.Context, owner Decisio
 	}
 	return nil
 }
+
+// CancelOpenByKey cancels the open cards of an owner with one dedupe key.
+// The artifact monitor uses it when an artifact no longer has questions
+// waiting for the person.
+func (s *DecisionService) CancelOpenByKey(ctx context.Context, owner DecisionOwner, dedupeKey, reason string, authorization ActionAuthorization) error {
+	if strings.TrimSpace(dedupeKey) == "" {
+		return nil
+	}
+	cards, err := s.store.ListDecisionCards(ctx, database.DecisionCardFilter{
+		Statuses: decisionOpenStatuses, OwnerType: owner.Type, OwnerID: owner.ID,
+	})
+	if err != nil {
+		return err
+	}
+	for _, card := range cards {
+		if card.DedupeKey != dedupeKey {
+			continue
+		}
+		if _, err := s.cancel(ctx, CancelDecisionCommand{Ref: DecisionRef{ID: card.ID}, Reason: reason, Authorization: authorization}, &owner); err != nil &&
+			!ErrorIsKind(err, ErrorConflict) && !ErrorIsKind(err, ErrorNotFound) {
+			return err
+		}
+	}
+	return nil
+}

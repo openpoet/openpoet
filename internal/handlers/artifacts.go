@@ -93,6 +93,9 @@ func (a *API) artifactPublishResponse(ctx context.Context, result application.Ar
 	if result.DryRun {
 		response["dry_run"] = true
 	}
+	if result.UndeclaredDecisions != "" {
+		response["undeclared_decisions"] = result.UndeclaredDecisions
+	}
 	if result.Duplicate {
 		response["duplicate"] = true
 	}
@@ -670,6 +673,16 @@ func (n platformArtifactNotifier) ArtifactPublished(_ context.Context, artifact 
 		update["task_id"] = *artifact.TaskID
 	}
 	n.api.hub.BroadcastArtifactUpdated(update)
+	n.syncDecision(artifact)
+}
+
+// syncDecision brings the decision queue in step with the questions the
+// artifact asks, off the request that published or answered it.
+func (n platformArtifactNotifier) syncDecision(artifact application.ArtifactView) {
+	if n.api == nil || artifact.SessionID == "" {
+		return
+	}
+	go n.api.syncArtifactDecision(context.Background(), artifact)
 }
 
 func (n platformArtifactNotifier) ArtifactAnnotationsChanged(_ context.Context, artifact application.ArtifactView) {
@@ -681,6 +694,7 @@ func (n platformArtifactNotifier) ArtifactAnnotationsChanged(_ context.Context, 
 		update["project_id"] = *artifact.ProjectID
 	}
 	n.api.hub.BroadcastArtifactAnnotationsChanged(update)
+	n.syncDecision(artifact)
 }
 
 // artifactContentSecurityPolicy is sent with every rendered artifact. The HTML

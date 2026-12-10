@@ -531,7 +531,8 @@ func AllToolDefs() []ToolDef {
 		// ──── Decision queue (questions for the person, one card at a time) ────
 		{
 			Name: "ask_decision",
-			Description: "Put a question to the person through OpenPoet's decision queue instead of waiting in the terminal. The card waits in a queue ordered by urgency, deadline and effort, and the person answers it in the web or mobile app (or another channel) when it reaches the desk. " +
+			Description: "Put a question to the person through OpenPoet's decision queue instead of waiting in the terminal. " +
+				"Use it for EVERYTHING that depends on the account owner's answer (approving a plan, choosing between options, an OK to deploy, a doubt): never ask them only in the chat or at the end of a turn. The card waits in a queue ordered by urgency, deadline and effort, and the person answers it in the web or mobile app (or another channel) when it reaches the desk. " +
 				"Ask ONE short question with self-contained context (40-700 characters: what is at stake, what you found, what each option implies), so it can be answered without opening anything else. " +
 				"The answer comes back to this session as a message starting with \"[OpenPoet decision D-N answered]\" while it runs; if this session was stopped, read it with get_decision. " +
 				"The answer authorizes only what the card asked (say it in authorizes), nothing more. Use urgency now only when the deadline is within 24 hours or work is blocked (blocked). " +

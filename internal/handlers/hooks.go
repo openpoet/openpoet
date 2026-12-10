@@ -112,6 +112,11 @@ type HookHandler struct {
 	// PreToolUse/PostToolUse/PostToolUseFailure (tool_input intact) and Stop.
 	// Implementations must only enqueue — this runs on the hook response path.
 	OnToolEvent func(sessionID, eventName string, hookEvent map[string]interface{})
+	// OnTurnBoundary is told where a turn ends (Stop, with the agent's last
+	// message already masked) and where the next one starts
+	// (UserPromptSubmit). The decision queue uses it to catch a turn that
+	// ends asking the person something without a card. It must not block.
+	OnTurnBoundary func(sessionID, eventName string, hookEvent map[string]interface{})
 
 	// OnAttention reports a question parked here for a backend whose terminal
 	// never paints it (Codex app-server), where the PTY attention sentinel
@@ -1443,6 +1448,10 @@ func (h *HookHandler) applyHookEvent(sessionID, backend string, hookEvent map[st
 		case "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop":
 			h.OnToolEvent(sessionID, eventName, hookEvent)
 		}
+	}
+
+	if h.OnTurnBoundary != nil && (eventName == "Stop" || eventName == "UserPromptSubmit") {
+		h.OnTurnBoundary(sessionID, eventName, hookEvent)
 	}
 
 	// Debounced activity tracking (max once per 30 seconds per session)

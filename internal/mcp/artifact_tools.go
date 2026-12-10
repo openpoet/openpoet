@@ -58,8 +58,11 @@ type artifactPublishToolResult struct {
 	// Format is the format of the published version: "html" or "markdown".
 	Format string `json:"format"`
 	// Questions is how many questions the published version declares.
-	Questions int              `json:"questions"`
-	Artifact  artifactToolView `json:"artifact"`
+	Questions int `json:"questions"`
+	// UndeclaredDecisions is the heading of a section that looks like
+	// decisions in a version that declares no question.
+	UndeclaredDecisions string           `json:"undeclared_decisions"`
+	Artifact            artifactToolView `json:"artifact"`
 	// SizeBytes and SHA256 are the exact size and hash of the stored HTML.
 	SizeBytes int64  `json:"size_bytes"`
 	SHA256    string `json:"sha256"`
@@ -495,7 +498,7 @@ func FormatArtifactPublished(body []byte, toolPrefix string) string {
 		"To change it, call %spatch_artifact (a few replacements) or %supdate_artifact (%s) with artifact_id %s and base_version %d. Internal link: %s%s%s",
 		result.ID, result.Version, artifactIntegrity(result), artifactSourceNote(result.SourcePath), artifactContentNoun(result.Format),
 		toolPrefix, toolPrefix, page, result.ID, result.Version, result.Link,
-		ShareableLinkNote(result.URL, toolPrefix), artifactQuestionsNote(result.Questions, toolPrefix)+artifactRedactionNote(result))
+		ShareableLinkNote(result.URL, toolPrefix), artifactQuestionsNote(result.Questions, toolPrefix)+artifactDecisionsNote(result.UndeclaredDecisions, toolPrefix)+artifactRedactionNote(result))
 }
 
 // formatArtifactDryRun describes what a publish would have done.
@@ -516,7 +519,7 @@ func formatArtifactDryRun(result artifactPublishToolResult, toolPrefix string) s
 		masking = artifactRedactionNote(result)
 	}
 	return fmt.Sprintf("Dry run, nothing was published. The document is accepted: %s, stored as %s, sha256 %s.%s%s%s",
-		outcome, formatArtifactSize(result.SizeBytes), result.SHA256, patched, artifactQuestionsNote(result.Questions, toolPrefix), masking)
+		outcome, formatArtifactSize(result.SizeBytes), result.SHA256, patched, artifactQuestionsNote(result.Questions, toolPrefix)+artifactDecisionsNote(result.UndeclaredDecisions, toolPrefix), masking)
 }
 
 // artifactIntegrity states the exact size and hash of the stored HTML of a
@@ -553,6 +556,18 @@ func artifactQuestionsNote(questions int, toolPrefix string) string {
 	return fmt.Sprintf(" %d question(s) declared: the user answers them in the viewer, and each answer reaches you as an annotation (%slist_artifact_annotations).", questions, toolPrefix)
 }
 
+// artifactDecisionsNote warns the publisher that a section looks like
+// decisions for the person but the version declares no question, so nothing
+// reaches the decision queue.
+func artifactDecisionsNote(heading, toolPrefix string) string {
+	if heading == "" {
+		return ""
+	}
+	return fmt.Sprintf(" WARNING: the section %q looks like decisions for the user, but this version declares no question, so they reach nobody: "+
+		"the user decides only through the decision queue. Declare them as questions (openpoet-questions block: open questions become a decision card linked to this artifact), "+
+		"or ask with %sask_decision. If the section only reports decisions already made, ignore this.", oneLine(heading, 160), toolPrefix)
+}
+
 // ShareableLinkNote tells the agent which link may leave the app. The internal
 // link is a path the OpenPoet UI understands; the shareable one is that path on
 // the instance's public address, which only the server knows. toolPrefix is
@@ -585,7 +600,7 @@ func FormatArtifactUpdated(body []byte, openAnnotations int, toolPrefix string) 
 	}
 	message := fmt.Sprintf("Artifact %s is now at version %d (%s).%s%s The user's open viewer is offered the new version.%s%s%s",
 		result.ID, result.Version, artifactIntegrity(result), patched, artifactSourceNote(result.SourcePath),
-		artifactQuestionsNote(result.Questions, toolPrefix), artifactRedactionNote(result), links)
+		artifactQuestionsNote(result.Questions, toolPrefix)+artifactDecisionsNote(result.UndeclaredDecisions, toolPrefix), artifactRedactionNote(result), links)
 	if openAnnotations > 0 {
 		message += fmt.Sprintf(" %d annotation(s) are still open: resolve the ones this version addresses with %sresolve_artifact_annotation.", openAnnotations, toolPrefix)
 	}

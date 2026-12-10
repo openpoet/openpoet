@@ -171,14 +171,39 @@ says so to the person.
 The card is then answered as usual and its `decision.answered` is unchanged.
 
 
+## Every decision for the person is a card
+
+Anything an agent session needs from the account owner (approving a plan,
+choosing between options, an OK to deploy, a doubt) reaches them as a card.
+The chat only informs. Sessions are told so in the managed instruction block
+(`docs-steering`, written to every backend's instruction file), and OpenPoet
+makes the cards itself where it can see the question:
+
+| Where the question is | What OpenPoet does | Setting |
+|---|---|---|
+| The agent asks with the MCP tool `ask_decision` | The session's card, as asked. | — |
+| `AskUserQuestion` or a plan approval (ExitPlanMode) | A card at once. Several questions or a multi-select become one open card that lists them; its text answers them all. | `decisions_session_prompts` |
+| A routine prompt: workspace trust, bypass-permissions, a tool permission, a y/n confirmation, any other menu | Nothing while the automation operator has time to answer it. A card only when it is still unanswered after the grace period, or when the operator escalates it with `sessions.escalate_prompt`. | `decisions_prompt_grace_seconds` (default 60) |
+| An artifact the session publishes with declared questions (`openpoet-questions`) | One card per artifact (`dedupe_key` `artifact:<id>`, `artifact_id` set) with "Approve as it is" and "I answered in the artifact". It is cancelled when every choice is answered in the artifact, and not asked again for the same questions once answered. Free-text questions count only when the page has no choice. | `decisions_artifact_questions` |
+| An artifact with a section that looks like decisions ("Decisões", "Open questions"...) but no declared question | No card: the publish result carries `undeclared_decisions` and the tools warn the agent. | — |
+| A turn that ends asking the person something in the chat, with no card in that turn | `observe` (default): logged only. `enforce`: an open card (`dedupe_key` `turn:<session>`) when nobody answered within the grace period; a new prompt in the session cancels it. Only the last paragraph counts, code and quotes are ignored, and a message that names a card (D-N) is not a question. | `decisions_turn_questions` (`observe`, `enforce`, `off`) |
+
+Every setting also takes a per-project form, `<setting>:<project id>`, and
+`off` turns a source off. The decision tools are always allowed in a session,
+whatever the tool policy says, so every session can ask.
+
 Agent sessions use the MCP tools `ask_decision`, `list_decisions`,
 `get_decision`, `update_decision` and `cancel_decision`. When a card owned by
 a session is answered, OpenPoet types one line with the answer into the
-session. A session's own pending question (a single question with 2 to 5
-options, or a free-text one) also becomes a card. Answering that card answers
-the question in the session. The `decisions_session_prompts` setting turns
-this off globally (`off`), and `decisions_session_prompts:<project id>` turns
-it off for one project.
+session. Answering a card made from the session's pending question answers
+that question in the session.
+
+The operator escalates a routine prompt that only the owner can answer:
+
+```json
+{"command_id": "…", "idempotency_key": "…", "capability": "sessions.escalate_prompt",
+ "target": {"id": "<session id>"}, "payload": {"question_id": "t_…", "urgency": "now"}}
+```
 
 ## Notifications
 

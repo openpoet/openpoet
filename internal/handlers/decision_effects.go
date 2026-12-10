@@ -25,7 +25,43 @@ const (
 	// for one project. Both default to on.
 	decisionPromptsSetting = "decisions_session_prompts"
 	decisionDeliveryWait   = 30 * time.Second
+	// decisionPromptGraceSetting holds, in seconds, how long a routine prompt
+	// (workspace trust, a tool permission, a y/n confirmation, any other
+	// menu) may stay unanswered before it becomes a card. Those prompts are
+	// answered by the automation operator; a card is for what nobody
+	// answered. The default is decisionPromptGraceDefault.
+	decisionPromptGraceSetting = "decisions_prompt_grace_seconds"
+	decisionPromptGraceDefault = 60 * time.Second
 )
+
+// decisionPromptIsOwners reports whether a pending question is, by its
+// nature, the person's to answer: the agent's own question (AskUserQuestion)
+// and a plan to approve. Those become a card at once; every other prompt is
+// routine and becomes a card only when nobody answered it within the grace
+// period, or when the operator escalates it.
+func decisionPromptIsOwners(q *sessionprompt.Question) bool {
+	if q == nil {
+		return false
+	}
+	switch q.Kind {
+	case sessionprompt.KindAskUserQuestion, sessionprompt.KindPlanApproval:
+		return true
+	}
+	return false
+}
+
+// decisionPromptGrace is how long a routine prompt waits for the operator
+// before it becomes a card.
+func (a *API) decisionPromptGrace(ctx context.Context) time.Duration {
+	if a.db == nil {
+		return decisionPromptGraceDefault
+	}
+	value, _ := a.db.GetSetting(ctx, decisionPromptGraceSetting)
+	if seconds, err := strconv.Atoi(strings.TrimSpace(value)); err == nil && seconds >= 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	return decisionPromptGraceDefault
+}
 
 // decisionSessionInput types a line into a running session.
 type decisionSessionInput interface {
@@ -227,13 +263,16 @@ func truncateRunes(value string, limit int) string {
 // multi-select, more than five options or a single one).
 func decisionPromptCard(session *database.Session, projectName string, q *sessionprompt.Question) (application.CreateDecisionCommand, bool) {
 	text, options := q.Text, q.Options
-	if len(q.Questions) > 1 {
-		return application.CreateDecisionCommand{}, false
-	}
-	if len(q.Questions) == 1 {
-		if q.Questions[0].MultiSelect {
+	grouped := ""
+	if len(q.Questions) > 1 || (len(q.Questions) == 1 && q.Questions[0].MultiSelect) {
+		// Several questions at once, or a multi-select: one open card that
+		// lists them; the person answers them all in its text.
+		if !q.AcceptsText {
 			return application.CreateDecisionCommand{}, false
 		}
+		text, options = decisionPromptGroupedTitle(q), nil
+		grouped = decisionPromptGroupedContext(q)
+	} else if len(q.Questions) == 1 {
 		text, options = q.Questions[0].Text, q.Questions[0].Options
 	}
 	text = oneLine(text)
@@ -242,6 +281,8 @@ func decisionPromptCard(session *database.Session, projectName string, q *sessio
 	}
 	kind := "choice"
 	switch {
+	case grouped != "":
+		kind = "open"
 	case len(options) >= 2 && len(options) <= 5:
 	case len(options) == 0 && q.AcceptsText:
 		kind = "open"
@@ -277,6 +318,10 @@ func decisionPromptCard(session *database.Session, projectName string, q *sessio
 		context.WriteString(text)
 		context.WriteString("\n\n")
 	}
+	if grouped != "" {
+		context.WriteString(grouped)
+		context.WriteString("\n\n")
+	}
 	fmt.Fprintf(&context, "Session %q", name)
 	if projectName != "" {
 		fmt.Fprintf(&context, " in project %q", projectName)
@@ -292,6 +337,39 @@ func decisionPromptCard(session *database.Session, projectName string, q *sessio
 	}
 	command.Context = truncateRunes(context.String(), 700)
 	return command, true
+}
+
+// decisionPromptGroupedTitle is the question of the one card made from a
+// prompt that asks several questions, or a multi-select.
+func decisionPromptGroupedTitle(q *sessionprompt.Question) string {
+	if len(q.Questions) == 1 {
+		return q.Questions[0].Text + " (choose one or more)"
+	}
+	return fmt.Sprintf("The session asks %d questions: answer them all in the text", len(q.Questions))
+}
+
+// decisionPromptGroupedContext lists the questions of a grouped prompt and
+// their options, one per line, so the card can be answered without the
+// terminal.
+func decisionPromptGroupedContext(q *sessionprompt.Question) string {
+	var sb strings.Builder
+	for i, sub := range q.Questions {
+		if i > 0 {
+			sb.WriteString("\n")
+		}
+		if len(q.Questions) > 1 {
+			fmt.Fprintf(&sb, "%d. ", i+1)
+		}
+		sb.WriteString(oneLine(sub.Text))
+		if len(sub.Options) > 0 {
+			labels := make([]string, 0, len(sub.Options))
+			for _, option := range sub.Options {
+				labels = append(labels, oneLine(option.Label))
+			}
+			fmt.Fprintf(&sb, " [%s]", strings.Join(labels, " / "))
+		}
+	}
+	return sb.String()
 }
 
 // decisionPromptTakesContextRequest reports whether a pending question can
@@ -314,16 +392,43 @@ func decisionPromptTakesContextRequest(q *sessionprompt.Question) bool {
 // the question id), and the cards of questions that went away are cancelled.
 // q is nil when the session has no pending question or stopped.
 func (a *API) syncDecisionPrompt(ctx context.Context, sessionID string, q *sessionprompt.Question) {
-	a.syncDecisionPromptState(ctx, sessionID, q, false)
+	a.syncDecisionPromptState(ctx, sessionID, q, false, true)
 }
 
 // syncDecisionPromptState is syncDecisionPrompt for a session that may still
 // be running: then a card waiting for context the person asked for is kept,
-// and the session's next question brings that same card back.
-func (a *API) syncDecisionPromptState(ctx context.Context, sessionID string, q *sessionprompt.Question, running bool) {
+// and the session's next question brings that same card back. create false
+// only cancels the cards of questions that went away: a routine prompt waits
+// for the operator before it becomes a card (decisionPromptIsOwners).
+func (a *API) syncDecisionPromptState(ctx context.Context, sessionID string, q *sessionprompt.Question, running, create bool) {
+	a.ensureDecisionPromptCard(ctx, sessionID, q, running, create, "")
+}
+
+// decisionPromptEscalator sends a session's pending question to the
+// decision queue at once, for sessions.escalate_prompt.
+type decisionPromptEscalator struct{ api *API }
+
+func (e decisionPromptEscalator) EscalateQuestion(ctx context.Context, sessionID string, q *sessionprompt.Question, urgency string) (*application.DecisionCardView, error) {
+	card := e.api.ensureDecisionPromptCard(ctx, sessionID, q, true, true, urgency)
+	if card != nil {
+		e.api.escalatedPrompts.Store(q.ID, true)
+	}
+	return card, nil
+}
+
+// decisionPromptEscalated reports whether an operator already sent this
+// question to the decision queue.
+func (a *API) decisionPromptEscalated(questionID string) bool {
+	_, ok := a.escalatedPrompts.Load(questionID)
+	return ok
+}
+
+// ensureDecisionPromptCard is syncDecisionPromptState returning the card of
+// q when one was created, updated or brought back.
+func (a *API) ensureDecisionPromptCard(ctx context.Context, sessionID string, q *sessionprompt.Question, running, create bool, urgency string) *application.DecisionCardView {
 	services, ok := a.platformApplicationServices()
 	if !ok || services.Collaboration.Decisions == nil {
-		return
+		return nil
 	}
 	decisions := services.Collaboration.Decisions
 	system := application.ActionAuthorization{Actor: application.Actor{Type: "system", ID: "session-question-monitor"}, Reason: "session question monitor"}
@@ -335,15 +440,15 @@ func (a *API) syncDecisionPromptState(ctx context.Context, sessionID string, q *
 	if err := decisions.CancelStaleBySource(ctx, owner, decisionPromptSource, keep, "the session's question was answered or went away", running, system); err != nil {
 		log.Printf("[decisions] cancelling the prompt cards of session %s failed: %v", sessionID, err)
 	}
-	if q == nil || a.db == nil {
-		return
+	if q == nil || a.db == nil || !create {
+		return nil
 	}
 	session, err := a.db.GetSession(ctx, sessionID)
 	if err != nil || session == nil {
-		return
+		return nil
 	}
 	if !a.decisionPromptsEnabled(ctx, session.ProjectID) {
-		return
+		return nil
 	}
 	projectName := ""
 	if project, err := a.db.GetProject(ctx, session.ProjectID); err == nil && project != nil {
@@ -351,17 +456,26 @@ func (a *API) syncDecisionPromptState(ctx context.Context, sessionID string, q *
 	}
 	command, fits := decisionPromptCard(session, projectName, q)
 	if !fits {
-		return
+		return nil
 	}
 	command.Authorization = system
+	if urgency != "" {
+		command.Urgency = urgency
+		if urgency == "now" {
+			command.Blocks = "the session is stopped on this prompt"
+		}
+	}
 	if returned, err := decisions.ReturnWithQuestion(ctx, command); err != nil {
 		log.Printf("[decisions] the new question of session %s did not bring its card back: %v", sessionID, err)
 	} else if returned {
-		return
+		return nil
 	}
-	if _, err := decisions.Create(ctx, command); err != nil {
+	result, err := decisions.Create(ctx, command)
+	if err != nil {
 		log.Printf("[decisions] the pending question of session %s did not become a card: %v", sessionID, err)
+		return nil
 	}
+	return &result.Card
 }
 
 func (a *API) decisionPromptsEnabled(ctx context.Context, projectID int64) bool {

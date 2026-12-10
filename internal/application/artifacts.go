@@ -122,6 +122,11 @@ type ArtifactPublishResult struct {
 	// Questions is how many questions the published version declares for the
 	// reader to answer.
 	Questions int `json:"questions"`
+	// UndeclaredDecisions names the heading of a section that looks like
+	// decisions for the reader ("Decisions", "Decisões", "Open questions"...)
+	// in a version that declares no question: the decisions in it reach
+	// nobody, because only declared questions become a decision card.
+	UndeclaredDecisions string `json:"undeclared_decisions,omitempty"`
 	// SizeBytes and SHA256 describe the HTML of that version exactly as it is
 	// stored, so the publisher can compare them with what it sent. The stored
 	// HTML is the input byte for byte unless Redacted is set.
@@ -313,6 +318,7 @@ func (s *ArtifactService) Create(ctx context.Context, command CreateArtifactComm
 		return ArtifactPublishResult{}, validationError("invalid_session_id", "Session ID exceeds its bounded limit")
 	}
 	stored := ArtifactPublishResult{Version: 1, Format: format, Questions: len(questions), SizeBytes: int64(len(content)), SHA256: artifactContentHash(content)}
+	stored.UndeclaredDecisions = artifactUndeclaredDecisions(format, content, len(questions))
 	stored.setRedactions(redactions)
 	if command.DryRun {
 		stored.DryRun = true
@@ -468,6 +474,7 @@ func (s *ArtifactService) Update(ctx context.Context, command UpdateArtifactComm
 		return ArtifactPublishResult{}, validationError("invalid_session_id", "Session ID exceeds its bounded limit")
 	}
 	result := ArtifactPublishResult{Format: format, Questions: len(questions), SizeBytes: int64(len(content)), SHA256: artifactContentHash(content)}
+	result.UndeclaredDecisions = artifactUndeclaredDecisions(format, content, len(questions))
 	result.setRedactions(redactions)
 	if command.DryRun {
 		return s.updateDryRun(ctx, id, command.BaseVersion, result)

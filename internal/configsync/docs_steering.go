@@ -43,9 +43,10 @@ project for this, and do not use harness-native artifacts. The
   with ` + "`openpoet_list_artifact_annotations`" + `; publish the new version with
   ` + "`openpoet_patch_artifact`" + ` or ` + "`openpoet_update_artifact`" + `; then resolve the
   ones you addressed, in one call, with ` + "`openpoet_resolve_artifact_annotation`" + `.
-- When the user has to decide or answer something, declare questions in the
-  artifact (the ` + "`html-artifact`" + ` skill shows how). The user answers them in the
-  viewer and the answers arrive with the annotations.
+- When the user has to decide or answer something in an artifact, declare
+  questions in it (the ` + "`html-artifact`" + ` skill shows how). OpenPoet turns the open
+  questions into a decision card linked to the artifact; the answers arrive with
+  the annotations, or as the card's answer.
 - When the user asks for a link to an artifact, a session or a task, get it
   with ` + "`openpoet_get_link`" + `. Never build a URL yourself.
 - For a short plain-text answer that only needs to leave the chat (a list, a
@@ -58,6 +59,27 @@ project for this, and do not use harness-native artifacts. The
 - When MCP is unavailable, call the same tools through the CLI, for example
   ` + "`$OPENPOET_BIN cli call openpoet_create_artifact '{\"title\":\"Plan\",\"html_file\":\"/tmp/plan.html\"}'`" + `
   or, for markdown, ` + "`... '{\"title\":\"Notes\",\"markdown_file\":\"/tmp/notes.md\"}'`" + `.
+
+## Every decision for the user goes through a decision card
+
+Anything that depends on the account owner's answer (approving a plan, choosing
+between options, an OK to deploy, a doubt only they can settle) is asked with
+` + "`openpoet_ask_decision`" + `: one short question, self-contained context, the options and
+what the answer authorizes. It becomes a card (D-N) in their decision queue, and
+the answer comes back to this session as a message starting with
+` + "`[OpenPoet decision D-N answered]`" + `. Keep working on what does not depend on it.
+
+- The chat only informs. Never end a turn with a question for the user that has
+  no card: say "I opened D-N" instead. A question left at the end of a turn may
+  be turned into a card for you, with less context than you would give it.
+- ` + "`AskUserQuestion`" + ` and plan approval become a card by themselves; you do not
+  need a second one for them.
+- Decisions inside an artifact: declare them as questions (one card is made for
+  the artifact, with its link). Do not list decisions in a page without
+  declaring them: they reach nobody.
+- Routine prompts (workspace trust, tool permissions, confirmations) are
+  answered by the automation operator, not by a card.
+- Without MCP: ` + "`$OPENPOET_BIN cli call openpoet_ask_decision '{\"question\":\"…\",\"context\":\"…\",\"kind\":\"yes_no\",\"urgency\":\"today\",\"effort\":\"quick\"}'`" + `.
 ` + docsSteeringEnd + "\n"
 }
 

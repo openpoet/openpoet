@@ -51,8 +51,9 @@ const (
 	// The decision queue added decisions.get/list/desk (reads) and
 	// decisions.create/update/cancel/next/open/snooze/answer/complement
 	// (mutations): +11 capabilities, +8 mutations, +3 reads.
-	expectedPlatformCapabilities = 213
-	expectedPlatformMutations    = 142
+	// sessions.escalate_prompt (mutation): +1 capability, +1 mutation.
+	expectedPlatformCapabilities = 214
+	expectedPlatformMutations    = 143
 	expectedPlatformReads        = 71
 )
 
@@ -146,6 +147,7 @@ func (a *API) ConfigurePlatformServices(services PlatformServices) error {
 	)
 	sessionQuestions := application.NewSessionQuestionService(services.DB, questions, effects)
 	sessionQuestions.SetInputRecorder(services.HookHandler)
+	sessionQuestions.SetEscalator(decisionPromptEscalator{api: a})
 	sessionService.SetTurnReconciliation(platformSessionEventReader{handler: services.StructuredView}, sessionQuestions)
 	execution := automation.ExecutionPlatformServices{
 		Sessions:           sessionService,

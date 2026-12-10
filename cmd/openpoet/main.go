@@ -480,6 +480,9 @@ func main() {
 	coord.LastInput = hookHandler.LastSessionInput
 	coord.Start()
 	hookHandler.OnToolEvent = coord.OnHookEvent
+	// A turn that ends asking the person something without a card becomes
+	// one (decisions_turn_questions: observe by default).
+	hookHandler.OnTurnBoundary = api.ObserveTurnBoundary
 	hookHandler.OnAttention = coord.RecordAttention
 	sessionMgr.OnSessionAttention = coord.RecordAttention
 	// Phase 3: the radar's first synchronous hand — deny a write permission

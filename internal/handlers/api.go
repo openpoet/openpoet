@@ -123,6 +123,13 @@ type API struct {
 	hookHandler  *HookHandler
 	// questionMonitorOnce starts the awaiting_input event monitor once.
 	questionMonitorOnce sync.Once
+	// escalatedPrompts holds the ids of the session questions an operator
+	// sent to the decision queue (sessions.escalate_prompt), so the monitor
+	// does not make their card again with the default urgency.
+	escalatedPrompts sync.Map
+	// turnQuestions follows turn boundaries for the cards of turns that end
+	// asking the person something (ObserveTurnBoundary).
+	turnQuestions turnQuestionTracker
 	// decisionWakerOnce starts the decision queue's snooze clock once.
 	decisionWakerOnce    sync.Once
 	aiHandler            *AIHandler

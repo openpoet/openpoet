@@ -178,6 +178,13 @@ build your own radios, checkboxes or text boxes for it, and do not tell the
 user to "annotate the option": a choice made inside the page is lost when the
 page reloads and never reaches you.
 
+Declared questions are also how the decision reaches the user: while some wait
+for an answer, OpenPoet keeps one decision card (D-N) in the user's queue that
+links to the artifact, with "Approve as it is" and "I answered in the
+artifact", and cancels it when every choice is answered. A section that lists
+decisions without declaring them reaches nobody (the publish result warns about
+it): declare them, or ask with ` + "`openpoet_ask_decision`" + `.
+
 1. **Declare every question once**, in a data block. OpenPoet reads it when you
    publish; a malformed block refuses the publish and says what is wrong.
 
