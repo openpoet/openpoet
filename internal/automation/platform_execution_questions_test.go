@@ -139,3 +139,51 @@ func TestAnswerPromptIsDescribedInDiscovery(t *testing.T) {
 	}
 	t.Fatal("sessions.answer_prompt is not registered")
 }
+
+type escalatorForTest struct {
+	calls   int
+	urgency string
+}
+
+func (e *escalatorForTest) EscalateQuestion(_ context.Context, sessionID string, q *sessionprompt.Question, urgency string) (*application.DecisionCardView, error) {
+	e.calls++
+	e.urgency = urgency
+	return &application.DecisionCardView{Ref: "D-7", Question: q.Text, Urgency: urgency}, nil
+}
+
+func TestSessionsEscalatePromptSendsThePendingQuestionToTheDecisionQueue(t *testing.T) {
+	session := &database.Session{ID: "s1", ProjectID: 12, Status: "running"}
+	port := &questionPort{question: &sessionprompt.Question{
+		ID: "h_perm", Source: sessionprompt.SourceHook, Kind: sessionprompt.KindToolPermission, Text: "The agent wants to use Bash",
+		AcceptsText: true, Options: []sessionprompt.Option{{Index: 1, Label: "Allow", GrantsPermission: true}, {Index: 3, Label: "Deny"}},
+	}}
+	queries := questionSessionQueries{session: session}
+	service := application.NewSessionQuestionService(queries, port, nil)
+	escalator := &escalatorForTest{}
+	service.SetEscalator(escalator)
+	executor := &sessionPlatformExecutor{questions: service, queries: queries, runtime: questionRuntime{running: true}}
+
+	if _, err := runSessionCommand(t, executor, "sessions.escalate_prompt", `{"id":"s1"}`, `{"question_id":"h_old"}`, nil); err == nil {
+		t.Fatal("escalating a question that is no longer pending must fail")
+	}
+	if _, err := runSessionCommand(t, executor, "sessions.escalate_prompt", `{"id":"s1"}`, `{"question_id":"h_perm","urgency":"soon"}`, nil); err == nil {
+		t.Fatal("an unknown urgency must be refused")
+	}
+	if _, err := runSessionCommand(t, executor, "sessions.escalate_prompt", `{"id":"s1"}`, `{"question_id":"h_perm"}`, &ProjectScopeSet{Allowed: map[int64]bool{47: true}}); err == nil {
+		t.Fatal("a client limited to other projects must not escalate this session's question")
+	}
+	if escalator.calls != 0 {
+		t.Fatalf("refused commands escalated %d times", escalator.calls)
+	}
+	result, err := runSessionCommand(t, executor, "sessions.escalate_prompt", `{"id":"s1"}`, `{"question_id":"h_perm","urgency":"now"}`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := result.(map[string]any)["card"].(*application.DecisionCardView)
+	if escalator.calls != 1 || escalator.urgency != "now" || card.Ref != "D-7" {
+		t.Fatalf("escalation = %d calls, urgency %q, card %+v", escalator.calls, escalator.urgency, card)
+	}
+	if len(port.answers) != 0 {
+		t.Fatal("escalating must not answer the question")
+	}
+}

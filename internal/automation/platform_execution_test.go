@@ -234,8 +234,8 @@ func executionPlatformActor(definitions []PlatformCapabilityDefinition) Actor {
 
 func TestExecutionPlatformRegistersCompleteUniqueSurface(t *testing.T) {
 	definitions := executionPlatformDefinitionsForTest()
-	if len(definitions) != 69 {
-		t.Fatalf("execution surface has %d capabilities, want 69", len(definitions))
+	if len(definitions) != 70 {
+		t.Fatalf("execution surface has %d capabilities, want 70", len(definitions))
 	}
 	seen := make(map[application.CapabilityName]struct{}, len(definitions))
 	for _, definition := range definitions {
@@ -245,11 +245,11 @@ func TestExecutionPlatformRegistersCompleteUniqueSurface(t *testing.T) {
 		seen[definition.Name] = struct{}{}
 	}
 	capabilities, registry := executionPlatformTestRegistry(t, &executionPlatformFakePorts{})
-	if got := len(capabilities.List()); got != 69 {
-		t.Fatalf("application registry has %d execution capabilities, want 69", got)
+	if got := len(capabilities.List()); got != 70 {
+		t.Fatalf("application registry has %d execution capabilities, want 70", got)
 	}
-	if got := len(registry.ListForActor(executionPlatformActor(definitions))); got != 69 {
-		t.Fatalf("platform discovery has %d execution capabilities, want 69", got)
+	if got := len(registry.ListForActor(executionPlatformActor(definitions))); got != 70 {
+		t.Fatalf("platform discovery has %d execution capabilities, want 70", got)
 	}
 }
 
@@ -402,6 +402,7 @@ func executionDryRunCases() []executionDryRunCase {
 		{name: "automation.commands.get", target: `{}`, payload: `{"idempotency_key":"k1"}`},
 		{name: "sessions.create", target: `{"project_id":1}`, payload: `{"environment":{"API_KEY":"session-secret"}}`, secretText: []string{"session-secret"}},
 		{name: "sessions.answer_prompt", target: `{"id":"s1"}`, payload: `{"question_id":"t_1","option":1,"text":"answer-secret"}`, secretText: []string{"answer-secret"}},
+		{name: "sessions.escalate_prompt", target: `{"id":"s1"}`, payload: `{"question_id":"t_1","urgency":"today"}`},
 		{name: "sessions.stop", target: `{"id":"s1"}`, payload: `{}`},
 		{name: "sessions.close_completed", target: `{"id":"s1"}`, payload: `{}`},
 		{name: "sessions.isolate", target: `{"id":"s1"}`, payload: `{"reason":"contested write","briefing":"brief-secret"}`, secretText: []string{"brief-secret"}},
