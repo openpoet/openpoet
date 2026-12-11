@@ -110,6 +110,7 @@ var migrations = []Migration{
 	{Version: 90, Description: "devbox ports: the ports agents publish from their devbox container (devbox_port_publications: app, container, project, session, container and host port, relay mode)", Up: migrateV90},
 	{Version: 91, Description: "decision queue: cards that ask the human one question at a time (decision_cards: owner, question, context, kind, options, urgency, effort, due date, dedupe key, desk/queue status) and their answers and complements (decision_card_answers)", Up: migrateV91},
 	{Version: 92, Description: "decision queue: context requests (the person asks the owner for context; the card waits and comes back), skipping a card to the back of the deck, and the important flag (decision_cards: context_request*, context_delivery, context_received_at, context_return_by, context_reply, context_returned_at, context_return_reason, context_requestable, skip_count, skipped_at, skip_hold, important)", Up: migrateV92},
+	{Version: 93, Description: "artifacts: a declared question can be deferred or already decided, so it no longer waits for the person (artifact_questions.status)", Up: migrateV93},
 }
 
 // RunMigrations applies all pending migrations to the database.
@@ -2782,6 +2783,24 @@ func migrateV92(tx *sqlx.Tx) error {
 		if _, err := tx.Exec(stmt); err != nil {
 			return fmt.Errorf("migrateV92 failed: %w\nSQL: %s", err, stmt)
 		}
+	}
+	return nil
+}
+
+// migrateV93 adds the status a question declares: "open" (waits for the
+// person), "deferred" or "decided" (recorded in the document, waits for
+// nobody). The column is additive with a default, so a binary rolled back
+// keeps inserting and reading questions (it lists its columns explicitly).
+func migrateV93(tx *sqlx.Tx) error {
+	var present int
+	if err := tx.Get(&present, `SELECT COUNT(*) FROM pragma_table_info('artifact_questions') WHERE name = 'status'`); err != nil {
+		return fmt.Errorf("migrateV93 failed: %w", err)
+	}
+	if present > 0 {
+		return nil
+	}
+	if _, err := tx.Exec(`ALTER TABLE artifact_questions ADD COLUMN status TEXT NOT NULL DEFAULT 'open'`); err != nil {
+		return fmt.Errorf("migrateV93 failed: %w", err)
 	}
 	return nil
 }

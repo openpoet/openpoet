@@ -207,6 +207,10 @@ it): declare them, or ask with ` + "`openpoet_ask_decision`" + `.
    - Up to 200 questions and 30 options each; a prompt of up to 500 characters,
      a label of up to 300. ` + "`\"comment\": false`" + ` removes the comment box of a
      choice.
+   - A question the person put off, or that was settled elsewhere, stays
+     declared with ` + "`\"status\": \"deferred\"`" + ` or ` + "`\"status\": \"decided\"`" + `. Only an
+     open question waits for an answer and keeps a decision card; writing
+     "adiada" in the text alone leaves the question open.
 
 2. **Mark the elements.** They may be created by script. Use ` + "`<button>`" + ` for
    the options.

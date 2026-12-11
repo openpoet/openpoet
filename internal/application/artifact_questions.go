@@ -74,6 +74,22 @@ type ArtifactQuestionView struct {
 	Options []ArtifactQuestionOption `json:"options,omitempty"`
 	// Comment says whether a choice may come with a comment.
 	Comment bool `json:"comment"`
+	// Status is what the publisher declared: "" or "open" (waits for the
+	// person), "deferred" (put off on purpose) or "decided" (settled outside
+	// the artifact). Only an open question makes a decision card wait.
+	Status string `json:"status,omitempty"`
+}
+
+// Question statuses a publisher may declare.
+const (
+	ArtifactQuestionOpen     = "open"
+	ArtifactQuestionDeferred = "deferred"
+	ArtifactQuestionDecided  = "decided"
+)
+
+// waits reports whether the question still waits for the person.
+func (q ArtifactQuestionView) waits() bool {
+	return q.Status == "" || q.Status == ArtifactQuestionOpen
 }
 
 // ArtifactQuestionsView is the list of questions of one version.
@@ -163,6 +179,7 @@ func ParseArtifactQuestions(html string) ([]ArtifactQuestionView, error) {
 		Type    string                   `json:"type"`
 		Options []ArtifactQuestionOption `json:"options"`
 		Comment *bool                    `json:"comment"`
+		Status  string                   `json:"status"`
 	}
 	var raw []rawQuestion
 	body := strings.TrimSpace(blocks[0])
@@ -209,6 +226,13 @@ func ParseArtifactQuestions(html string) ([]ArtifactQuestionView, error) {
 			}
 		}
 		question := ArtifactQuestionView{ID: id, Prompt: prompt, Type: kind, Comment: item.Comment == nil || *item.Comment}
+		switch status := strings.ToLower(strings.TrimSpace(item.Status)); status {
+		case "", ArtifactQuestionOpen:
+		case ArtifactQuestionDeferred, ArtifactQuestionDecided:
+			question.Status = status
+		default:
+			return nil, invalidArtifactQuestions("question %q has the status %q; use \"open\", \"deferred\" or \"decided\"", id, item.Status)
+		}
 		switch kind {
 		case ArtifactQuestionText:
 			if len(item.Options) > 0 {
@@ -268,7 +292,7 @@ func artifactQuestionRows(questions []ArtifactQuestionView) ([]database.Artifact
 		}
 		rows = append(rows, database.ArtifactQuestion{
 			QuestionID: question.ID, Type: question.Type, Prompt: question.Prompt,
-			OptionsJSON: string(encoded), AllowComment: question.Comment,
+			OptionsJSON: string(encoded), AllowComment: question.Comment, Status: question.Status,
 		})
 	}
 	return rows, nil
@@ -276,6 +300,9 @@ func artifactQuestionRows(questions []ArtifactQuestionView) ([]database.Artifact
 
 func artifactQuestionView(row *database.ArtifactQuestion) ArtifactQuestionView {
 	view := ArtifactQuestionView{ID: row.QuestionID, Prompt: row.Prompt, Type: row.Type, Comment: row.AllowComment}
+	if row.Status != "" && row.Status != ArtifactQuestionOpen {
+		view.Status = row.Status
+	}
 	_ = json.Unmarshal([]byte(row.OptionsJSON), &view.Options)
 	return view
 }
@@ -469,10 +496,11 @@ func (s *ArtifactService) WithdrawAnswer(ctx context.Context, command WithdrawAr
 }
 
 // PendingDecisionQuestions returns the questions of the current version of
-// an artifact that wait for the person: the choices (single, multi) without
-// an answer. When the version declares no choice, its free-text
+// an artifact that wait for the person: the open choices (single, multi)
+// without an answer. When the version declares no choice, its open free-text
 // questions without an answer are the ones that wait. A free-text question
-// next to choices ("anything else?") never keeps a decision waiting.
+// next to choices ("anything else?") never keeps a decision waiting, and
+// neither does a question declared deferred or decided.
 func (s *ArtifactService) PendingDecisionQuestions(ctx context.Context, artifactID string) ([]ArtifactQuestionView, error) {
 	questions, err := s.Questions(ctx, artifactID, 0)
 	if err != nil {
@@ -497,6 +525,14 @@ func (s *ArtifactService) PendingDecisionQuestions(ctx context.Context, artifact
 	var choices, texts []ArtifactQuestionView
 	hasChoice := false
 	for _, question := range questions.Questions {
+		if !question.waits() {
+			// Settled in the document (put off, or decided elsewhere): it
+			// counts as a choice the artifact asks, but waits for nobody.
+			if question.Type != ArtifactQuestionText {
+				hasChoice = true
+			}
+			continue
+		}
 		if question.Type == ArtifactQuestionText {
 			if !answered[question.ID] {
 				texts = append(texts, question)

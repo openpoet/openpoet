@@ -437,6 +437,10 @@ answer back as structured data instead of a free note.
 - `type` is `single` (exactly one option), `multi` (one or more) or `text`
   (free text). Without it, a question with options is `single` and one without
   is `text`. `comment: false` removes the comment box of a choice.
+- `status` is `open` (the default), `deferred` (put off on purpose) or
+  `decided` (settled outside the artifact). Only an open question waits for
+  the person: a deferred or decided one keeps no decision card open. Record a
+  deferral this way, not only in the text of the page.
 - Ids are 1 to 64 letters, digits, `_`, `-`, `.` or `:`. At most 200 questions
   and 30 options per question; a prompt of up to 500 characters and a label of
   up to 300.
