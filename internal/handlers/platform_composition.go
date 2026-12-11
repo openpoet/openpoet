@@ -184,7 +184,7 @@ func (a *API) ConfigurePlatformServices(services PlatformServices) error {
 	artifactService := newPlatformArtifactService(a, services.DB, effects, sessionService)
 	documentService := application.NewDocumentService(services.DB, platformMemoryMirror{api: a}, effects)
 	documentService.SetArtifactPublisher(artifactService.Create)
-	decisionEffectsReceiver := &decisionEffects{hub: services.Hub, sessions: sessionService, questions: sessionQuestions, notify: decisionUrgentNotify(services)}
+	decisionEffectsReceiver := &decisionEffects{hub: services.Hub, sessions: sessionService, questions: sessionQuestions, notify: chainDecisionNotify(decisionUrgentNotify(services), a.deciqueueNotify)}
 	decisions := application.NewDecisionService(services.DB, decisionEffectsReceiver)
 	decisions.SetStaleCheck(a.decisionCardStale)
 	collaboration := automation.CollaborationPlatformServices{

@@ -120,3 +120,14 @@ func decisionUrgentNotify(services PlatformServices) func(context.Context, appli
 	notifier := newDecisionUrgentNotifier(decisionNotificationSink{db: services.DB, hub: services.Hub, notifications: services.Notifications})
 	return notifier.Notify
 }
+
+// chainDecisionNotify calls every non-nil receiver of a decision change.
+func chainDecisionNotify(receivers ...func(context.Context, application.DecisionChange)) func(context.Context, application.DecisionChange) {
+	return func(ctx context.Context, change application.DecisionChange) {
+		for _, receive := range receivers {
+			if receive != nil {
+				receive(ctx, change)
+			}
+		}
+	}
+}

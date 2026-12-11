@@ -152,6 +152,9 @@ type API struct {
 	// dq/1 source state (pairing throttle, last-seen debounce).
 	dqOnce  sync.Once
 	dqState *dqState
+	// deciqueueState runs the DeciQueue contract v1 connections.
+	deciqueueOnce  sync.Once
+	deciqueueState *deciqueueState
 
 	// devboxPublisher publishes ports of devbox containers (nil: not configured).
 	devboxPublisher *devboxpublish.Service

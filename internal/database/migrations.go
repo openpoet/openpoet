@@ -114,6 +114,7 @@ var migrations = []Migration{
 	{Version: 94, Description: "dq/1 source for the DeciQueue app: paired app devices with a hashed per-device credential (dq_devices), one-time pairing codes (dq_pair_codes) and the idempotency ledger of device actions by op_id (dq_ops)", Up: migrateV94},
 	{Version: 95, Description: "named browser profiles per project: each one becomes its own Playwright MCP server (playwright-<name>), in a dedicated browser data directory or through the browser extension with an encrypted token (browser_profiles)", Up: migrateV95},
 	{Version: 96, Description: "dq/1 pairing by a code the DeciQueue app shows: requests waiting for the owner to type the code (dq_pair_requests: hashed device code, user code, device name, expiry, approval, delivery)", Up: migrateV96},
+	{Version: 97, Description: "DeciQueue contract v1: OpenPoet as a client of the DeciQueue app through a relay mailbox (deciqueue_connections: relay, mailbox, encrypted key and token, last message read; deciqueue_sent: the card versions already sent to each connection)", Up: migrateV97},
 }
 
 // RunMigrations applies all pending migrations to the database.
@@ -2901,6 +2902,42 @@ func migrateV96(tx *sqlx.Tx) error {
 	for _, statement := range statements {
 		if _, err := tx.Exec(statement); err != nil {
 			return fmt.Errorf("migrateV96 failed: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV97 adds OpenPoet's side of the DeciQueue contract v1: each
+// connection the person made by pasting the app's link (the key and the relay
+// token are kept in a secretvalue envelope) and the version of every card
+// already sent to it, so only changes travel.
+func migrateV97(tx *sqlx.Tx) error {
+	statements := []string{
+		`CREATE TABLE IF NOT EXISTS deciqueue_connections (
+			id TEXT PRIMARY KEY,
+			relay TEXT NOT NULL,
+			mailbox TEXT NOT NULL,
+			secret TEXT NOT NULL,
+			status TEXT NOT NULL DEFAULT 'active',
+			last_seq INTEGER NOT NULL DEFAULT 0,
+			queue_digest TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			last_contact_at DATETIME,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			ended_at DATETIME,
+			UNIQUE(relay, mailbox)
+		)`,
+		`CREATE TABLE IF NOT EXISTS deciqueue_sent (
+			connection_id TEXT NOT NULL,
+			card_id TEXT NOT NULL,
+			version INTEGER NOT NULL,
+			gone INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (connection_id, card_id)
+		)`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("migrateV97 failed: %w", err)
 		}
 	}
 	return nil

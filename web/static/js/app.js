@@ -5664,7 +5664,7 @@ class OpenPoet {
             this.loadGlobalTokenUsage(30);
         }
         if (activeTab === 'settings') {
-            this.loadDQDevices();
+            this.loadDeciQueueConnections();
         }
         this._restoreScrollTop('config-content', this._viewState['config']?.scrollTop);
     }
@@ -6104,16 +6104,16 @@ class OpenPoet {
                 </div>
                 <div class="card-body">
                     <p style="margin-bottom: 12px; color: var(--color-text-secondary, #999); font-size: 13px;">
-                        Answer decision cards in the DeciQueue Android app. In the app, type this OpenPoet's address and tap Connect; it shows a code. Type that code here (it works once, for 10 minutes).
+                        Answer decision cards in the DeciQueue Android app. In the app, tap New connection and copy the link it shows. Paste it here (it works once, for 10 minutes).
                     </p>
-                    <form onsubmit="event.preventDefault(); app.approveDQPairCode();" style="display: flex; gap: 6px;">
-                        <input id="dq-pair-code" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" placeholder="K7QF-29MD" aria-label="Code shown by the DeciQueue app" style="flex: 1; min-width: 0; padding: 10px; font-family: monospace; font-size: 16px; letter-spacing: 2px; text-transform: uppercase; background: var(--color-bg-tertiary); border: 1px solid var(--color-border); border-radius: 6px; color: inherit;">
-                        <button class="btn btn-sm btn-primary" id="dq-pair-btn" type="submit" title="Connect the app that shows this code" style="padding: 10px 14px; flex-shrink: 0;">Connect</button>
+                    <form onsubmit="event.preventDefault(); app.connectDeciQueue();" style="display: flex; gap: 6px;">
+                        <input id="deciqueue-link" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…/c/…#k=…&amp;p=…" aria-label="Connection link copied from the DeciQueue app" style="flex: 1; min-width: 0; padding: 10px; font-family: monospace; font-size: 14px; background: var(--color-bg-tertiary); border: 1px solid var(--color-border); border-radius: 6px; color: inherit;">
+                        <button class="btn btn-sm btn-primary" id="deciqueue-connect-btn" type="submit" title="Connect the app that created this link" style="padding: 10px 14px; flex-shrink: 0;">Connect</button>
                     </form>
-                    <div id="dq-pair-result" style="display: none; margin-top: 8px; font-size: 13px;"></div>
+                    <div id="deciqueue-connect-result" style="display: none; margin-top: 8px; font-size: 13px;"></div>
                     <div style="border-top: 1px solid var(--color-border, #30363d); padding-top: 12px; margin-top: 12px;">
-                        <div style="font-size: 13px; font-weight: 600; margin-bottom: 8px;">Paired Apps</div>
-                        <div id="dq-devices-list"><div style="font-size: 12px; color: var(--text-secondary, #999);">Loading...</div></div>
+                        <div style="font-size: 13px; font-weight: 600; margin-bottom: 8px;">Connected Apps</div>
+                        <div id="deciqueue-connections-list"><div style="font-size: 12px; color: var(--text-secondary, #999);">Loading...</div></div>
                     </div>
                 </div>
             </div>
@@ -9918,21 +9918,21 @@ class OpenPoet {
         }
     }
 
-    async approveDQPairCode() {
-        const input = document.getElementById('dq-pair-code');
-        const btn = document.getElementById('dq-pair-btn');
-        const box = document.getElementById('dq-pair-result');
-        const code = input ? input.value.trim() : '';
-        if (!code) return;
+    async connectDeciQueue() {
+        const input = document.getElementById('deciqueue-link');
+        const btn = document.getElementById('deciqueue-connect-btn');
+        const box = document.getElementById('deciqueue-connect-result');
+        const link = input ? input.value.trim() : '';
+        if (!link) return;
         if (btn) btn.disabled = true;
         try {
-            const result = await this.api('POST', '/dq/pair-requests/approve', { user_code: code });
+            await this.api('POST', '/deciqueue/connections', { link });
             if (box) {
-                box.textContent = 'Connected: ' + result.device_name + '. The app finishes on its own in a few seconds.';
+                box.textContent = 'Connected. Accept the connection in the app; the cards arrive in a few seconds.';
                 box.style.display = 'block';
             }
             if (input) input.value = '';
-            setTimeout(() => this.loadDQDevices(), 4000);
+            this.loadDeciQueueConnections();
         } catch (error) {
             this._showApiError(error);
         } finally {
@@ -9940,39 +9940,42 @@ class OpenPoet {
         }
     }
 
-    async loadDQDevices() {
-        const list = document.getElementById('dq-devices-list');
+    async loadDeciQueueConnections() {
+        const list = document.getElementById('deciqueue-connections-list');
         if (!list) return;
+        const muted = 'font-size: 12px; color: var(--text-secondary, #999);';
         try {
-            const result = await this.api('GET', '/dq/devices');
-            const devices = (result && result.devices) || [];
-            if (devices.length === 0) {
-                list.innerHTML = '<div style="font-size: 12px; color: var(--text-secondary, #999);">No paired apps</div>';
+            const result = await this.api('GET', '/deciqueue/connections');
+            const connections = ((result && result.connections) || []).filter(c => c.status !== 'ended');
+            if (connections.length === 0) {
+                list.innerHTML = `<div style="${muted}">No connected apps</div>`;
                 return;
             }
-            list.innerHTML = devices.map(d => {
-                const seen = d.last_seen_at ? new Date(d.last_seen_at).toLocaleString() : 'never';
-                const status = d.revoked ? '<span style="color: #f85149; font-size: 11px;">Revoked</span>'
-                    : `<button class="btn btn-danger-outline btn-xs" onclick="app.revokeDQDevice('${this.escapeHtml(d.id)}')" title="Revoke this app's access">Revoke</button>`;
+            list.innerHTML = connections.map(c => {
+                let host = c.relay;
+                try { host = new URL(c.relay).host; } catch (e) { /* keep as is */ }
+                const contact = c.last_contact_at ? new Date(c.last_contact_at).toLocaleString() : 'not yet';
+                const problem = c.last_error ? `<div style="color: #f85149;">${this.escapeHtml(c.last_error)}</div>` : '';
                 return `
-                    <div style="display: flex; align-items: center; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--border-color, #21262d); font-size: 12px;">
-                        <div>
-                            <div style="font-weight: 500;">${this.escapeHtml(d.name)}</div>
-                            <div style="color: var(--text-secondary, #999);">Last seen: ${this.escapeHtml(seen)}</div>
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border-color, #21262d); font-size: 12px;">
+                        <div style="min-width: 0;">
+                            <div style="font-weight: 500;">App via ${this.escapeHtml(host)}</div>
+                            <div style="color: var(--text-secondary, #999);">Connected ${this.escapeHtml(new Date(c.created_at).toLocaleString())} · last contact: ${this.escapeHtml(contact)}</div>
+                            ${problem}
                         </div>
-                        ${status}
+                        <button class="btn btn-danger-outline btn-xs" onclick="app.disconnectDeciQueue('${this.escapeHtml(c.id)}')" title="Disconnect this app">Disconnect</button>
                     </div>`;
             }).join('');
         } catch (e) {
-            list.innerHTML = '<div style="font-size: 12px; color: var(--text-secondary, #999);">Could not load paired apps</div>';
+            list.innerHTML = `<div style="${muted}">Could not load connected apps</div>`;
         }
     }
 
-    async revokeDQDevice(id) {
+    async disconnectDeciQueue(id) {
         try {
-            await this.api('DELETE', `/dq/devices/${encodeURIComponent(id)}`);
-            this.showToast('Success', 'App access revoked', 'success');
-            this.loadDQDevices();
+            await this.api('DELETE', `/deciqueue/connections/${encodeURIComponent(id)}`);
+            this.showToast('Success', 'App disconnected', 'success');
+            this.loadDeciQueueConnections();
         } catch (error) {
             this._showApiError(error);
         }

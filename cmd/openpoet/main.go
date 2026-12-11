@@ -417,6 +417,8 @@ func main() {
 		readiness := api.PlatformAutomationReadiness()
 		log.Printf("[Automation] Platform capabilities ready: total=%d mutations=%d reads=%d", readiness.Total, readiness.Mutations, readiness.Reads)
 	}
+	// DeciQueue app connections (contract v1): one loop per connection.
+	api.StartDeciQueue(context.Background())
 
 	// Initialize OTEL handler for Claude Code token tracking
 	otelHandler := handlers.NewOTELHandler(db)
@@ -1126,6 +1128,9 @@ func main() {
 		r.Post("/decisions/{ref}/mark", api.MarkDecision)
 		r.Post("/dq/pair-codes", api.CreateDQPairCode)
 		r.Post("/dq/pair-requests/approve", api.ApproveDQPairRequest)
+		r.Get("/deciqueue/connections", api.ListDeciQueueConnections)
+		r.Post("/deciqueue/connections", api.ConnectDeciQueue)
+		r.Delete("/deciqueue/connections/{id}", api.DisconnectDeciQueue)
 		r.Get("/dq/devices", api.ListDQDevices)
 		r.Delete("/dq/devices/{id}", api.RevokeDQDevice)
 		r.Post("/artifacts", api.CreateArtifact)
