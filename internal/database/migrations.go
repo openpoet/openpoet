@@ -111,6 +111,7 @@ var migrations = []Migration{
 	{Version: 91, Description: "decision queue: cards that ask the human one question at a time (decision_cards: owner, question, context, kind, options, urgency, effort, due date, dedupe key, desk/queue status) and their answers and complements (decision_card_answers)", Up: migrateV91},
 	{Version: 92, Description: "decision queue: context requests (the person asks the owner for context; the card waits and comes back), skipping a card to the back of the deck, and the important flag (decision_cards: context_request*, context_delivery, context_received_at, context_return_by, context_reply, context_returned_at, context_return_reason, context_requestable, skip_count, skipped_at, skip_hold, important)", Up: migrateV92},
 	{Version: 93, Description: "artifacts: a declared question can be deferred or already decided, so it no longer waits for the person (artifact_questions.status)", Up: migrateV93},
+	{Version: 94, Description: "dq/1 source for the DeciQueue app: paired app devices with a hashed per-device credential (dq_devices), one-time pairing codes (dq_pair_codes) and the idempotency ledger of device actions by op_id (dq_ops)", Up: migrateV94},
 }
 
 // RunMigrations applies all pending migrations to the database.
@@ -2801,6 +2802,48 @@ func migrateV93(tx *sqlx.Tx) error {
 	}
 	if _, err := tx.Exec(`ALTER TABLE artifact_questions ADD COLUMN status TEXT NOT NULL DEFAULT 'open'`); err != nil {
 		return fmt.Errorf("migrateV93 failed: %w", err)
+	}
+	return nil
+}
+
+// migrateV94 adds the dq/1 source tables: devices paired with the DeciQueue
+// app (only the SHA-256 of each credential is kept), single-use pairing codes
+// (hashed too) and the ledger that makes a repeated op_id return the first
+// result instead of acting twice.
+func migrateV94(tx *sqlx.Tx) error {
+	statements := []string{
+		`CREATE TABLE IF NOT EXISTS dq_devices (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			platform TEXT NOT NULL DEFAULT '',
+			credential_hash TEXT NOT NULL UNIQUE,
+			scopes TEXT NOT NULL DEFAULT '[]',
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			last_seen_at DATETIME,
+			revoked_at DATETIME
+		)`,
+		`CREATE TABLE IF NOT EXISTS dq_pair_codes (
+			code_hash TEXT PRIMARY KEY,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			expires_at DATETIME NOT NULL,
+			used_at DATETIME,
+			device_id TEXT
+		)`,
+		`CREATE TABLE IF NOT EXISTS dq_ops (
+			op_id TEXT PRIMARY KEY,
+			device_id TEXT NOT NULL,
+			card_id TEXT NOT NULL,
+			action TEXT NOT NULL,
+			status INTEGER NOT NULL DEFAULT 0,
+			response TEXT NOT NULL DEFAULT '',
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_dq_ops_created ON dq_ops(created_at)`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("migrateV94 failed: %w", err)
+		}
 	}
 	return nil
 }
