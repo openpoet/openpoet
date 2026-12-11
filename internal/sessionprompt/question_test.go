@@ -191,3 +191,34 @@ func TestNavigationKeys(t *testing.T) {
 		t.Fatalf("keys = %q", keys)
 	}
 }
+
+// After a restart OpenPoet types a note into the interrupted session; Claude
+// Code echoes it as "❯ [OpenPoet] …" under its interrupt notice, wrapped over
+// several lines at the label column. That is transcript, not a menu.
+func TestDetectIgnoresResumeNoteUnderInterruptNotice(t *testing.T) {
+	note := "\x1b[1G❯ [OpenPoet] The OpenPoet server restarted during your turn (2026-12-11 00:25; reason: deploy; result: deploy\r\n" +
+		"\x1b[3Gof d475b02 succeeded (health check OK, version d475b02-1796959533)). This session was resumed with --resume\r\n" +
+		"\x1b[3Gand any command that was running was interrupted. Check the current state before repeating any side effect.\r\n\r\n"
+	cases := map[string]string{
+		"tool glyph":                         "● Ran 1 shell command\r\n\x1b[3G⎿  Interrupted · What should Claude do instead?\r\n\r\n" + note,
+		"other glyph":                        "● Ran 1 shell command\r\n\x1b[1G∷ Interrupted · What should Claude do instead?\r\n\r\n" + note,
+		"bare notice":                        "Interrupted · What should Claude do instead?\r\n\r\n" + note,
+		"note under a real-looking question": "Which one should I pick?\r\n\r\n" + note,
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			if q := detect(screenOf(30, 120, content, "● Working on it\r\n")); q != nil {
+				t.Fatalf("the resume note became a question: %+v", q)
+			}
+		})
+	}
+}
+
+// A menu without numbers or a footer is still a question when a real
+// question sits above it.
+func TestDetectUnnumberedMenuUnderAQuestion(t *testing.T) {
+	q := detect(screenOf(24, 80, "Which region should we deploy to?\r\n\r\n\x1b[1G❯ us-east\r\n\x1b[3Geu-west\r\n"))
+	if q == nil || len(q.Options) != 2 || q.Options[0].Label != "us-east" || q.Options[1].Label != "eu-west" {
+		t.Fatalf("question = %+v", q)
+	}
+}

@@ -211,8 +211,21 @@ func selectionAt(lines [][]rune, i int) *Question {
 		}
 	}
 	text := questionText(lines, top)
-	if !numbered && !footer && !strings.HasSuffix(strings.TrimSpace(text), "?") {
-		return nil
+	if !numbered && !footer {
+		// Without numbers or a footer the only sign of a menu is a question
+		// above it, so what only looks like one is left out: the transcript
+		// line Claude Code prints after an interrupt ("⎿ Interrupted · What
+		// should Claude do instead?") is not a dialog, and a "❯ [OpenPoet] …"
+		// line is the echo of a note OpenPoet typed (wrapped lines would
+		// otherwise read as options).
+		if !strings.HasSuffix(strings.TrimSpace(text), "?") || transcriptQuestion(text) {
+			return nil
+		}
+		for _, option := range options {
+			if strings.HasPrefix(option.Label, openPoetNotePrefix) {
+				return nil
+			}
+		}
 	}
 	q := &Question{
 		Source: SourceTerminal, Kind: KindSelection, Text: text,
@@ -225,6 +238,33 @@ func selectionAt(lines [][]rune, i int) *Question {
 	}
 	q.ID = HashID("t_", q.Kind, q.Text, strings.Join(labels, "\x01"))
 	return q
+}
+
+// openPoetNotePrefix starts every note OpenPoet types into a session
+// (restart, deploy and decision notices).
+const openPoetNotePrefix = "[OpenPoet]"
+
+// transcriptQuestionPattern matches the interrupt notice Claude Code leaves
+// in the transcript; transcriptGlyphs start a tool or status result line.
+var (
+	transcriptQuestionPattern = regexp.MustCompile(`(?i)\binterrupted\b.*what should claude do instead\?$`)
+	transcriptGlyphs          = []string{"⎿", "∷"}
+)
+
+// transcriptQuestion reports whether the last line of a question text is a
+// transcript line (a tool or status result, or the interrupt notice) rather
+// than the question of a dialog.
+func transcriptQuestion(text string) bool {
+	last := strings.TrimSpace(text)
+	if i := strings.LastIndex(last, "\n"); i >= 0 {
+		last = strings.TrimSpace(last[i+1:])
+	}
+	for _, glyph := range transcriptGlyphs {
+		if strings.HasPrefix(last, glyph) {
+			return true
+		}
+	}
+	return transcriptQuestionPattern.MatchString(last)
 }
 
 func pointerColumns(line []rune) (int, int) {
