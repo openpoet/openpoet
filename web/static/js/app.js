@@ -5521,6 +5521,9 @@ class OpenPoet {
         if (activeTab === 'tokens') {
             this.loadGlobalTokenUsage(30);
         }
+        if (activeTab === 'settings') {
+            this.loadDQDevices();
+        }
         this._restoreScrollTop('config-content', this._viewState['config']?.scrollTop);
     }
 
@@ -5950,6 +5953,29 @@ class OpenPoet {
                     </div>
                     <div id="tunnel-relay-info" style="margin-top: 12px; font-size: 11px; color: var(--color-text-secondary, #999);">
                         Relay: <span id="tunnel-relay-url-display" style="font-family: monospace;"></span>
+                    </div>
+                </div>
+            </div>
+            <div class="card" style="margin-bottom: 16px;" id="dq-app-card">
+                <div class="card-header">
+                    <div class="card-title">DeciQueue App</div>
+                </div>
+                <div class="card-body">
+                    <p style="margin-bottom: 12px; color: var(--color-text-secondary, #999); font-size: 13px;">
+                        Answer decision cards in the DeciQueue Android app. Create a pairing link here; on the phone, tap it to open the app (it works once, for 10 minutes).
+                    </p>
+                    <button class="btn btn-sm" id="dq-pair-btn" onclick="app.createDQPairLink()" title="Create a one-time pairing link for the DeciQueue app" style="width: 100%; padding: 10px;">Pair the DeciQueue app</button>
+                    <div id="dq-pair-result" style="display: none; margin-top: 12px;">
+                        <a id="dq-pair-open" class="btn btn-sm btn-primary" href="#" title="Open the pairing link in the DeciQueue app" style="display: block; text-align: center; padding: 10px; margin-bottom: 8px;">Open in the app</a>
+                        <div style="display: flex; gap: 6px; align-items: center;">
+                            <div id="dq-pair-link" style="flex: 1; padding: 8px 10px; background: var(--color-bg-tertiary); border: 1px solid var(--color-border); border-radius: 6px; font-family: monospace; font-size: 11px; word-break: break-all; user-select: all;"></div>
+                            <button class="btn btn-sm" onclick="navigator.clipboard.writeText(document.getElementById('dq-pair-link').textContent).then(() => app.showToast('Copied', 'Pairing link copied', 'success'))" title="Copy the pairing link" style="padding: 8px 10px; flex-shrink: 0;">Copy</button>
+                        </div>
+                        <div id="dq-pair-expiry" style="margin-top: 6px; font-size: 11px; color: var(--color-text-secondary, #999);"></div>
+                    </div>
+                    <div style="border-top: 1px solid var(--color-border, #30363d); padding-top: 12px; margin-top: 12px;">
+                        <div style="font-size: 13px; font-weight: 600; margin-bottom: 8px;">Paired Apps</div>
+                        <div id="dq-devices-list"><div style="font-size: 12px; color: var(--text-secondary, #999);">Loading...</div></div>
                     </div>
                 </div>
             </div>
@@ -9749,6 +9775,64 @@ class OpenPoet {
             this.showToast('Success', 'Device deleted', 'success');
             this.loadTunnelDevices();
             this.loadTunnelStatus();
+        } catch (error) {
+            this._showApiError(error);
+        }
+    }
+
+    async createDQPairLink() {
+        const btn = document.getElementById('dq-pair-btn');
+        if (btn) btn.disabled = true;
+        try {
+            const result = await this.api('POST', '/dq/pair-codes', {});
+            const box = document.getElementById('dq-pair-result');
+            const open = document.getElementById('dq-pair-open');
+            const link = document.getElementById('dq-pair-link');
+            const expiry = document.getElementById('dq-pair-expiry');
+            if (open) open.href = result.link;
+            if (link) link.textContent = result.link;
+            if (expiry) expiry.textContent = 'Valid once, until ' + new Date(result.expires_at).toLocaleTimeString();
+            if (box) box.style.display = 'block';
+        } catch (error) {
+            this._showApiError(error);
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    async loadDQDevices() {
+        const list = document.getElementById('dq-devices-list');
+        if (!list) return;
+        try {
+            const result = await this.api('GET', '/dq/devices');
+            const devices = (result && result.devices) || [];
+            if (devices.length === 0) {
+                list.innerHTML = '<div style="font-size: 12px; color: var(--text-secondary, #999);">No paired apps</div>';
+                return;
+            }
+            list.innerHTML = devices.map(d => {
+                const seen = d.last_seen_at ? new Date(d.last_seen_at).toLocaleString() : 'never';
+                const status = d.revoked ? '<span style="color: #f85149; font-size: 11px;">Revoked</span>'
+                    : `<button class="btn btn-danger-outline btn-xs" onclick="app.revokeDQDevice('${this.escapeHtml(d.id)}')" title="Revoke this app's access">Revoke</button>`;
+                return `
+                    <div style="display: flex; align-items: center; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--border-color, #21262d); font-size: 12px;">
+                        <div>
+                            <div style="font-weight: 500;">${this.escapeHtml(d.name)}</div>
+                            <div style="color: var(--text-secondary, #999);">Last seen: ${this.escapeHtml(seen)}</div>
+                        </div>
+                        ${status}
+                    </div>`;
+            }).join('');
+        } catch (e) {
+            list.innerHTML = '<div style="font-size: 12px; color: var(--text-secondary, #999);">Could not load paired apps</div>';
+        }
+    }
+
+    async revokeDQDevice(id) {
+        try {
+            await this.api('DELETE', `/dq/devices/${encodeURIComponent(id)}`);
+            this.showToast('Success', 'App access revoked', 'success');
+            this.loadDQDevices();
         } catch (error) {
             this._showApiError(error);
         }

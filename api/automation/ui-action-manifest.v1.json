@@ -172,7 +172,7 @@
     "app.disconnectOpenAIOAuth", "app.discussSkillWithAI", "app.duplicateProject", "app.duplicateSkill",
     "app.duplicateTask", "app.editMemoryDocWithAI", "app.endMission", "app.executeDuplicate",
     "app.generateAISkill", "app.generateMCPAPIKey", "app.importSkillsDialog", "app.reopenMission",
-    "app.resetProjectSkill", "app.restoreSkillVersion", "app.revokeMCPAPIKey", "app.revokePairedDevice",
+    "app.resetProjectSkill", "app.restoreSkillVersion", "app.revokeMCPAPIKey", "app.revokePairedDevice", "app.createDQPairLink", "app.revokeDQDevice",
     "app.saveAIConfig", "app.saveAIConfigAssignments", "app.saveAIGeneratedSkill", "app.saveAgent",
     "app.saveMCP", "app.saveMCPHTTPSettings", "app.saveProject", "app.saveProjectCustomTool",
     "app.saveProjectMCPServer", "app.saveProjectShares", "app.saveProjectSkill", "app.saveProjectSkillConfig",
