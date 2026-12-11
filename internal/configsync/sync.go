@@ -1856,7 +1856,12 @@ func (cs *ConfigSyncer) writeCodexConfigLocal(ctx context.Context, configPath st
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(configPath, []byte(content), 0644)
+	// The file can hold MCP server tokens (env values): owner-only, also when
+	// it already existed with a wider mode.
+	if err := os.WriteFile(configPath, []byte(content), 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(configPath, 0o600)
 }
 
 func (cs *ConfigSyncer) writeCodexConfigRemote(ctx context.Context, sftpClient *sftp.Client, configPath string, project *database.Project) error {
@@ -1867,6 +1872,11 @@ func (cs *ConfigSyncer) writeCodexConfigRemote(ctx context.Context, sftpClient *
 	f, err := sftpClient.Create(configPath)
 	if err != nil {
 		return fmt.Errorf("failed to create remote config.toml: %w", err)
+	}
+	// Owner-only before any byte lands: the file can hold MCP server tokens.
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return fmt.Errorf("failed to protect remote config.toml: %w", err)
 	}
 	if _, err := f.Write([]byte(content)); err != nil {
 		f.Close()

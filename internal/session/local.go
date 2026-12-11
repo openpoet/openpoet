@@ -21,6 +21,8 @@ type LocalRunner struct {
 	cliArgs       []string
 	backend       BackendStrategy
 
+	mcpConfigPath string // 0600 MCP config file, removed when the process ends
+
 	mu     sync.Mutex
 	cmd    *exec.Cmd
 	ptmx   ptyHandle
@@ -96,8 +98,22 @@ func (r *LocalRunner) Start(ctx context.Context) error {
 		r.outputHandler([]byte(r.backend.StartupMessage(binaryPath, r.workDir)))
 	}
 
+	// Keep the MCP configuration (session bearer, MCP server tokens) out of
+	// the process listing: it goes into a 0600 file removed when the
+	// session ends. Windows hosts run the backend through WSL, where a
+	// Windows temp path would not resolve, so they keep the inline value.
+	args := r.cliArgs
+	if runtime.GOOS != "windows" {
+		fileArgs, configPath, ferr := writeLocalMCPConfigFile(args)
+		if ferr != nil {
+			log.Printf("[local] MCP config file failed, passing it inline: %v", ferr)
+		} else {
+			args, r.mcpConfigPath = fileArgs, configPath
+		}
+	}
+
 	// Create command using full path (avoids needing PATH in env)
-	r.cmd = exec.CommandContext(r.ctx, binaryPath, r.cliArgs...)
+	r.cmd = exec.CommandContext(r.ctx, binaryPath, args...)
 	r.cmd.Dir = r.workDir
 
 	// NO parent environment variables are inherited.
@@ -129,6 +145,10 @@ func (r *LocalRunner) Start(ctx context.Context) error {
 		if r.outputHandler != nil {
 			r.outputHandler([]byte(errMsg))
 		}
+		if r.mcpConfigPath != "" {
+			_ = os.Remove(r.mcpConfigPath)
+			r.mcpConfigPath = ""
+		}
 		return fmt.Errorf("failed to start PTY: %w", err)
 	}
 	r.ptmx = ptmx
@@ -141,6 +161,7 @@ func (r *LocalRunner) Start(ctx context.Context) error {
 
 func (r *LocalRunner) readOutput() {
 	defer close(r.done)
+	defer r.removeMCPConfigFile()
 
 	buf := make([]byte, 4096)
 	for {
@@ -160,6 +181,17 @@ func (r *LocalRunner) readOutput() {
 			}
 			return
 		}
+	}
+}
+
+// removeMCPConfigFile deletes the session's MCP config file, if any.
+func (r *LocalRunner) removeMCPConfigFile() {
+	r.mu.Lock()
+	configPath := r.mcpConfigPath
+	r.mcpConfigPath = ""
+	r.mu.Unlock()
+	if configPath != "" {
+		_ = os.Remove(configPath)
 	}
 }
 

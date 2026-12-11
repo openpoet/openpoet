@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -44,6 +45,7 @@ type RemoteRunner struct {
 	waitErr                error
 	isWindows              bool
 	launcherPath           string // remote path of uploaded launcher, deleted on Stop
+	mcpConfigPath          string // remote path of the 0600 MCP config file, deleted on Stop
 }
 
 // RemoteProviderTunnelEnv is an internal launch marker. It is consumed by the
@@ -182,7 +184,15 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 		// Quote the path so directories with spaces still work. Within a cmd.exe
 		// command line, double quotes around the executable path are stripped.
 		cmd = fmt.Sprintf(`"%s"`, cmdPath)
+	} else if files, uerr := r.uploadPOSIXLauncher(client, backendCommand); uerr == nil {
+		// The launcher holds the environment and the arguments (the MCP
+		// config is a 0600 file it points at), so the remote command line
+		// carries only the launcher's path.
+		r.launcherPath = files.Launcher
+		r.mcpConfigPath = files.MCPConfig
+		cmd = "sh " + shellQuote(files.Launcher)
 	} else {
+		log.Printf("[remote] launcher upload failed, starting inline: %v", uerr)
 		// Using 'export' so env vars are inherited by the backend and its child processes.
 		// Prepend common binary paths so tools like claude are found in non-interactive SSH sessions
 		cmd = "export PATH=$HOME/.local/bin:$HOME/.nvm/current/bin:/usr/local/bin:$PATH && "
@@ -201,6 +211,8 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 	// Start command
 	if err := session.Start(cmd); err != nil {
 		session.Close()
+		removeRemoteFile(client, r.launcherPath)
+		removeRemoteFile(client, r.mcpConfigPath)
 		client.Close()
 		return fmt.Errorf("failed to start command: %w", err)
 	}
@@ -219,6 +231,17 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 	}()
 
 	return nil
+}
+
+// uploadPOSIXLauncher writes the session's launch files to the remote host
+// over SFTP (see launch_files.go).
+func (r *RemoteRunner) uploadPOSIXLauncher(client *ssh.Client, backendCommand string) (remoteLaunchFiles, error) {
+	sc, err := sftp.NewClient(client)
+	if err != nil {
+		return remoteLaunchFiles{}, fmt.Errorf("sftp connect: %w", err)
+	}
+	defer sc.Close()
+	return uploadPOSIXLaunchFiles(sc, r.envVars, r.project.Path, backendCommand, r.cliArgs)
 }
 
 func (r *RemoteRunner) backendCommand() string {
@@ -593,7 +616,7 @@ func (r *RemoteRunner) rewriteMCPConfigForRemote() {
 		// Extract the per-session bearer from the subprocess args so the HTTP
 		// transport carries verified identity over the tunnel instead of the
 		// spoofable ?session_id= query param alone.
-		sessionToken := extractMCPServeArg(openpoetEntry, "--session-token")
+		sessionToken := extractMCPServeToken(openpoetEntry)
 
 		// Replace subprocess with HTTP transport through the tunnel.
 		// Claude Code requires "type":"http" alongside "url".
@@ -624,9 +647,24 @@ func (r *RemoteRunner) rewriteMCPConfigForRemote() {
 	}
 }
 
+// extractMCPServeToken returns the per-session bearer of the injected openpoet
+// mcp-serve entry: from its env (OPENPOET_SESSION_TOKEN), or from a legacy
+// "--session-token" argument. Returns "" when absent.
+func extractMCPServeToken(entry interface{}) string {
+	m, ok := entry.(map[string]interface{})
+	if !ok {
+		return ""
+	}
+	if env, ok := m["env"].(map[string]interface{}); ok {
+		if v, _ := env[sessionTokenEnvVar].(string); v != "" {
+			return v
+		}
+	}
+	return extractMCPServeArg(entry, "--session-token")
+}
+
 // extractMCPServeArg pulls the value following flagName from an mcp server
-// config entry's args array (e.g. the "--session-token" value of the injected
-// openpoet mcp-serve subprocess). Returns "" when absent.
+// config entry's args array. Returns "" when absent.
 func extractMCPServeArg(entry interface{}, flagName string) string {
 	m, ok := entry.(map[string]interface{})
 	if !ok {
@@ -793,6 +831,9 @@ func (r *RemoteRunner) Stop() error {
 
 	if r.launcherPath != "" {
 		removeRemoteFile(r.client, r.launcherPath)
+	}
+	if r.mcpConfigPath != "" {
+		removeRemoteFile(r.client, r.mcpConfigPath)
 	}
 
 	if r.client != nil {

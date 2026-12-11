@@ -1879,13 +1879,16 @@ func (m *Manager) buildMCPConfigJSON(ctx context.Context, project *database.Proj
 
 	if shouldInjectOpenPoet && m.execPath != "" {
 		args := []string{"mcp-serve", "--session-id", sessionID, "--api-url", "http://" + m.serverAddr}
-		if mcpToken != "" {
-			args = append(args, "--session-token", mcpToken)
-		}
-		mcpServers["openpoet"] = map[string]interface{}{
+		entry := map[string]interface{}{
 			"command": m.execPath,
 			"args":    args,
 		}
+		// The bearer travels in the server's environment, never in its
+		// arguments: an argument shows up in any process listing.
+		if mcpToken != "" {
+			entry["env"] = map[string]string{sessionTokenEnvVar: mcpToken}
+		}
+		mcpServers["openpoet"] = entry
 	}
 
 	if len(mcpServers) == 0 {
