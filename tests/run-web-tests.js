@@ -33,6 +33,7 @@ const GROUPS = {
   ],
   server: [
     'tests/antigravity-ui-smoke.js',
+    'tests/browser-profiles-smoke.js',
     'tests/artifact-annotation-panels-smoke.js',
     'tests/artifact-annotations-smoke.js',
     'tests/artifact-deep-link-smoke.js',

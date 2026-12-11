@@ -3131,9 +3131,151 @@ class OpenPoet {
                     `).join('') : '<div class="meta-empty">No project-specific MCP servers.</div>'}
                 </div>
                 <button class="btn btn-sm btn-secondary" style="margin-top: 8px;" onclick="app.showProjectMCPServerModal(${projectId})">+ Add MCP Server</button>
+                <div id="project-browser-profiles" style="margin-top: 16px;"></div>
             `;
+            this.loadBrowserProfiles(projectId);
         } catch (e) {
             container.innerHTML = '<div class="meta-empty">Failed to load MCP servers.</div>';
+        }
+    }
+
+    // --- Browser profiles (one Playwright MCP server per browser account) ---
+
+    async loadBrowserProfiles(projectId) {
+        const container = document.getElementById('project-browser-profiles');
+        if (!container) return;
+        try {
+            const data = await this.api('GET', `/projects/${projectId}/browser-profiles`);
+            const profiles = data.browser_profiles || [];
+            this._browserProfiles = profiles;
+            container.innerHTML = `
+                <div class="form-label" style="margin-bottom: 4px;">Browser profiles</div>
+                <div style="font-size: 11px; color: var(--color-text-muted); margin-bottom: 8px;">
+                    Each enabled profile becomes its own MCP server (playwright-&lt;name&gt;), so a session picks the browser account by the server it calls. While any profile is enabled, the plain "playwright" server is not injected.
+                </div>
+                ${profiles.length ? profiles.map(p => `
+                    <div class="tp-tool-item" style="justify-content: space-between;">
+                        <div style="display:flex;align-items:center;gap:6px;flex:1;min-width:0;">
+                            <input type="checkbox" ${p.enabled ? 'checked' : ''} title="Enable profile" onchange="app.toggleBrowserProfile(${projectId}, ${p.id}, this.checked)">
+                            <span class="tp-tool-name" style="cursor:pointer;" onclick="app.showBrowserProfileModal(${projectId}, ${p.id})">${this.escapeHtml(p.mcp_server)}</span>
+                            <span class="tp-tool-desc" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;">
+                                ${p.mode === 'extension'
+                                    ? `extension${p.has_extension_token ? ' · token set' : ' · approve on connect'}`
+                                    : `${this.escapeHtml(p.browser)} · <code style="font-size:11px;">${this.escapeHtml(p.user_data_dir)}</code>`}
+                            </span>
+                        </div>
+                        <div style="display:flex;gap:4px;flex-shrink:0;">
+                            <button class="btn btn-sm btn-secondary" onclick="app.showBrowserProfileModal(${projectId}, ${p.id})" title="Edit browser profile">Edit</button>
+                            <button class="btn btn-sm btn-danger" onclick="app.deleteBrowserProfile(${projectId}, ${p.id})" title="Delete browser profile">Del</button>
+                        </div>
+                    </div>
+                `).join('') : '<div class="meta-empty">No browser profiles: sessions get the plain "playwright" server.</div>'}
+                <button class="btn btn-sm btn-secondary" style="margin-top: 8px;" onclick="app.showBrowserProfileModal(${projectId})" title="Add browser profile">+ Add Browser Profile</button>
+            `;
+        } catch (e) {
+            container.innerHTML = '<div class="meta-empty">Failed to load browser profiles.</div>';
+        }
+    }
+
+    showBrowserProfileModal(projectId, profileId) {
+        const p = profileId ? (this._browserProfiles || []).find(x => x.id === profileId) : null;
+        const isEdit = !!p;
+        const mode = p?.mode || 'dedicated';
+        const browser = p?.browser || 'chrome';
+        const content = `
+            <form id="browser-profile-form" onsubmit="return false;">
+                <div class="form-group">
+                    <label class="form-label">Name</label>
+                    <input type="text" class="form-input" name="name" value="${this.escapeHtml(p?.name || '')}" required placeholder="e.g. work" pattern="[a-z0-9][a-z0-9-]{0,39}">
+                    <div style="font-size: 11px; color: var(--color-text-muted);">Lowercase letters, digits and dashes. The MCP server is playwright-&lt;name&gt;.</div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">Mode</label>
+                    <select class="form-input" name="mode" onchange="app.toggleBrowserProfileModeFields(this.value)">
+                        <option value="dedicated" ${mode === 'dedicated' ? 'selected' : ''}>Dedicated browser (own data directory, no token)</option>
+                        <option value="extension" ${mode === 'extension' ? 'selected' : ''}>Browser extension (user's running browser)</option>
+                    </select>
+                </div>
+                <div class="form-group" data-bp-mode="dedicated">
+                    <label class="form-label">Browser</label>
+                    <select class="form-input" name="browser">
+                        ${['chrome', 'msedge', 'chromium', 'firefox', 'webkit'].map(b => `<option value="${b}" ${b === browser ? 'selected' : ''}>${b}</option>`).join('')}
+                    </select>
+                </div>
+                <div class="form-group" data-bp-mode="dedicated">
+                    <label class="form-label">Browser data directory</label>
+                    <input type="text" class="form-input" name="user_data_dir" value="${this.escapeHtml(p?.user_data_dir || '')}" placeholder="/home/dev/.cache/openpoet-browser/work">
+                    <div style="font-size: 11px; color: var(--color-text-muted);">Absolute path on the session's host. Sign in to the account once in the browser this profile opens.</div>
+                </div>
+                <div class="form-group" data-bp-mode="extension">
+                    <label class="form-label">Extension token</label>
+                    <input type="password" class="form-input" name="extension_token" autocomplete="off" placeholder="${p?.has_extension_token ? 'Set — leave blank to keep it' : 'Optional — without it the extension asks to approve each connection'}">
+                    ${p?.has_extension_token ? '<label style="font-size: 12px;"><input type="checkbox" name="clear_token"> Remove the stored token</label>' : ''}
+                    <div style="font-size: 11px; color: var(--color-text-muted);">Stored encrypted and never shown again.</div>
+                </div>
+            </form>
+        `;
+        const actions = `
+            <button class="btn btn-secondary" onclick="app.hideModal()">Cancel</button>
+            <button class="btn btn-primary" onclick="withLoading(this, () => app.saveBrowserProfile(${projectId}, ${profileId || 'null'}))">${isEdit ? 'Save' : 'Create'}</button>
+        `;
+        this.showModal(isEdit ? 'Edit Browser Profile' : 'New Browser Profile', content, actions);
+        this.toggleBrowserProfileModeFields(mode);
+    }
+
+    toggleBrowserProfileModeFields(mode) {
+        document.querySelectorAll('#browser-profile-form [data-bp-mode]').forEach(el => {
+            el.style.display = el.dataset.bpMode === mode ? '' : 'none';
+        });
+    }
+
+    async saveBrowserProfile(projectId, profileId) {
+        const form = document.getElementById('browser-profile-form');
+        const field = name => form.querySelector(`[name="${name}"]`);
+        const data = {
+            name: field('name').value.trim(),
+            mode: field('mode').value,
+            browser: field('browser').value,
+            user_data_dir: field('user_data_dir').value.trim()
+        };
+        const token = field('extension_token').value.trim();
+        if (token) {
+            data.extension_token = token;
+        } else if (field('clear_token')?.checked) {
+            data.extension_token = '';
+        }
+        try {
+            if (profileId) {
+                await this.api('PUT', `/projects/${projectId}/browser-profiles/${profileId}`, data);
+            } else {
+                await this.api('POST', `/projects/${projectId}/browser-profiles`, data);
+            }
+            this.hideModal();
+            this.showToast('Success', profileId ? 'Browser profile updated' : 'Browser profile created', 'success');
+            this.loadBrowserProfiles(projectId);
+        } catch (e) {
+            this.showToast('Error', e.message, 'error');
+        }
+    }
+
+    async toggleBrowserProfile(projectId, profileId, enabled) {
+        try {
+            await this.api('PUT', `/projects/${projectId}/browser-profiles/${profileId}`, { enabled });
+        } catch (e) {
+            this.showToast('Error', e.message, 'error');
+        }
+        this.loadBrowserProfiles(projectId);
+    }
+
+    async deleteBrowserProfile(projectId, profileId) {
+        const p = (this._browserProfiles || []).find(x => x.id === profileId);
+        if (!confirm(`Delete browser profile "${p ? p.name : profileId}"? Its data directory is kept on the host.`)) return;
+        try {
+            await this.api('DELETE', `/projects/${projectId}/browser-profiles/${profileId}`);
+            this.showToast('Success', 'Browser profile deleted', 'success');
+            this.loadBrowserProfiles(projectId);
+        } catch (e) {
+            this.showToast('Error', e.message, 'error');
         }
     }
 
