@@ -154,3 +154,40 @@ func TestAnswerRejectsStaleQuestionAndMalformedAnswers(t *testing.T) {
 		t.Fatalf("no question err = %v", err)
 	}
 }
+
+// A decision card answer carries the person's comment with the option. On a
+// menu that takes no text (the workspace trust dialog) the option must still
+// be answered; refusing the whole answer left the session stuck on the dialog
+// while the card counted as answered.
+func TestCardCommentIsDroppedForQuestionsWithoutText(t *testing.T) {
+	service, port, _ := newQuestionService(trustQuestion(), &database.Session{ID: "s1"})
+	_, err := service.Answer(context.Background(), AnswerSessionQuestionCommand{
+		SessionID: "s1", QuestionID: "t_trust", Answer: sessionprompt.Answer{Option: 2, Text: "trust it, it is the home folder"},
+		Authorization: ActionAuthorization{Actor: assistant}, TextIsComment: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(port.answered) != 1 || port.answered[0].Option != 2 || port.answered[0].Text != "" {
+		t.Fatalf("answered = %+v, want option 2 without text", port.answered)
+	}
+
+	// Without the flag the same answer is still refused (an API caller that
+	// sends text to a menu gets told so).
+	service, port, _ = newQuestionService(trustQuestion(), &database.Session{ID: "s1"})
+	if _, err := service.Answer(context.Background(), AnswerSessionQuestionCommand{
+		SessionID: "s1", QuestionID: "t_trust", Answer: sessionprompt.Answer{Option: 2, Text: "x"},
+		Authorization: ActionAuthorization{Actor: assistant},
+	}); err == nil || len(port.answered) != 0 {
+		t.Fatalf("err=%v answered=%+v, want a refusal", err, port.answered)
+	}
+
+	// A question that accepts text keeps the comment.
+	service, port, _ = newQuestionService(permissionQuestion(sessionprompt.KindToolPermission), &database.Session{ID: "s1"})
+	if _, err := service.Answer(context.Background(), AnswerSessionQuestionCommand{
+		SessionID: "s1", QuestionID: "h_perm", Answer: sessionprompt.Answer{Option: 2, Text: "use the other file"},
+		Authorization: ActionAuthorization{Actor: assistant}, TextIsComment: true,
+	}); err != nil || len(port.answered) != 1 || port.answered[0].Text != "use the other file" {
+		t.Fatalf("err=%v answered=%+v", err, port.answered)
+	}
+}

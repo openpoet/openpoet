@@ -126,9 +126,12 @@ func (e *decisionEffects) deliver(ctx context.Context, change application.Decisi
 		if index, err := strconv.Atoi(change.Answer.OptionID); err == nil {
 			answer.Option = index
 		}
+		// The card's text is the person's comment on the option they chose;
+		// a menu that takes no text (workspace trust, a plain selection) gets
+		// the option alone instead of refusing the whole answer.
 		_, err := e.questions.Answer(ctx, application.AnswerSessionQuestionCommand{
 			SessionID: card.Owner.ID, QuestionID: strings.TrimPrefix(card.DedupeKey, decisionPromptPrefix),
-			Answer: answer, Authorization: change.Authorization,
+			Answer: answer, Authorization: change.Authorization, TextIsComment: true,
 		})
 		if err == nil {
 			return

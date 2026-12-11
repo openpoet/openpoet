@@ -185,6 +185,11 @@ func TestDecisionAnswerIsDeliveredToTheOwningSession(t *testing.T) {
 	if len(answerer.commands) != 1 || answerer.commands[0].QuestionID != "q-9" || answerer.commands[0].Answer.Option != 2 || answerer.commands[0].Authorization.Actor.Type != "user" {
 		t.Fatalf("prompt answer = %+v", answerer.commands)
 	}
+	// The card's text is a comment on the chosen option, never a reason to
+	// refuse a menu that takes no text.
+	if !answerer.commands[0].TextIsComment {
+		t.Fatal("prompt answer does not mark the card text as a comment")
+	}
 }
 
 type recordedDelivery struct {

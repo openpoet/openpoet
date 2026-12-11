@@ -121,6 +121,11 @@ type AnswerSessionQuestionCommand struct {
 	QuestionID    string
 	Answer        sessionprompt.Answer
 	Authorization ActionAuthorization
+	// TextIsComment marks Answer.Text as a remark that came with the chosen
+	// option (a decision card's comment), not as text to type: when the
+	// question accepts no text, the option is answered and the text dropped
+	// instead of the whole answer being refused.
+	TextIsComment bool
 }
 
 type AnswerSessionQuestionResult struct {
@@ -172,7 +177,11 @@ func (s *SessionQuestionService) Answer(ctx context.Context, command AnswerSessi
 	if question.ID != questionID {
 		return nil, conflictError("session_question_changed", "The pending question is now "+question.ID+"; re-read sessions.get and answer that one")
 	}
-	answer, chosen, err := normalizeQuestionAnswer(question, command.Answer)
+	answer := command.Answer
+	if command.TextIsComment && answer.Option > 0 && !question.AcceptsText {
+		answer.Text = ""
+	}
+	answer, chosen, err := normalizeQuestionAnswer(question, answer)
 	if err != nil {
 		return nil, err
 	}
