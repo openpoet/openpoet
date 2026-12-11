@@ -151,10 +151,10 @@ func clearSessionCookie(w http.ResponseWriter) {
 }
 
 func isExemptPath(path string) bool {
-	// /dq/1/ authenticates the DeciQueue app with its own device credential
-	// (handlers/dq.go) and never reads cookies; discovery is public metadata.
-	exemptPrefixes := []string{"/pair", "/static/", "/favicon", "/dq/1/"}
-	exemptExact := []string{"/sw.js", "/manifest.json", "/.well-known/decision-queue"}
+	// /o/ is a one-time artifact link for the DeciQueue app
+	// (handlers/deciqueue_once.go): the ticket is the credential, used once.
+	exemptPrefixes := []string{"/pair", "/static/", "/favicon", "/o/"}
+	exemptExact := []string{"/sw.js", "/manifest.json"}
 
 	for _, p := range exemptExact {
 		if path == p {

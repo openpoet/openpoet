@@ -36,6 +36,36 @@ const (
 	deciqueueComplement = 10 * time.Minute
 )
 
+const (
+	// deciqueueChannel is the channel the decision queue records for answers from the app.
+	deciqueueChannel = "app"
+	// deciqueueMaxSnoozeMinutes is the longest snooze the contract allows (30 days).
+	deciqueueMaxSnoozeMinutes = 30 * 24 * 60
+	// deciqueueOpRetention is how long the op_id ledger remembers a result.
+	deciqueueOpRetention = 30 * 24 * time.Hour
+)
+
+// dqErrorOf maps an application error to a status and a contract error code.
+func dqErrorOf(err error) (int, string, string) {
+	code := application.ErrorCode(err)
+	switch {
+	case application.ErrorIsKind(err, application.ErrorNotFound):
+		return http.StatusNotFound, "not_found", err.Error()
+	case application.ErrorIsKind(err, application.ErrorConflict):
+		switch {
+		case strings.Contains(code, "already_answered"):
+			return http.StatusConflict, "already_answered", err.Error()
+		case strings.Contains(code, "version"):
+			return http.StatusConflict, "version_conflict", err.Error()
+		default:
+			return http.StatusConflict, "not_actionable", err.Error()
+		}
+	case application.ErrorIsKind(err, application.ErrorValidation):
+		return http.StatusUnprocessableEntity, "validation_failed", err.Error()
+	}
+	return http.StatusInternalServerError, "internal", "internal error"
+}
+
 var deciqueueActions = []string{"answer", "complement", "request_context", "snooze", "skip", "mark", "open", "open_link", "presented"}
 
 type deciqueueState struct {
@@ -348,7 +378,9 @@ func (a *API) deciqueueCardOf(ctx context.Context, view application.DecisionCard
 	case view.ArtifactID != "":
 		card.Link = &deciqueue.CardLink{URL: links.Absolute(ctx, "/app/artifact/"+view.ArtifactID), Label: "Artifact", ReadMinutes: view.ReadMinutes, Protected: true}
 	case view.Link != "":
-		card.Link = &deciqueue.CardLink{URL: links.Absolute(ctx, view.Link), ReadMinutes: view.ReadMinutes, Protected: strings.HasPrefix(view.Link, "/")}
+		// Only artifacts open through a one-time URL (open_link); another
+		// OpenPoet page opens as it is, in a browser paired with OpenPoet.
+		card.Link = &deciqueue.CardLink{URL: links.Absolute(ctx, view.Link), ReadMinutes: view.ReadMinutes}
 	}
 	if r := view.ContextRequest; r != nil {
 		state := "sent"
@@ -511,19 +543,19 @@ func (s *deciqueueSync) apply(ctx context.Context, action deciqueue.Action) (dec
 		}
 		view, err = service.Answer(ctx, application.AnswerDecisionCommand{
 			Ref: ref, ExpectedVersion: action.Version, OptionID: option, Text: text, FromAudio: fromAudio,
-			Mode: mode, Channel: dqChannel, Authorization: auth,
+			Mode: mode, Channel: deciqueueChannel, Authorization: auth,
 		})
 	case "complement":
 		if r, internal, stop := need(); stop {
 			return r, internal
 		}
-		view, err = service.Complement(ctx, application.ComplementDecisionCommand{Ref: ref, Text: text, FromAudio: fromAudio, Channel: dqChannel, Authorization: auth})
+		view, err = service.Complement(ctx, application.ComplementDecisionCommand{Ref: ref, Text: text, FromAudio: fromAudio, Channel: deciqueueChannel, Authorization: auth})
 	case "request_context":
 		if r, internal, stop := need(); stop {
 			return r, internal
 		}
 		view, err = service.RequestContext(ctx, application.RequestDecisionContextCommand{
-			Ref: ref, ExpectedVersion: action.Version, Text: text, FromAudio: fromAudio, Channel: dqChannel, Authorization: auth,
+			Ref: ref, ExpectedVersion: action.Version, Text: text, FromAudio: fromAudio, Channel: deciqueueChannel, Authorization: auth,
 		})
 	case "snooze":
 		if r, internal, stop := need(); stop {
@@ -533,14 +565,14 @@ func (s *deciqueueSync) apply(ctx context.Context, action deciqueue.Action) (dec
 		if action.Minutes != nil {
 			minutes = *action.Minutes
 		}
-		if minutes < 1 || minutes > dqMaxSnoozeMinutes {
+		if minutes < 1 || minutes > deciqueueMaxSnoozeMinutes {
 			return deciqueueFail(op, "invalid_value", "minutes must be between 1 and 43200"), false
 		}
 		until := time.Now().Add(time.Duration(minutes) * time.Minute)
 		view, err = service.Snooze(ctx, application.SnoozeDecisionCommand{Ref: ref, Until: &until, Authorization: auth})
 	case "skip":
 		var result *application.DecisionSkipResult
-		result, err = service.Skip(ctx, application.SkipDecisionCommand{Ref: ref, Deck: action.Deck, Via: dqChannel, Authorization: auth})
+		result, err = service.Skip(ctx, application.SkipDecisionCommand{Ref: ref, Deck: action.Deck, Via: deciqueueChannel, Authorization: auth})
 		if err == nil {
 			view = &result.Skipped
 		}
@@ -556,9 +588,9 @@ func (s *deciqueueSync) apply(ctx context.Context, action deciqueue.Action) (dec
 	case "open", "presented":
 		var desk *application.DecisionDeskView
 		if action.CardID != "" {
-			desk, err = service.Open(ctx, application.OpenDecisionCommand{Ref: ref, Via: dqChannel, Authorization: auth})
+			desk, err = service.Open(ctx, application.OpenDecisionCommand{Ref: ref, Via: deciqueueChannel, Authorization: auth})
 		} else {
-			desk, err = service.Next(ctx, application.NextDecisionCommand{Deck: action.Deck, Via: dqChannel, Authorization: auth})
+			desk, err = service.Next(ctx, application.NextDecisionCommand{Deck: action.Deck, Via: deciqueueChannel, Authorization: auth})
 		}
 		if err == nil && desk != nil {
 			view = desk.Card
@@ -571,7 +603,18 @@ func (s *deciqueueSync) apply(ctx context.Context, action deciqueue.Action) (dec
 		if card.Link == nil {
 			return deciqueueFail(op, "not_found", "this card has no link"), false
 		}
-		return deciqueue.Result{OpID: op, OK: true, URL: card.Link.URL}, false
+		if current.ArtifactID == "" {
+			return deciqueue.Result{OpID: op, OK: true, URL: card.Link.URL}, false
+		}
+		ticket, err := s.api.deciqueueLinks().issue(current.ArtifactID, time.Now())
+		if err != nil {
+			return deciqueue.Result{}, true
+		}
+		url := s.api.Links().Absolute(ctx, deciqueueOncePath+ticket)
+		if url == "" {
+			return deciqueueFail(op, "not_actionable", "OpenPoet has no public address configured (Settings › Public base URL), so it cannot make a link the phone can open"), false
+		}
+		return deciqueue.Result{OpID: op, OK: true, URL: url}, false
 	default:
 		return deciqueueFail(op, "not_supported", "unknown action "+action.Action), false
 	}

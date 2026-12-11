@@ -157,9 +157,10 @@ func validateUIActionManifest(t *testing.T, manifest uiActionManifest) (map[stri
 	// 4 with hooks.ingest_antigravity (the agy CLI hook bridge); 6 with the
 	// dq/1 pairing code and device revocation for the DeciQueue app; 7 with
 	// approving the code the DeciQueue app shows; 9 with connecting to and
-	// disconnecting from the DeciQueue app by the link it shows (contract v1).
-	if implemented != 152 || internal != 9 {
-		t.Errorf("manifest convergence = %d implemented/%d internal, want 152/9", implemented, internal)
+	// disconnecting from the DeciQueue app by the link it shows (contract v1);
+	// 6 once the three dq/1 routes were retired.
+	if implemented != 152 || internal != 6 {
+		t.Errorf("manifest convergence = %d implemented/%d internal, want 152/6", implemented, internal)
 	}
 	allowlist := make(map[string]struct{}, len(manifest.Allowlist))
 	for _, item := range manifest.Allowlist {

@@ -149,9 +149,9 @@ type API struct {
 	linksOnce sync.Once
 	links     *application.LinkService
 
-	// dq/1 source state (pairing throttle, last-seen debounce).
-	dqOnce  sync.Once
-	dqState *dqState
+	// One-time artifact links for the DeciQueue app (deciqueue_once.go).
+	deciqueueOnceInit    sync.Once
+	deciqueueOnceTickets *deciqueueOnceStore
 	// deciqueueState runs the DeciQueue contract v1 connections.
 	deciqueueOnce  sync.Once
 	deciqueueState *deciqueueState

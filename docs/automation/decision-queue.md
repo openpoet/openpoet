@@ -218,29 +218,31 @@ that links to the card, with a web push. Pushes are at least two minutes
 apart. Inside that window the notification is still stored and shown in the
 app, without a push.
 
-## dq/1: the DeciQueue app
+## The DeciQueue app (contract v1)
 
-OpenPoet is also a source of the DeciQueue Android app, which speaks the open
-`dq/1` protocol (spec: `spec/dq-1.md` in github.com/miqueiasdernier/deciqueue).
+OpenPoet is a client of the DeciQueue Android app. The app owns the contract
+(`spec/deciqueue-v1.md` in github.com/miqueiasdernier/deciqueue); OpenPoet
+adapts to it (`internal/deciqueue`, `internal/handlers/deciqueue_client.go`).
 
-- Discovery: `GET /.well-known/decision-queue`. Surface: `/dq/1/*`.
-- Pairing by a code the app shows (what Settings offers): the app calls
-  `POST /dq/1/pair/start` and shows the short code; the signed-in owner types
-  it in Settings › DeciQueue App (`POST /api/dq/pair-requests/approve`); the
-  app, polling `POST /dq/1/pair/poll` with its secret device code, then gets
-  its own credential once (table `dq_pair_requests`, 10 minutes, at most 10
-  requests waiting).
-- Pairing by link (kept for tests and other clients): the owner mints a
-  single-use code with `POST /api/dq/pair-codes`, which returns a
-  `deciqueue://pair?base=…&code=…` link redeemed at `POST /dq/1/pair`.
-- Either way the app gets its own credential (prefix `opdq1_`; only its
-  SHA-256 is stored, table `dq_devices`).
-- The credential reaches only `/dq/1/*`. The REST actor resolver does not
-  know the prefix, so it cannot act as the owner on `/api`. `/dq/1/*` is
-  exempt from the tunnel's cookie check and authenticates by itself.
-- Actions carry an `op_id`; the `dq_ops` ledger returns the first result to a
-  retry instead of acting twice. Answers from the app have channel `app`.
-- Devices: `GET /api/dq/devices`, `DELETE /api/dq/devices/{id}`; the app can
-  revoke itself with `DELETE /dq/1/device`.
-- `/d/{ref}` is the canonical card link (it opens the web card screen until
-  that screen is retired).
+- Connecting: in the app, New connection shows a link
+  (`https://<relay>/c/<mailbox>#k=<key>&p=<pairing>`). The signed-in owner
+  pastes it in Settings › DeciQueue App (`POST /api/deciqueue/connections`);
+  OpenPoet claims the relay mailbox and says `hello`, and the person accepts
+  it in the app. One link per client; it works once, for 10 minutes.
+- Storage: `deciqueue_connections` (the key and the relay token encrypted
+  with the credentials key) and `deciqueue_sent` (the card versions already
+  sent). The relay sees only encrypted messages.
+- Sync: every connection sends each card and its changes (`card`,
+  `card_gone`) and the queue, and applies the app's actions through the
+  decision service with channel `app`. Actions carry an `op_id`; the
+  `dq_ops` ledger returns the first result to a retry instead of acting twice.
+- Artifacts: a card about an artifact carries a `protected` link. The app
+  asks for it with `open_link` and gets `/o/<ticket>`: the artifact,
+  read-only, once, within 5 minutes, with the artifact sandbox headers and no
+  session. It needs the public base URL. Other OpenPoet pages are sent as
+  plain links (they open in a browser paired with OpenPoet).
+- Disconnecting: `DELETE /api/deciqueue/connections/{id}` deletes the
+  mailbox; the app does the same from its side, and OpenPoet ends the
+  connection when the mailbox is gone.
+- The earlier `dq/1` surface (`/dq/1/*`, `/.well-known/decision-queue`,
+  `/d/{ref}`, pairing by code) is retired. Its tables stay, unused.

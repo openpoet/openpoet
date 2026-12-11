@@ -3,6 +3,8 @@ package handlers
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,7 +28,9 @@ func deciqueueTestRouter(t *testing.T) (*API, http.Handler) {
 		r.Get("/deciqueue/connections", api.ListDeciQueueConnections)
 		r.Post("/deciqueue/connections", api.ConnectDeciQueue)
 		r.Delete("/deciqueue/connections/{id}", api.DisconnectDeciQueue)
+		r.Post("/artifacts", api.CreateArtifact)
 	})
+	router.Get(deciqueueOncePath+"{ticket}", api.OpenDeciQueueOnce)
 	t.Cleanup(func() {
 		state := api.deciqueue()
 		state.mu.Lock()
@@ -48,6 +52,7 @@ func cardOf(t *testing.T, raw json.RawMessage) deciqueue.Card {
 }
 
 func TestDeciQueueClientEndToEnd(t *testing.T) {
+	t.Setenv(application.PublicBaseURLEnv, "https://openpoet.example.com")
 	_, router := deciqueueTestRouter(t)
 	person := application.Actor{Type: "user", ID: platformUIActorID}
 	session := application.Actor{Type: "session", ID: "sess-x"}
@@ -158,6 +163,41 @@ func TestDeciQueueClientEndToEnd(t *testing.T) {
 		_ = json.Unmarshal(b, &gone)
 		return gone.ID == id3
 	})
+
+	// A card about an artifact opens through a one-time, read-only URL.
+	published, artifact := artifactRequest(t, router, http.MethodPost, "/api/artifacts", map[string]any{
+		"title": "Plan", "html": "<!doctype html><html><body><h1>The plan to read</h1></body></html>",
+	}, &session)
+	if published.Code != http.StatusCreated {
+		t.Fatalf("artifact = %d %s", published.Code, published.Body.String())
+	}
+	artifactID := artifact["artifact"].(map[string]any)["id"].(string)
+	_, fourth := artifactRequest(t, router, http.MethodPost, "/api/decisions", map[string]any{
+		"question": "Approve the plan?", "context": "The plan is in the artifact; it changes the release order.", "kind": "read",
+		"artifact_id": artifactID, "urgency": "today", "effort": "medium",
+	}, &session)
+	id4 := fourth["card"].(map[string]any)["id"].(string)
+	c4 := cardOf(t, app.WaitFor(deciqueue.TypeCard, func(b json.RawMessage) bool { return cardOf(t, b).ID == id4 }))
+	if c4.Link == nil || !c4.Link.Protected {
+		t.Fatalf("artifact link = %+v", c4.Link)
+	}
+	opened := app.Result(app.Act(deciqueue.Action{CardID: id4, Action: "open_link"}))
+	if !opened.OK || !strings.Contains(opened.URL, deciqueueOncePath) {
+		t.Fatalf("open_link = %+v", opened)
+	}
+	path := opened.URL[strings.Index(opened.URL, deciqueueOncePath):]
+	first := httptest.NewRecorder()
+	router.ServeHTTP(first, httptest.NewRequest(http.MethodGet, path, nil))
+	if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), "The plan to read") ||
+		!strings.HasPrefix(first.Header().Get("Content-Security-Policy"), "sandbox allow-scripts") ||
+		strings.Contains(first.Body.String(), "data-openpoet-bridge") || first.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("first open = %d %q %v", first.Code, first.Body.String(), first.Header())
+	}
+	again := httptest.NewRecorder()
+	router.ServeHTTP(again, httptest.NewRequest(http.MethodGet, path, nil))
+	if again.Code != http.StatusGone {
+		t.Fatalf("again open = %d, want 410", again.Code)
+	}
 
 	// Disconnecting deletes the mailbox.
 	connID := conn["id"].(string)

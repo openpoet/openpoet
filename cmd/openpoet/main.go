@@ -747,9 +747,9 @@ func main() {
 	}
 	r.Mount("/api/automation/v1", automation.NewHandler(db, automationDeps))
 
-	// dq/1: OpenPoet as a source of the DeciQueue app. Own device credential;
-	// outside /api, so the REST actor resolver never treats it as the owner.
-	api.RegisterDQRoutes(r)
+	// DeciQueue app (contract v1): one-time artifact links (/o/{ticket}),
+	// outside /api; the ticket is the only credential.
+	api.RegisterDeciQueueRoutes(r)
 
 	// API routes
 	// DEBUG: Client error reporting endpoint
@@ -1126,13 +1126,9 @@ func main() {
 		r.Post("/decisions/{ref}/request-context", api.RequestDecisionContext)
 		r.Post("/decisions/{ref}/skip", api.SkipDecision)
 		r.Post("/decisions/{ref}/mark", api.MarkDecision)
-		r.Post("/dq/pair-codes", api.CreateDQPairCode)
-		r.Post("/dq/pair-requests/approve", api.ApproveDQPairRequest)
 		r.Get("/deciqueue/connections", api.ListDeciQueueConnections)
 		r.Post("/deciqueue/connections", api.ConnectDeciQueue)
 		r.Delete("/deciqueue/connections/{id}", api.DisconnectDeciQueue)
-		r.Get("/dq/devices", api.ListDQDevices)
-		r.Delete("/dq/devices/{id}", api.RevokeDQDevice)
 		r.Post("/artifacts", api.CreateArtifact)
 		r.Get("/artifacts", api.ListArtifacts)
 		r.Get("/artifacts/legacy-docs/report", api.LegacyDocsReport)

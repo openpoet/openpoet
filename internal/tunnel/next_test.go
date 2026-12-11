@@ -83,3 +83,18 @@ func TestPairingPageSendsTheDeviceToItsDestination(t *testing.T) {
 		t.Fatalf("destination was embedded unescaped")
 	}
 }
+
+func TestExemptPathsAfterDQ1Retired(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/o/ticket":                   true,
+		"/pair":                       true,
+		"/dq/1/cards":                 false,
+		"/.well-known/decision-queue": false,
+		"/app/artifact/abc":           false,
+		"/api/deciqueue/connections":  false,
+	} {
+		if got := isExemptPath(path); got != want {
+			t.Errorf("isExemptPath(%q) = %v, want %v", path, got, want)
+		}
+	}
+}
