@@ -2031,6 +2031,9 @@ func (cs *ConfigSyncer) buildOpenCodeMCPConfig(ctx context.Context, project *dat
 			entries[server.Name] = entry
 		}
 	}
+	if err := cs.applyBrowserProfiles(ctx, project, entries); err != nil {
+		return nil, err
+	}
 
 	names := make([]string, 0, len(entries))
 	for name := range entries {
@@ -2286,6 +2289,9 @@ func (cs *ConfigSyncer) buildCodexConfigTOML(ctx context.Context, project *datab
 			return "", decodeErr
 		}
 		entries[server.Name] = entry
+	}
+	if err := cs.applyBrowserProfiles(ctx, project, entries); err != nil {
+		return "", err
 	}
 
 	var sb strings.Builder

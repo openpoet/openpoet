@@ -112,6 +112,7 @@ var migrations = []Migration{
 	{Version: 92, Description: "decision queue: context requests (the person asks the owner for context; the card waits and comes back), skipping a card to the back of the deck, and the important flag (decision_cards: context_request*, context_delivery, context_received_at, context_return_by, context_reply, context_returned_at, context_return_reason, context_requestable, skip_count, skipped_at, skip_hold, important)", Up: migrateV92},
 	{Version: 93, Description: "artifacts: a declared question can be deferred or already decided, so it no longer waits for the person (artifact_questions.status)", Up: migrateV93},
 	{Version: 94, Description: "dq/1 source for the DeciQueue app: paired app devices with a hashed per-device credential (dq_devices), one-time pairing codes (dq_pair_codes) and the idempotency ledger of device actions by op_id (dq_ops)", Up: migrateV94},
+	{Version: 95, Description: "named browser profiles per project: each one becomes its own Playwright MCP server (playwright-<name>), in a dedicated browser data directory or through the browser extension with an encrypted token (browser_profiles)", Up: migrateV95},
 }
 
 // RunMigrations applies all pending migrations to the database.
@@ -2843,6 +2844,35 @@ func migrateV94(tx *sqlx.Tx) error {
 	for _, statement := range statements {
 		if _, err := tx.Exec(statement); err != nil {
 			return fmt.Errorf("migrateV94 failed: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV95 adds named browser profiles. A project lists the browser
+// accounts its sessions may drive (e.g. "personal", "work"); each enabled
+// profile is injected as its own Playwright MCP server. extension_token holds
+// a secretvalue envelope, never plaintext.
+func migrateV95(tx *sqlx.Tx) error {
+	statements := []string{
+		`CREATE TABLE IF NOT EXISTS browser_profiles (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+			name TEXT NOT NULL,
+			mode TEXT NOT NULL DEFAULT 'dedicated',
+			browser TEXT NOT NULL DEFAULT 'chrome',
+			user_data_dir TEXT NOT NULL DEFAULT '',
+			extension_token TEXT NOT NULL DEFAULT '',
+			enabled INTEGER NOT NULL DEFAULT 1,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE(project_id, name)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_browser_profiles_project ON browser_profiles(project_id)`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("migrateV95 failed: %w", err)
 		}
 	}
 	return nil

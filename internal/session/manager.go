@@ -1853,6 +1853,11 @@ func (m *Manager) buildMCPConfigJSON(ctx context.Context, project *database.Proj
 		mcpServers[server.Name] = serverConfig
 	}
 
+	// Named browser profiles replace the plain "playwright" server.
+	if err := m.applyBrowserProfiles(ctx, project, mcpServers, decrypt); err != nil {
+		return "", fmt.Errorf("browser profiles: %w", err)
+	}
+
 	// Resolve effective tool policy for the project to decide whether to inject OpenPoet MCP.
 	// If the project has an explicit policy, it overrides the global policy entirely.
 	// If the project has no explicit policy, the global session policy is inherited.

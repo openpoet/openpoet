@@ -1060,6 +1060,10 @@ func main() {
 		r.Post("/projects/{id}/mcp-servers", api.CreateProjectMCPServerHandler)
 		r.Put("/projects/{id}/mcp-servers/{mcpId}", api.UpdateProjectMCPServerHandler)
 		r.Delete("/projects/{id}/mcp-servers/{mcpId}", api.DeleteProjectMCPServerHandler)
+		r.Get("/projects/{id}/browser-profiles", api.ListBrowserProfilesHandler)
+		r.Post("/projects/{id}/browser-profiles", api.CreateBrowserProfileHandler)
+		r.Put("/projects/{id}/browser-profiles/{profileId}", api.UpdateBrowserProfileHandler)
+		r.Delete("/projects/{id}/browser-profiles/{profileId}", api.DeleteBrowserProfileHandler)
 
 		// Project custom tools
 		r.Get("/projects/{id}/custom-tools", api.ListProjectTools)

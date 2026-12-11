@@ -85,6 +85,8 @@ type PlatformApplicationServices struct {
 	Configuration automation.ConfigurationPlatformServices
 	Execution     automation.ExecutionPlatformServices
 	Collaboration automation.CollaborationPlatformServices
+	// BrowserProfiles is served to the UI only; it has no automation capability.
+	BrowserProfiles *application.BrowserProfileService
 }
 
 type PlatformAutomationReadiness struct {
@@ -225,9 +227,10 @@ func (a *API) ConfigurePlatformServices(services PlatformServices) error {
 	a.platformCapabilities = registry
 	a.workspaceService = workspaceService
 	a.platformServices = &PlatformApplicationServices{
-		Configuration: configuration,
-		Execution:     execution,
-		Collaboration: collaboration,
+		Configuration:   configuration,
+		Execution:       execution,
+		Collaboration:   collaboration,
+		BrowserProfiles: application.NewBrowserProfileService(services.DB, services.Encryptor, effects),
 	}
 	a.platformMu.Unlock()
 	if binder, ok := any(services.HookHandler).(interface{ BindPlatformAPI(*API) }); ok {
