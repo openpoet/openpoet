@@ -228,6 +228,14 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 			r.waitErr = err
 		}
 		close(r.done)
+		// The backend may exit on its own (not through Stop); its launch
+		// files hold a session bearer, so remove them while the SSH
+		// connection is still up. Done is already closed, so a dead
+		// connection cannot hold up the session's exit.
+		r.mu.Lock()
+		client, paths := r.takeLaunchFiles()
+		r.mu.Unlock()
+		removeRemoteFiles(client, paths)
 	}()
 
 	return nil
@@ -830,18 +838,35 @@ func (r *RemoteRunner) Stop() error {
 		_ = r.providerTunnelListener.Close()
 	}
 
-	if r.launcherPath != "" {
-		removeRemoteFile(r.client, r.launcherPath)
-	}
-	if r.mcpConfigPath != "" {
-		removeRemoteFile(r.client, r.mcpConfigPath)
-	}
+	client, paths := r.takeLaunchFiles()
+	removeRemoteFiles(client, paths)
 
 	if r.client != nil {
 		r.client.Close()
 	}
 
 	return nil
+}
+
+// takeLaunchFiles hands over the uploaded launcher and MCP config paths
+// exactly once, for Stop or for the backend exiting on its own. The caller
+// holds r.mu.
+func (r *RemoteRunner) takeLaunchFiles() (*ssh.Client, []string) {
+	var paths []string
+	for _, p := range []string{r.launcherPath, r.mcpConfigPath} {
+		if p != "" {
+			paths = append(paths, p)
+		}
+	}
+	r.launcherPath = ""
+	r.mcpConfigPath = ""
+	return r.client, paths
+}
+
+func removeRemoteFiles(client *ssh.Client, paths []string) {
+	for _, p := range paths {
+		removeRemoteFile(client, p)
+	}
 }
 
 func (r *RemoteRunner) Write(data []byte) (int, error) {

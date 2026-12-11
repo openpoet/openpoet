@@ -195,3 +195,15 @@ func TestUploadPOSIXLaunchFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteLaunchFilesAreHandedOverOnce(t *testing.T) {
+	r := &RemoteRunner{launcherPath: "/home/dev/.openpoet/run/launch-a.sh", mcpConfigPath: "/home/dev/.openpoet/run/mcp-a.json"}
+	_, paths := r.takeLaunchFiles()
+	if len(paths) != 2 || paths[0] != "/home/dev/.openpoet/run/launch-a.sh" || paths[1] != "/home/dev/.openpoet/run/mcp-a.json" {
+		t.Fatalf("first take = %v, want launcher and MCP config", paths)
+	}
+	if _, again := r.takeLaunchFiles(); len(again) != 0 {
+		t.Fatalf("second take = %v, want nothing: Stop and the exit watcher must not both delete", again)
+	}
+	removeRemoteFiles(nil, []string{"/home/dev/x"}) // no client: a no-op, not a panic
+}
