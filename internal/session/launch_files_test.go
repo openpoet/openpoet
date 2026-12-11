@@ -174,6 +174,9 @@ func TestUploadPOSIXLaunchFiles(t *testing.T) {
 	if !strings.Contains(launcher, files.MCPConfig) || !strings.Contains(launcher, "export OPENPOET_SESSION_TOKEN=") {
 		t.Fatalf("launcher misses the config path or env:\n%s", launcher)
 	}
+	if !strings.HasPrefix(files.MCPConfig, "/") || !strings.HasPrefix(files.Launcher, "/") || files.LaunchArgs[1] != files.MCPConfig {
+		t.Fatalf("launch paths must be absolute: %+v", files)
+	}
 	if !strings.HasPrefix(files.Launcher, root) {
 		t.Fatalf("launcher %s outside the working directory %s", files.Launcher, root)
 	}

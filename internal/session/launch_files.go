@@ -103,12 +103,16 @@ type remoteLaunchFiles struct {
 // paths. The returned LaunchArgs reference the config file.
 func uploadPOSIXLaunchFiles(sc *sftp.Client, envVars map[string]string, workDir, backendCommand string, args []string) (remoteLaunchFiles, error) {
 	var files remoteLaunchFiles
-	dir, err := sc.RealPath(remoteLaunchDir)
-	if err != nil || dir == "" {
-		dir = remoteLaunchDir
-	}
-	if err := sc.MkdirAll(dir); err != nil {
+	if err := sc.MkdirAll(remoteLaunchDir); err != nil {
 		return files, fmt.Errorf("create %s: %w", remoteLaunchDir, err)
+	}
+	// The backend runs in the project directory, so every path handed to it
+	// must be absolute. Some sftp servers (macOS) do not resolve a path that
+	// does not exist yet, hence the lookup after MkdirAll and the fallback to
+	// the session's working directory (the SSH user's home).
+	dir, err := remoteAbsPath(sc, remoteLaunchDir)
+	if err != nil {
+		return files, err
 	}
 	if err := sc.Chmod(dir, 0o700); err != nil {
 		return files, fmt.Errorf("protect %s: %w", remoteLaunchDir, err)
@@ -135,6 +139,18 @@ func uploadPOSIXLaunchFiles(sc *sftp.Client, envVars map[string]string, workDir,
 	}
 	files.LaunchArgs = launchArgs
 	return files, nil
+}
+
+// remoteAbsPath returns rel as an absolute path on the sftp server.
+func remoteAbsPath(sc *sftp.Client, rel string) (string, error) {
+	if real, err := sc.RealPath(rel); err == nil && path.IsAbs(real) {
+		return real, nil
+	}
+	wd, err := sc.Getwd()
+	if err != nil || !path.IsAbs(wd) {
+		return "", fmt.Errorf("resolve %s to an absolute path: %v", rel, err)
+	}
+	return path.Join(wd, rel), nil
 }
 
 // writeRemoteFile0600 creates path with mode 0600 before any byte is written.
