@@ -113,6 +113,7 @@ var migrations = []Migration{
 	{Version: 93, Description: "artifacts: a declared question can be deferred or already decided, so it no longer waits for the person (artifact_questions.status)", Up: migrateV93},
 	{Version: 94, Description: "dq/1 source for the DeciQueue app: paired app devices with a hashed per-device credential (dq_devices), one-time pairing codes (dq_pair_codes) and the idempotency ledger of device actions by op_id (dq_ops)", Up: migrateV94},
 	{Version: 95, Description: "named browser profiles per project: each one becomes its own Playwright MCP server (playwright-<name>), in a dedicated browser data directory or through the browser extension with an encrypted token (browser_profiles)", Up: migrateV95},
+	{Version: 96, Description: "dq/1 pairing by a code the DeciQueue app shows: requests waiting for the owner to type the code (dq_pair_requests: hashed device code, user code, device name, expiry, approval, delivery)", Up: migrateV96},
 }
 
 // RunMigrations applies all pending migrations to the database.
@@ -2873,6 +2874,33 @@ func migrateV95(tx *sqlx.Tx) error {
 	for _, statement := range statements {
 		if _, err := tx.Exec(statement); err != nil {
 			return fmt.Errorf("migrateV95 failed: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV96 adds dq/1 pairing by a code the app shows (spec §3.1): the app
+// starts a request and polls it with a secret device code (only its SHA-256
+// is kept); the owner approves it by typing the short user code in Settings.
+func migrateV96(tx *sqlx.Tx) error {
+	statements := []string{
+		`CREATE TABLE IF NOT EXISTS dq_pair_requests (
+			id TEXT PRIMARY KEY,
+			device_code_hash TEXT NOT NULL UNIQUE,
+			user_code TEXT NOT NULL,
+			device_name TEXT NOT NULL,
+			platform TEXT NOT NULL DEFAULT '',
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			expires_at DATETIME NOT NULL,
+			approved_at DATETIME,
+			delivered_at DATETIME,
+			device_id TEXT
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_dq_pair_requests_user_code ON dq_pair_requests(user_code)`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("migrateV96 failed: %w", err)
 		}
 	}
 	return nil

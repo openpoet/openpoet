@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -22,6 +23,7 @@ func dqTestRouter(t *testing.T) (*API, http.Handler) {
 	router.Route("/api", func(r chi.Router) {
 		r.Post("/decisions", api.CreateDecision)
 		r.Post("/dq/pair-codes", api.CreateDQPairCode)
+		r.Post("/dq/pair-requests/approve", api.ApproveDQPairRequest)
 		r.Get("/dq/devices", api.ListDQDevices)
 	})
 	api.RegisterDQRoutes(router)
@@ -147,5 +149,64 @@ func TestDQCredentialIsNotARESTActor(t *testing.T) {
 	request.Header.Set("Authorization", "Bearer "+dqCredentialPrefix+"anything")
 	if _, ok := resolveRESTActor(api.db, []byte("secret"), nil, "", request); ok {
 		t.Fatal("a dq credential resolved as a REST actor")
+	}
+}
+
+func TestDQPairByCodeTheAppShows(t *testing.T) {
+	_, router := dqTestRouter(t)
+	person := application.Actor{Type: "user", ID: platformUIActorID}
+	session := application.Actor{Type: "session", ID: "sess-x"}
+
+	started, start := dqRequest(t, router, http.MethodPost, "/dq/1/pair/start", "", map[string]any{"device_name": "POCO X8 Pro", "platform": "android"})
+	if started.Code != http.StatusCreated || start["device_code"] == "" || len(start["user_code"].(string)) != 9 {
+		t.Fatalf("start = %d %v", started.Code, start)
+	}
+	deviceCode := start["device_code"].(string)
+	userCode := start["user_code"].(string)
+
+	if waiting, body := dqRequest(t, router, http.MethodPost, "/dq/1/pair/poll", "", map[string]any{"device_code": deviceCode}); waiting.Code != http.StatusAccepted || body["status"] != "pending" {
+		t.Fatalf("poll before approval = %d %v", waiting.Code, body)
+	}
+	if denied, _ := artifactRequest(t, router, http.MethodPost, "/api/dq/pair-requests/approve", map[string]any{"user_code": userCode}, &session); denied.Code != http.StatusForbidden {
+		t.Fatalf("a session approved a pairing: %d", denied.Code)
+	}
+	if wrong, _ := artifactRequest(t, router, http.MethodPost, "/api/dq/pair-requests/approve", map[string]any{"user_code": "AAAA-AAAA"}, &person); wrong.Code != http.StatusNotFound {
+		t.Fatalf("an unknown code was approved: %d", wrong.Code)
+	}
+	// Case and dashes do not matter.
+	typed := strings.ToLower(strings.ReplaceAll(userCode, "-", ""))
+	approved, body := artifactRequest(t, router, http.MethodPost, "/api/dq/pair-requests/approve", map[string]any{"user_code": typed}, &person)
+	if approved.Code != http.StatusOK || body["device_name"] != "POCO X8 Pro" {
+		t.Fatalf("approve = %d %v", approved.Code, body)
+	}
+
+	paired, result := dqRequest(t, router, http.MethodPost, "/dq/1/pair/poll", "", map[string]any{"device_code": deviceCode})
+	if paired.Code != http.StatusCreated {
+		t.Fatalf("poll after approval = %d %v", paired.Code, result)
+	}
+	credential := result["credential"].(string)
+	if listed, _ := dqRequest(t, router, http.MethodGet, "/dq/1/cards", credential, nil); listed.Code != http.StatusOK {
+		t.Fatalf("the delivered credential does not work: %d", listed.Code)
+	}
+	if again, _ := dqRequest(t, router, http.MethodPost, "/dq/1/pair/poll", "", map[string]any{"device_code": deviceCode}); again.Code != http.StatusGone {
+		t.Fatalf("the credential was delivered twice: %d", again.Code)
+	}
+	if again, _ := artifactRequest(t, router, http.MethodPost, "/api/dq/pair-requests/approve", map[string]any{"user_code": userCode}, &person); again.Code != http.StatusNotFound {
+		t.Fatalf("a delivered code was approved again: %d", again.Code)
+	}
+	if unknown, _ := dqRequest(t, router, http.MethodPost, "/dq/1/pair/poll", "", map[string]any{"device_code": "nope"}); unknown.Code != http.StatusNotFound {
+		t.Fatalf("unknown device code = %d", unknown.Code)
+	}
+	listedDevices, devices := artifactRequest(t, router, http.MethodGet, "/api/dq/devices", nil, &person)
+	if listedDevices.Code != http.StatusOK || devices["devices"].([]any)[0].(map[string]any)["name"] != "POCO X8 Pro" {
+		t.Fatalf("devices = %d %v", listedDevices.Code, devices)
+	}
+
+	// Requests nobody approves are capped.
+	for i := 0; i < dqPairWaitingLimit; i++ {
+		dqRequest(t, router, http.MethodPost, "/dq/1/pair/start", "", map[string]any{"device_name": "x"})
+	}
+	if capped, _ := dqRequest(t, router, http.MethodPost, "/dq/1/pair/start", "", map[string]any{"device_name": "x"}); capped.Code != http.StatusTooManyRequests {
+		t.Fatalf("waiting requests are not capped: %d", capped.Code)
 	}
 }

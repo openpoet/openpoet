@@ -1125,6 +1125,7 @@ func main() {
 		r.Post("/decisions/{ref}/skip", api.SkipDecision)
 		r.Post("/decisions/{ref}/mark", api.MarkDecision)
 		r.Post("/dq/pair-codes", api.CreateDQPairCode)
+		r.Post("/dq/pair-requests/approve", api.ApproveDQPairRequest)
 		r.Get("/dq/devices", api.ListDQDevices)
 		r.Delete("/dq/devices/{id}", api.RevokeDQDevice)
 		r.Post("/artifacts", api.CreateArtifact)

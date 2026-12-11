@@ -44,6 +44,8 @@ const (
 	dqMaxSnoozeMinutes  = 30 * 24 * 60
 	dqPairFailureWindow = 10 * time.Minute
 	dqPairFailureLimit  = 20
+	dqPairPollInterval  = 3
+	dqPairWaitingLimit  = 10
 )
 
 var dqCapabilities = []string{"answer", "complement", "request_context", "skip", "snooze", "mark", "presented", "events"}
@@ -174,6 +176,8 @@ func (a *API) RegisterDQRoutes(r chi.Router) {
 	r.Get("/d/{ref}", a.DQCardLink)
 	r.Route("/dq/1", func(r chi.Router) {
 		r.Post("/pair", a.DQPair)
+		r.Post("/pair/start", a.DQPairStart)
+		r.Post("/pair/poll", a.DQPairPoll)
 		r.Group(func(r chi.Router) {
 			r.Use(a.dqAuth)
 			r.Get("/cards", a.DQListCards)
@@ -189,6 +193,7 @@ func (a *API) RegisterDQRoutes(r chi.Router) {
 func (a *API) DQDiscovery(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, map[string]any{
 		"protocol": dqProtocol, "name": "OpenPoet", "base": "/dq/1", "capabilities": dqCapabilities,
+		"pairing": []string{"code", "link"},
 	})
 }
 
@@ -277,15 +282,7 @@ func (a *API) DQPair(w http.ResponseWriter, r *http.Request) {
 		dqError(w, http.StatusTooManyRequests, "too_many_attempts", "too many failed pairings; try again later")
 		return
 	}
-	name := strings.TrimSpace(input.DeviceName)
-	if name == "" || len([]rune(name)) > 80 {
-		name = "App"
-	}
-	credential := dqCredentialPrefix + base64.RawURLEncoding.EncodeToString(dqRandom(32))
-	device := database.DQDevice{
-		ID: "dqd_" + hex.EncodeToString(dqRandom(6)), Name: name, Platform: strings.TrimSpace(input.Platform),
-		CredentialHash: dqHash(credential), Scopes: `["decisions:read","decisions:answer"]`,
-	}
+	credential, device := dqNewDevice(input.DeviceName, input.Platform)
 	code := strings.ToUpper(strings.TrimSpace(input.Code))
 	if err := a.db.RedeemDQPairCode(r.Context(), dqHash(code), now, device); err != nil {
 		if errors.Is(err, database.ErrDQCodeInvalid) {
@@ -298,10 +295,144 @@ func (a *API) DQPair(w http.ResponseWriter, r *http.Request) {
 		dqError(w, http.StatusInternalServerError, "internal", "could not pair")
 		return
 	}
+	respondDQPaired(w, device.ID, credential)
+}
+
+func dqDeviceName(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" || len([]rune(name)) > 80 {
+		return "App"
+	}
+	return name
+}
+
+func dqPlatform(platform string) string {
+	platform = strings.TrimSpace(platform)
+	if len(platform) > 40 {
+		return ""
+	}
+	return platform
+}
+
+// dqNewDevice mints a device credential and the device row that holds its digest.
+func dqNewDevice(name, platform string) (string, database.DQDevice) {
+	credential := dqCredentialPrefix + base64.RawURLEncoding.EncodeToString(dqRandom(32))
+	return credential, database.DQDevice{
+		ID: "dqd_" + hex.EncodeToString(dqRandom(6)), Name: dqDeviceName(name), Platform: dqPlatform(platform),
+		CredentialHash: dqHash(credential), Scopes: `["decisions:read","decisions:answer"]`,
+	}
+}
+
+func respondDQPaired(w http.ResponseWriter, deviceID, credential string) {
 	respondJSON(w, http.StatusCreated, map[string]any{
-		"device_id": device.ID, "credential": credential, "scopes": []string{"decisions:read", "decisions:answer"},
+		"device_id": deviceID, "credential": credential, "scopes": []string{"decisions:read", "decisions:answer"},
 		"source": map[string]string{"name": "OpenPoet"},
 	})
+}
+
+// dqNormalizeUserCode keeps the letters and digits of a typed code, upper
+// case: "k7qf-29md" and "K7QF29MD" are the same code.
+func dqNormalizeUserCode(code string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(code) {
+		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// DQPairStart handles POST /dq/1/pair/start (spec §3.1): the app asks for a
+// code to show; the owner approves it by typing the code in Settings.
+func (a *API) DQPairStart(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		DeviceName string `json:"device_name"`
+		Platform   string `json:"platform"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&input); err != nil {
+		dqError(w, http.StatusBadRequest, "invalid_request", "invalid JSON")
+		return
+	}
+	now := time.Now()
+	waiting, err := a.db.CountWaitingDQPairRequests(r.Context(), now)
+	if err != nil {
+		dqError(w, http.StatusInternalServerError, "internal", "could not start pairing")
+		return
+	}
+	if waiting >= dqPairWaitingLimit {
+		dqError(w, http.StatusTooManyRequests, "too_many_requests", "too many pairing requests are waiting; try again later")
+		return
+	}
+	deviceCode := base64.RawURLEncoding.EncodeToString(dqRandom(32))
+	userCode := dqNewPairCode()
+	req := database.DQPairRequest{
+		ID: "dqp_" + hex.EncodeToString(dqRandom(6)), DeviceCodeHash: dqHash(deviceCode), UserCode: userCode,
+		DeviceName: dqDeviceName(input.DeviceName), Platform: dqPlatform(input.Platform),
+		CreatedAt: now, ExpiresAt: now.Add(dqPairCodeTTL),
+	}
+	if err := a.db.CreateDQPairRequest(r.Context(), req); err != nil {
+		dqError(w, http.StatusInternalServerError, "internal", "could not start pairing")
+		return
+	}
+	respondJSON(w, http.StatusCreated, map[string]any{
+		"device_code": deviceCode, "user_code": userCode[:4] + "-" + userCode[4:],
+		"expires_at": req.ExpiresAt.UTC(), "interval": dqPairPollInterval,
+	})
+}
+
+// DQPairPoll handles POST /dq/1/pair/poll (spec §3.1).
+func (a *API) DQPairPoll(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		DeviceCode string `json:"device_code"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&input); err != nil || input.DeviceCode == "" {
+		dqError(w, http.StatusBadRequest, "invalid_request", "device_code is required")
+		return
+	}
+	credential, device := dqNewDevice("", "")
+	paired, err := a.db.DeliverDQPairRequest(r.Context(), dqHash(input.DeviceCode), time.Now(), device)
+	switch {
+	case err == nil:
+		respondDQPaired(w, paired.ID, credential)
+	case errors.Is(err, database.ErrDQPairPending):
+		respondJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
+	case errors.Is(err, database.ErrDQCodeInvalid):
+		dqError(w, http.StatusGone, "code_expired", "the pairing request expired or was already used")
+	case errors.Is(err, sql.ErrNoRows):
+		dqError(w, http.StatusNotFound, "not_found", "unknown pairing request")
+	default:
+		dqError(w, http.StatusInternalServerError, "internal", "could not check the pairing request")
+	}
+}
+
+// ApproveDQPairRequest handles POST /api/dq/pair-requests/approve: the
+// signed-in owner types the code the app shows.
+func (a *API) ApproveDQPairRequest(w http.ResponseWriter, r *http.Request) {
+	if !requireDecisionHuman(w, platformUIAuthorization(r)) {
+		return
+	}
+	var input struct {
+		UserCode string `json:"user_code"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&input); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	code := dqNormalizeUserCode(input.UserCode)
+	if len(code) != dqPairCodeLength {
+		respondError(w, http.StatusBadRequest, "the code has 8 letters and digits, like K7QF-29MD")
+		return
+	}
+	req, err := a.db.ApproveDQPairRequest(r.Context(), code, time.Now())
+	if errors.Is(err, database.ErrDQCodeInvalid) {
+		respondError(w, http.StatusNotFound, "no app is waiting with this code; it may have expired (10 minutes)")
+		return
+	}
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "could not approve the code")
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"device_name": req.DeviceName, "platform": req.Platform})
 }
 
 func (a *API) dqAuth(next http.Handler) http.Handler {

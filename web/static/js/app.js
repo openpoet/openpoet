@@ -6104,17 +6104,13 @@ class OpenPoet {
                 </div>
                 <div class="card-body">
                     <p style="margin-bottom: 12px; color: var(--color-text-secondary, #999); font-size: 13px;">
-                        Answer decision cards in the DeciQueue Android app. Create a pairing link here; on the phone, tap it to open the app (it works once, for 10 minutes).
+                        Answer decision cards in the DeciQueue Android app. In the app, type this OpenPoet's address and tap Connect; it shows a code. Type that code here (it works once, for 10 minutes).
                     </p>
-                    <button class="btn btn-sm" id="dq-pair-btn" onclick="app.createDQPairLink()" title="Create a one-time pairing link for the DeciQueue app" style="width: 100%; padding: 10px;">Pair the DeciQueue app</button>
-                    <div id="dq-pair-result" style="display: none; margin-top: 12px;">
-                        <a id="dq-pair-open" class="btn btn-sm btn-primary" href="#" title="Open the pairing link in the DeciQueue app" style="display: block; text-align: center; padding: 10px; margin-bottom: 8px;">Open in the app</a>
-                        <div style="display: flex; gap: 6px; align-items: center;">
-                            <div id="dq-pair-link" style="flex: 1; padding: 8px 10px; background: var(--color-bg-tertiary); border: 1px solid var(--color-border); border-radius: 6px; font-family: monospace; font-size: 11px; word-break: break-all; user-select: all;"></div>
-                            <button class="btn btn-sm" onclick="navigator.clipboard.writeText(document.getElementById('dq-pair-link').textContent).then(() => app.showToast('Copied', 'Pairing link copied', 'success'))" title="Copy the pairing link" style="padding: 8px 10px; flex-shrink: 0;">Copy</button>
-                        </div>
-                        <div id="dq-pair-expiry" style="margin-top: 6px; font-size: 11px; color: var(--color-text-secondary, #999);"></div>
-                    </div>
+                    <form onsubmit="event.preventDefault(); app.approveDQPairCode();" style="display: flex; gap: 6px;">
+                        <input id="dq-pair-code" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" placeholder="K7QF-29MD" aria-label="Code shown by the DeciQueue app" style="flex: 1; min-width: 0; padding: 10px; font-family: monospace; font-size: 16px; letter-spacing: 2px; text-transform: uppercase; background: var(--color-bg-tertiary); border: 1px solid var(--color-border); border-radius: 6px; color: inherit;">
+                        <button class="btn btn-sm btn-primary" id="dq-pair-btn" type="submit" title="Connect the app that shows this code" style="padding: 10px 14px; flex-shrink: 0;">Connect</button>
+                    </form>
+                    <div id="dq-pair-result" style="display: none; margin-top: 8px; font-size: 13px;"></div>
                     <div style="border-top: 1px solid var(--color-border, #30363d); padding-top: 12px; margin-top: 12px;">
                         <div style="font-size: 13px; font-weight: 600; margin-bottom: 8px;">Paired Apps</div>
                         <div id="dq-devices-list"><div style="font-size: 12px; color: var(--text-secondary, #999);">Loading...</div></div>
@@ -9922,19 +9918,21 @@ class OpenPoet {
         }
     }
 
-    async createDQPairLink() {
+    async approveDQPairCode() {
+        const input = document.getElementById('dq-pair-code');
         const btn = document.getElementById('dq-pair-btn');
+        const box = document.getElementById('dq-pair-result');
+        const code = input ? input.value.trim() : '';
+        if (!code) return;
         if (btn) btn.disabled = true;
         try {
-            const result = await this.api('POST', '/dq/pair-codes', {});
-            const box = document.getElementById('dq-pair-result');
-            const open = document.getElementById('dq-pair-open');
-            const link = document.getElementById('dq-pair-link');
-            const expiry = document.getElementById('dq-pair-expiry');
-            if (open) open.href = result.link;
-            if (link) link.textContent = result.link;
-            if (expiry) expiry.textContent = 'Valid once, until ' + new Date(result.expires_at).toLocaleTimeString();
-            if (box) box.style.display = 'block';
+            const result = await this.api('POST', '/dq/pair-requests/approve', { user_code: code });
+            if (box) {
+                box.textContent = 'Connected: ' + result.device_name + '. The app finishes on its own in a few seconds.';
+                box.style.display = 'block';
+            }
+            if (input) input.value = '';
+            setTimeout(() => this.loadDQDevices(), 4000);
         } catch (error) {
             this._showApiError(error);
         } finally {

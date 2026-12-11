@@ -224,10 +224,17 @@ OpenPoet is also a source of the DeciQueue Android app, which speaks the open
 `dq/1` protocol (spec: `spec/dq-1.md` in github.com/miqueiasdernier/deciqueue).
 
 - Discovery: `GET /.well-known/decision-queue`. Surface: `/dq/1/*`.
-- Pairing: the signed-in owner mints a single-use code (10 minutes) with
-  `POST /api/dq/pair-codes`, which returns a `deciqueue://pair?base=…&code=…`
-  link. The app redeems it at `POST /dq/1/pair` and gets its own credential
-  (prefix `opdq1_`; only its SHA-256 is stored, table `dq_devices`).
+- Pairing by a code the app shows (what Settings offers): the app calls
+  `POST /dq/1/pair/start` and shows the short code; the signed-in owner types
+  it in Settings › DeciQueue App (`POST /api/dq/pair-requests/approve`); the
+  app, polling `POST /dq/1/pair/poll` with its secret device code, then gets
+  its own credential once (table `dq_pair_requests`, 10 minutes, at most 10
+  requests waiting).
+- Pairing by link (kept for tests and other clients): the owner mints a
+  single-use code with `POST /api/dq/pair-codes`, which returns a
+  `deciqueue://pair?base=…&code=…` link redeemed at `POST /dq/1/pair`.
+- Either way the app gets its own credential (prefix `opdq1_`; only its
+  SHA-256 is stored, table `dq_devices`).
 - The credential reaches only `/dq/1/*`. The REST actor resolver does not
   know the prefix, so it cannot act as the owner on `/api`. `/dq/1/*` is
   exempt from the tunnel's cookie check and authenticates by itself.

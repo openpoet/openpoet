@@ -129,9 +129,105 @@ func (db *DB) ReleaseDQOp(ctx context.Context, opID string) error {
 	return err
 }
 
-// PruneDQ removes expired pairing codes and op_id entries older than keep.
+// DQPairRequest is a pairing request started by the app and waiting for the
+// owner to type its user code (spec §3.1).
+type DQPairRequest struct {
+	ID             string         `db:"id"`
+	DeviceCodeHash string         `db:"device_code_hash"`
+	UserCode       string         `db:"user_code"`
+	DeviceName     string         `db:"device_name"`
+	Platform       string         `db:"platform"`
+	CreatedAt      time.Time      `db:"created_at"`
+	ExpiresAt      time.Time      `db:"expires_at"`
+	ApprovedAt     sql.NullTime   `db:"approved_at"`
+	DeliveredAt    sql.NullTime   `db:"delivered_at"`
+	DeviceID       sql.NullString `db:"device_id"`
+}
+
+// ErrDQPairPending is returned while the owner has not approved a request.
+var ErrDQPairPending = errors.New("pairing request is waiting for the owner")
+
+// CountWaitingDQPairRequests counts live requests nobody approved yet.
+func (db *DB) CountWaitingDQPairRequests(ctx context.Context, now time.Time) (int, error) {
+	var n int
+	err := db.GetContext(ctx, &n, `SELECT COUNT(*) FROM dq_pair_requests WHERE approved_at IS NULL AND expires_at > ?`, now.UTC())
+	return n, err
+}
+
+// CreateDQPairRequest stores a new pairing request.
+func (db *DB) CreateDQPairRequest(ctx context.Context, req DQPairRequest) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO dq_pair_requests (id, device_code_hash, user_code, device_name, platform, created_at, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, req.ID, req.DeviceCodeHash, req.UserCode, req.DeviceName, req.Platform, req.CreatedAt.UTC(), req.ExpiresAt.UTC())
+	return err
+}
+
+// ApproveDQPairRequest marks the live, undelivered request with userCode as
+// approved and returns it. ErrDQCodeInvalid when there is none.
+func (db *DB) ApproveDQPairRequest(ctx context.Context, userCode string, now time.Time) (*DQPairRequest, error) {
+	tx, err := db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var req DQPairRequest
+	err = tx.GetContext(ctx, &req, `SELECT id, device_code_hash, user_code, device_name, platform, created_at, expires_at, approved_at, delivered_at, device_id
+		FROM dq_pair_requests WHERE user_code = ? AND delivered_at IS NULL AND expires_at > ?
+		ORDER BY created_at DESC LIMIT 1`, userCode, now.UTC())
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrDQCodeInvalid
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE dq_pair_requests SET approved_at = COALESCE(approved_at, ?) WHERE id = ?`, now.UTC(), req.ID); err != nil {
+		return nil, err
+	}
+	return &req, tx.Commit()
+}
+
+// DeliverDQPairRequest hands an approved request its device: it creates the
+// device and marks the request delivered in one transaction, so a request
+// yields one credential. It returns sql.ErrNoRows for an unknown device code,
+// ErrDQCodeInvalid when expired or already delivered, ErrDQPairPending while
+// waiting. device.Name and Platform are taken from the request.
+func (db *DB) DeliverDQPairRequest(ctx context.Context, deviceCodeHash string, now time.Time, device DQDevice) (*DQDevice, error) {
+	tx, err := db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var req DQPairRequest
+	if err := tx.GetContext(ctx, &req, `SELECT id, device_code_hash, user_code, device_name, platform, created_at, expires_at, approved_at, delivered_at, device_id
+		FROM dq_pair_requests WHERE device_code_hash = ?`, deviceCodeHash); err != nil {
+		return nil, err
+	}
+	if req.DeliveredAt.Valid || !req.ExpiresAt.After(now) {
+		return nil, ErrDQCodeInvalid
+	}
+	if !req.ApprovedAt.Valid {
+		return nil, ErrDQPairPending
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE dq_pair_requests SET delivered_at = ?, device_id = ? WHERE id = ? AND delivered_at IS NULL`, now.UTC(), device.ID, req.ID)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return nil, ErrDQCodeInvalid
+	}
+	device.Name, device.Platform = req.DeviceName, req.Platform
+	if _, err := tx.ExecContext(ctx, `INSERT INTO dq_devices (id, name, platform, credential_hash, scopes, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)`, device.ID, device.Name, device.Platform, device.CredentialHash, device.Scopes, now.UTC()); err != nil {
+		return nil, err
+	}
+	return &device, tx.Commit()
+}
+
+// PruneDQ removes expired pairing codes and requests and op_id entries older than keep.
 func (db *DB) PruneDQ(ctx context.Context, now time.Time, keep time.Duration) error {
 	if _, err := db.ExecContext(ctx, `DELETE FROM dq_pair_codes WHERE expires_at < ?`, now.Add(-24*time.Hour).UTC()); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM dq_pair_requests WHERE expires_at < ?`, now.Add(-24*time.Hour).UTC()); err != nil {
 		return err
 	}
 	_, err := db.ExecContext(ctx, `DELETE FROM dq_ops WHERE created_at < ?`, now.Add(-keep).UTC())
