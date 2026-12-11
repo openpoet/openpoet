@@ -151,8 +151,10 @@ func clearSessionCookie(w http.ResponseWriter) {
 }
 
 func isExemptPath(path string) bool {
-	exemptPrefixes := []string{"/pair", "/static/", "/favicon"}
-	exemptExact := []string{"/sw.js", "/manifest.json"}
+	// /dq/1/ authenticates the DeciQueue app with its own device credential
+	// (handlers/dq.go) and never reads cookies; discovery is public metadata.
+	exemptPrefixes := []string{"/pair", "/static/", "/favicon", "/dq/1/"}
+	exemptExact := []string{"/sw.js", "/manifest.json", "/.well-known/decision-queue"}
 
 	for _, p := range exemptExact {
 		if path == p {

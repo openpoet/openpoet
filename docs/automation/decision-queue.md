@@ -217,3 +217,23 @@ A card created with urgency `now`, or raised to it, creates a notification
 that links to the card, with a web push. Pushes are at least two minutes
 apart. Inside that window the notification is still stored and shown in the
 app, without a push.
+
+## dq/1: the DeciQueue app
+
+OpenPoet is also a source of the DeciQueue Android app, which speaks the open
+`dq/1` protocol (spec: `spec/dq-1.md` in github.com/miqueiasdernier/deciqueue).
+
+- Discovery: `GET /.well-known/decision-queue`. Surface: `/dq/1/*`.
+- Pairing: the signed-in owner mints a single-use code (10 minutes) with
+  `POST /api/dq/pair-codes`, which returns a `deciqueue://pair?base=…&code=…`
+  link. The app redeems it at `POST /dq/1/pair` and gets its own credential
+  (prefix `opdq1_`; only its SHA-256 is stored, table `dq_devices`).
+- The credential reaches only `/dq/1/*`. The REST actor resolver does not
+  know the prefix, so it cannot act as the owner on `/api`. `/dq/1/*` is
+  exempt from the tunnel's cookie check and authenticates by itself.
+- Actions carry an `op_id`; the `dq_ops` ledger returns the first result to a
+  retry instead of acting twice. Answers from the app have channel `app`.
+- Devices: `GET /api/dq/devices`, `DELETE /api/dq/devices/{id}`; the app can
+  revoke itself with `DELETE /dq/1/device`.
+- `/d/{ref}` is the canonical card link (it opens the web card screen until
+  that screen is retired).

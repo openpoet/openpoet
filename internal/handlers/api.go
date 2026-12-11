@@ -149,6 +149,10 @@ type API struct {
 	linksOnce sync.Once
 	links     *application.LinkService
 
+	// dq/1 source state (pairing throttle, last-seen debounce).
+	dqOnce  sync.Once
+	dqState *dqState
+
 	// devboxPublisher publishes ports of devbox containers (nil: not configured).
 	devboxPublisher *devboxpublish.Service
 
