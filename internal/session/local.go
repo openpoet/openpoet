@@ -103,6 +103,12 @@ func (r *LocalRunner) Start(ctx context.Context) error {
 	// session ends. Windows hosts run the backend through WSL, where a
 	// Windows temp path would not resolve, so they keep the inline value.
 	args := r.cliArgs
+	if r.backend != nil && r.backend.Type() == BackendClaudeCode {
+		if idx := claudeResumeIndex(args); idx >= 0 && !claudeConversationExists(localClaudeConfigDir(r.envVars), args[idx]) {
+			log.Printf("[local] no conversation to resume for %s; starting it fresh", args[idx])
+			args = claudeFreshArgs(args, idx)
+		}
+	}
 	if runtime.GOOS != "windows" {
 		fileArgs, configPath, ferr := writeLocalMCPConfigFile(args)
 		if ferr != nil {

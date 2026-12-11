@@ -103,6 +103,7 @@ func TestBuildPOSIXLauncherScript(t *testing.T) {
 		map[string]string{"B_VAR": "it's", "A_VAR": "plain"},
 		"/home/dev/project", "claude",
 		[]string{"--mcp-config", "/home/dev/.openpoet/run/mcp-1.json", "--append-system-prompt", "a b"},
+		true,
 	)
 	want := "#!/bin/sh\n" +
 		"rm -f -- \"$0\"\n" +
@@ -148,7 +149,7 @@ func TestUploadPOSIXLaunchFiles(t *testing.T) {
 	sc, root := pipeSFTP(t)
 	config := `{"mcpServers":{"playwright":{"env":{"PLAYWRIGHT_MCP_EXTENSION_TOKEN":"ext-value-123"}}}}`
 	env := map[string]string{"OPENPOET_SESSION_TOKEN": testBearer}
-	files, err := uploadPOSIXLaunchFiles(sc, env, "/home/dev/p", "claude", []string{"--mcp-config", config})
+	files, err := uploadPOSIXLaunchFiles(sc, env, "/home/dev/p", "claude", []string{"--mcp-config", config}, true)
 	if err != nil {
 		t.Fatal(err)
 	}

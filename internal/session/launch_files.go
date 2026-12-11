@@ -69,7 +69,11 @@ const remoteLaunchDir = ".openpoet/run"
 // environment, enters the project and execs the backend, so neither the
 // environment values nor the arguments appear in the remote shell's command
 // line.
-func buildPOSIXLauncherScript(envVars map[string]string, workDir, backendCommand string, args []string) string {
+//
+// With claudeResume set, a `--resume <id>` in args is kept only when the
+// remote host has that conversation; otherwise the same id starts fresh with
+// `--session-id` (see claude_resume.go).
+func buildPOSIXLauncherScript(envVars map[string]string, workDir, backendCommand string, args []string, claudeResume bool) string {
 	var sb strings.Builder
 	sb.WriteString("#!/bin/sh\n")
 	sb.WriteString("rm -f -- \"$0\"\n")
@@ -83,11 +87,21 @@ func buildPOSIXLauncherScript(envVars map[string]string, workDir, backendCommand
 		sb.WriteString("export " + k + "=" + shellQuote(envVars[k]) + "\n")
 	}
 	sb.WriteString("cd " + shellQuote(workDir) + " || exit 1\n")
-	sb.WriteString("exec " + shellCommandWord(backendCommand))
-	for _, arg := range args {
-		sb.WriteString(" " + shellQuote(arg))
+	execLine := func(args []string) string {
+		line := "exec " + shellCommandWord(backendCommand)
+		for _, arg := range args {
+			line += " " + shellQuote(arg)
+		}
+		return line + "\n"
 	}
-	sb.WriteString("\n")
+	if idx := claudeResumeIndex(args); claudeResume && idx >= 0 {
+		sb.WriteString("if ls \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}\"/projects/*/" + shellQuote(args[idx]+".jsonl") + " >/dev/null 2>&1; then\n")
+		sb.WriteString("  " + execLine(args))
+		sb.WriteString("fi\n")
+		sb.WriteString(execLine(claudeFreshArgs(args, idx)))
+		return sb.String()
+	}
+	sb.WriteString(execLine(args))
 	return sb.String()
 }
 
@@ -101,7 +115,7 @@ type remoteLaunchFiles struct {
 // uploadPOSIXLaunchFiles writes the MCP config (when args carry one inline)
 // and the launcher script into remoteLaunchDir, both 0600, and returns their
 // paths. The returned LaunchArgs reference the config file.
-func uploadPOSIXLaunchFiles(sc *sftp.Client, envVars map[string]string, workDir, backendCommand string, args []string) (remoteLaunchFiles, error) {
+func uploadPOSIXLaunchFiles(sc *sftp.Client, envVars map[string]string, workDir, backendCommand string, args []string, claudeResume bool) (remoteLaunchFiles, error) {
 	var files remoteLaunchFiles
 	if err := sc.MkdirAll(remoteLaunchDir); err != nil {
 		return files, fmt.Errorf("create %s: %w", remoteLaunchDir, err)
@@ -130,7 +144,7 @@ func uploadPOSIXLaunchFiles(sc *sftp.Client, envVars map[string]string, workDir,
 		launchArgs[idx] = files.MCPConfig
 	}
 	files.Launcher = path.Join(dir, "launch-"+suffix+".sh")
-	script := buildPOSIXLauncherScript(envVars, workDir, backendCommand, launchArgs)
+	script := buildPOSIXLauncherScript(envVars, workDir, backendCommand, launchArgs, claudeResume)
 	if err := writeRemoteFile0600(sc, files.Launcher, []byte(script)); err != nil {
 		if files.MCPConfig != "" {
 			_ = sc.Remove(files.MCPConfig)

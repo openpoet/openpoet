@@ -241,7 +241,8 @@ func (r *RemoteRunner) uploadPOSIXLauncher(client *ssh.Client, backendCommand st
 		return remoteLaunchFiles{}, fmt.Errorf("sftp connect: %w", err)
 	}
 	defer sc.Close()
-	return uploadPOSIXLaunchFiles(sc, r.envVars, r.project.Path, backendCommand, r.cliArgs)
+	claudeResume := r.backend != nil && r.backend.Type() == BackendClaudeCode
+	return uploadPOSIXLaunchFiles(sc, r.envVars, r.project.Path, backendCommand, r.cliArgs, claudeResume)
 }
 
 func (r *RemoteRunner) backendCommand() string {
