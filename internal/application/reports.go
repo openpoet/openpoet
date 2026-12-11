@@ -30,10 +30,31 @@ const (
 	maxDailyReportBytes    = 16 << 20
 )
 
-var reportSecretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)(authorization\s*:\s*bearer\s+)[^\s]+`),
-	regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)\b\s*[:=]\s*[^\s,;]+`),
-	regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`),
+// secretPattern is one kind of credential-looking text. prefix keeps the
+// first submatch (the label in front of the value) and masks the rest; kind
+// names the text in a redaction report, or kindGroup takes it from the first
+// submatch.
+type secretPattern struct {
+	re        *regexp.Regexp
+	kind      string
+	prefix    bool
+	kindGroup bool
+}
+
+var reportSecretPatterns = []secretPattern{
+	{re: regexp.MustCompile(`(?i)(authorization\s*:\s*bearer\s+)[^\s]+`), kind: "authorization bearer", prefix: true},
+	// The same header written as JSON, raw or escaped inside a JSON string
+	// (a --mcp-config payload quoted in a transcript line).
+	{re: regexp.MustCompile(`(?i)(\\?"authorization\\?"\s*:\s*\\?"bearer\s+)[^"\s\\]+`), kind: "authorization bearer", prefix: true},
+	{re: regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)\b\s*[:=]\s*[^\s,;]+`), kindGroup: true},
+	{re: regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`), kind: "private key"},
+	// OpenPoet's own bearers: session (opst1_), hook (opht1_), automation (opav1_).
+	{re: regexp.MustCompile(`\bop(?:st|ht|av)1_[A-Za-z0-9._-]+`), kind: "openpoet token"},
+	// Token flags on a command line: --session-token X, --api-token=X, --token X.
+	{re: regexp.MustCompile(`(?i)(--(?:[a-z]+-)?token(?:=|\s+))[^\s"'\\]+`), kind: "token flag", prefix: true},
+	// Environment-style names ending in _TOKEN, _SECRET, _PASSWORD or _KEY with
+	// a value, bare or quoted as JSON (PLAYWRIGHT_MCP_EXTENSION_TOKEN="...").
+	{re: regexp.MustCompile(`(\b[A-Z][A-Z0-9_]*_(?:TOKEN|SECRET|PASSWORD|KEY)\b(?:\\?")?\s*[:=]\s*(?:\\?")?)[^\s"',;\\]{8,}`), kind: "credential variable", prefix: true},
 }
 
 type ReportStore interface {
@@ -621,11 +642,11 @@ func RedactSecrets(value string) string {
 
 func redactReportSecrets(value string) string {
 	for _, pattern := range reportSecretPatterns {
-		if strings.Contains(strings.ToLower(pattern.String()), "authorization") {
-			value = pattern.ReplaceAllString(value, `${1}[REDACTED]`)
+		if pattern.prefix {
+			value = pattern.re.ReplaceAllString(value, `${1}[REDACTED]`)
 			continue
 		}
-		value = pattern.ReplaceAllString(value, `[REDACTED]`)
+		value = pattern.re.ReplaceAllString(value, `[REDACTED]`)
 	}
 	return value
 }

@@ -34,8 +34,8 @@ func maskArtifactSecrets(content string) (string, []ArtifactRedaction) {
 	var redactions []ArtifactRedaction
 	// origin[i] is the input line that line i of the current text starts on.
 	var origin []int
-	for index, pattern := range reportSecretPatterns {
-		matches := pattern.FindAllStringSubmatchIndex(content, -1)
+	for _, pattern := range reportSecretPatterns {
+		matches := pattern.re.FindAllStringSubmatchIndex(content, -1)
 		if len(matches) == 0 {
 			continue
 		}
@@ -63,11 +63,11 @@ func maskArtifactSecrets(content string) (string, []ArtifactRedaction) {
 			out.WriteString(before)
 			keep(before)
 			matched := content[start:end]
-			replacement, kind := "[REDACTED]", "private key"
-			switch index {
-			case 0:
-				replacement, kind = content[match[2]:match[3]]+"[REDACTED]", "authorization bearer"
-			case 1:
+			replacement, kind := "[REDACTED]", pattern.kind
+			if pattern.prefix {
+				replacement = content[match[2]:match[3]] + "[REDACTED]"
+			}
+			if pattern.kindGroup {
 				kind = strings.ToLower(content[match[2]:match[3]])
 			}
 			if replacement != matched {
