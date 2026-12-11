@@ -3,7 +3,9 @@ package handlers
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -22,6 +24,11 @@ const (
 	// off ("off") globally; decisionArtifactsSetting + ":" + project id does
 	// it for one project. Both default to on.
 	decisionArtifactsSetting = "decisions_artifact_questions"
+
+	// Reasons a card of a session is cancelled because it no longer needs
+	// the person.
+	decisionArtifactNothingWaits = "no question of the artifact waits for an answer any more"
+	decisionSessionClosed        = "the session that asked is no longer open"
 )
 
 // decisionArtifactOptions are the two answers of an artifact's card: the
@@ -57,7 +64,15 @@ func (a *API) syncArtifactDecision(ctx context.Context, artifact application.Art
 		return
 	}
 	if len(pending) == 0 {
-		if err := decisions.CancelOpenByKey(ctx, owner, key, "no question of the artifact waits for an answer any more", system); err != nil {
+		if err := decisions.CancelOpenByKey(ctx, owner, key, decisionArtifactNothingWaits, system); err != nil {
+			log.Printf("[decisions] cancelling the card of artifact %s failed: %v", artifact.ID, err)
+		}
+		return
+	}
+	// The answer goes to the session that published the artifact; a session
+	// that ended cannot act on it, so its artifact asks nobody.
+	if !a.decisionSessionOpen(ctx, artifact.SessionID) {
+		if err := decisions.CancelOpenByKey(ctx, owner, key, decisionSessionClosed, system); err != nil {
 			log.Printf("[decisions] cancelling the card of artifact %s failed: %v", artifact.ID, err)
 		}
 		return
@@ -158,6 +173,53 @@ func (a *API) projectName(ctx context.Context, projectID int64) string {
 	}
 	if project, err := a.db.GetProject(ctx, projectID); err == nil && project != nil {
 		return project.Name
+	}
+	return ""
+}
+
+// decisionSessionOpen reports whether a session can still get the answer of
+// its card: it runs in the session manager, or (while the manager is still
+// bringing sessions back after a restart) the database marks it running. A
+// session the database no longer knows is closed; a failed read is not
+// taken as closed.
+func (a *API) decisionSessionOpen(ctx context.Context, sessionID string) bool {
+	if a.sessionMgr != nil && a.sessionMgr.IsSessionRunning(sessionID) {
+		return true
+	}
+	if a.db == nil {
+		return a.sessionMgr == nil
+	}
+	session, err := a.db.GetSession(ctx, sessionID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && session == nil) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	return session.Status == "running"
+}
+
+// decisionCardStale is the check the decision queue runs before it puts a
+// card on the desk: a card of a session that ended, or of an artifact whose
+// questions no longer wait, is cancelled with the reason this returns
+// instead of being shown.
+func (a *API) decisionCardStale(ctx context.Context, card application.DecisionCardView) string {
+	if a == nil || card.Owner.Type != application.DecisionOwnerSession {
+		return ""
+	}
+	if !a.decisionSessionOpen(ctx, card.Owner.ID) {
+		return decisionSessionClosed
+	}
+	if card.Source != decisionArtifactSource || card.ArtifactID == "" {
+		return ""
+	}
+	services, ok := a.platformApplicationServices()
+	if !ok || services.Collaboration.Artifacts == nil {
+		return ""
+	}
+	pending, err := services.Collaboration.Artifacts.PendingDecisionQuestions(ctx, card.ArtifactID)
+	if application.ErrorIsKind(err, application.ErrorNotFound) || (err == nil && len(pending) == 0) {
+		return decisionArtifactNothingWaits
 	}
 	return ""
 }

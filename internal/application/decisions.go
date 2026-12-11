@@ -124,7 +124,17 @@ type DecisionService struct {
 	store   DecisionStore
 	effects DecisionEffects
 	now     func() time.Time
+	stale   DecisionStaleCheck
 }
+
+// DecisionStaleCheck tells why an open card no longer needs the person (the
+// session that would get the answer is closed, the question it asks was
+// answered elsewhere), or "" while it still does. It runs outside the
+// decision transaction, so it may read other services.
+type DecisionStaleCheck func(ctx context.Context, card DecisionCardView) string
+
+// decisionStaleActor is who cancels a card the stale check retires.
+var decisionStaleActor = ActionAuthorization{Actor: Actor{Type: "system", ID: "decision-desk-check"}, Reason: "card no longer needs the person"}
 
 func NewDecisionService(store DecisionStore, effects DecisionEffects) *DecisionService {
 	return &DecisionService{store: store, effects: effects, now: time.Now}
@@ -138,6 +148,36 @@ func (s *DecisionService) CapabilityServiceName() CapabilityServiceName {
 func (s *DecisionService) SetClock(now func() time.Time) {
 	if now != nil {
 		s.now = now
+	}
+}
+
+// SetStaleCheck installs the check that runs before a card goes to the desk.
+func (s *DecisionService) SetStaleCheck(check DecisionStaleCheck) {
+	s.stale = check
+}
+
+// retireStale cancels, with the check's reason, every open card of a
+// session that the stale check says no longer needs the person, so that
+// Next and Open never put one on the desk. Only session cards are checked:
+// those are the ones whose question or recipient can go away on their own.
+func (s *DecisionService) retireStale(ctx context.Context) {
+	if s.stale == nil {
+		return
+	}
+	cards, err := s.store.ListDecisionCards(ctx, database.DecisionCardFilter{Statuses: decisionOpenStatuses, OwnerType: DecisionOwnerSession})
+	if err != nil {
+		return
+	}
+	now := s.now()
+	for _, card := range cards {
+		view := decisionView(card, nil, now)
+		reason := strings.TrimSpace(s.stale(ctx, view))
+		if reason == "" {
+			continue
+		}
+		owner := view.Owner
+		// A card closed meanwhile (conflict, not found) is what we wanted.
+		_, _ = s.cancel(ctx, CancelDecisionCommand{Ref: DecisionRef{ID: card.ID}, Reason: reason, Authorization: decisionStaleActor}, &owner)
 	}
 }
 
@@ -930,6 +970,9 @@ func (s *DecisionService) Next(ctx context.Context, command NextDecisionCommand)
 	if err != nil {
 		return nil, err
 	}
+	// A card whose question or session went away is cancelled before it
+	// can reach the desk, not after the person opened it.
+	s.retireStale(ctx)
 	var changes []DecisionChange
 	err = s.store.WithDecisionTx(ctx, func(tx *database.DecisionTx) error {
 		changes = nil
@@ -970,6 +1013,7 @@ func (s *DecisionService) Open(ctx context.Context, command OpenDecisionCommand)
 	if err != nil {
 		return nil, err
 	}
+	s.retireStale(ctx)
 	var changes []DecisionChange
 	err = s.store.WithDecisionTx(ctx, func(tx *database.DecisionTx) error {
 		changes = nil

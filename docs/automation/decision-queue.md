@@ -36,6 +36,12 @@ takes the desk unless the card already there is also `now`, and the card it
 replaces goes back to the queue. A snoozed card returns to the queue when its
 time comes.
 
+Before `decisions.next` or `decisions.open` puts a card on the desk, every
+open card of a session is checked again. A card whose session is no longer
+open (`the session that asked is no longer open`), or an artifact card whose
+questions no longer wait (`no question of the artifact waits for an answer any
+more`), is cancelled with that reason and never shown.
+
 **Skip** puts the card at the back of the deck and shows the next one. It is
 not a snooze and has no time: skipped cards come after every card not yet
 seen in this round, and when only skipped cards are left the round closes
@@ -184,7 +190,7 @@ makes the cards itself where it can see the question:
 | The agent asks with the MCP tool `ask_decision` | The session's card, as asked. | — |
 | `AskUserQuestion` or a plan approval (ExitPlanMode) | A card at once. Several questions or a multi-select become one open card that lists them; its text answers them all. | `decisions_session_prompts` |
 | A routine prompt: workspace trust, bypass-permissions, a tool permission, a y/n confirmation, any other menu | Nothing while the automation operator has time to answer it. A card only when it is still unanswered after the grace period, or when the operator escalates it with `sessions.escalate_prompt`. | `decisions_prompt_grace_seconds` (default 60) |
-| An artifact the session publishes with declared questions (`openpoet-questions`) | One card per artifact (`dedupe_key` `artifact:<id>`, `artifact_id` set) with "Approve as it is" and "I answered in the artifact". It is cancelled when every choice is answered in the artifact, and not asked again for the same questions once answered. Free-text questions count only when the page has no choice. | `decisions_artifact_questions` |
+| An artifact the session publishes with declared questions (`openpoet-questions`) | One card per artifact (`dedupe_key` `artifact:<id>`, `artifact_id` set) with "Approve as it is" and "I answered in the artifact". It is cancelled when every choice is answered in the artifact, and not asked again for the same questions once answered. A question declared `"status": "deferred"` or `"decided"` does not wait. Free-text questions count only when the page has no choice. No card is made, and an open one is cancelled, when the session that published the artifact is no longer open. | `decisions_artifact_questions` |
 | An artifact with a section that looks like decisions ("Decisões", "Open questions"...) but no declared question | No card: the publish result carries `undeclared_decisions` and the tools warn the agent. | — |
 | A turn that ends asking the person something in the chat, with no card in that turn | `observe` (default): logged only. `enforce`: an open card (`dedupe_key` `turn:<session>`) when nobody answered within the grace period; a new prompt in the session cancels it. Only the last paragraph counts, code and quotes are ignored, and a message that names a card (D-N) is not a question. | `decisions_turn_questions` (`observe`, `enforce`, `off`) |
 

@@ -184,6 +184,7 @@ func (a *API) ConfigurePlatformServices(services PlatformServices) error {
 	documentService.SetArtifactPublisher(artifactService.Create)
 	decisionEffectsReceiver := &decisionEffects{hub: services.Hub, sessions: sessionService, questions: sessionQuestions, notify: decisionUrgentNotify(services)}
 	decisions := application.NewDecisionService(services.DB, decisionEffectsReceiver)
+	decisions.SetStaleCheck(a.decisionCardStale)
 	collaboration := automation.CollaborationPlatformServices{
 		Documents: documentService,
 		Artifacts: artifactService,
