@@ -108,6 +108,7 @@ func TestBuildPOSIXLauncherScript(t *testing.T) {
 	want := "#!/bin/sh\n" +
 		"rm -f -- \"$0\"\n" +
 		"export PATH=\"$HOME/.local/bin:$HOME/.nvm/current/bin:/usr/local/bin:$PATH\"\n" +
+		nvmNodeBinPATH +
 		"export A_VAR='plain'\n" +
 		"export B_VAR='it'\\''s'\n" +
 		"cd '/home/dev/project' || exit 1\n" +

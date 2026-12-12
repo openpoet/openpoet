@@ -195,7 +195,7 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 		log.Printf("[remote] launcher upload failed, starting inline: %v", uerr)
 		// Using 'export' so env vars are inherited by the backend and its child processes.
 		// Prepend common binary paths so tools like claude are found in non-interactive SSH sessions
-		cmd = "export PATH=$HOME/.local/bin:$HOME/.nvm/current/bin:/usr/local/bin:$PATH && "
+		cmd = "export PATH=$HOME/.local/bin:$HOME/.nvm/current/bin:/usr/local/bin:$PATH && " + inlineNVMNodeBinPATH()
 		for k, v := range r.envVars {
 			cmd += fmt.Sprintf("export %s=%s && ", k, shellQuote(v))
 		}

@@ -209,6 +209,8 @@ func buildRemotePOSIXExecCommand(envVars map[string]string, workDir, command, de
 	script.WriteString("for d in \"$HOME\"/.nvm/versions/node/*/bin; do\n")
 	script.WriteString("  [ -d \"$d\" ] && PATH=\"$d:$PATH\"\n")
 	script.WriteString("done\n")
+	// The default alias goes first when there is no ~/.nvm/current link.
+	script.WriteString(nvmNodeBinPATH)
 	script.WriteString("export PATH\n")
 	script.WriteString("hash -r 2>/dev/null || true\n")
 

@@ -64,6 +64,37 @@ func writeLocalMCPConfigFile(args []string) ([]string, string, error) {
 // files, relative to the SSH user's home. It is created 0700.
 const remoteLaunchDir = ".openpoet/run"
 
+// nvmNodeBinPATH puts nvm's Node on the PATH of a host that has no
+// ~/.nvm/current link. That link is a convention of the OpenPoet host; nvm
+// itself does not create it (macOS hosts, for one, lack it), and without
+// Node on the PATH the backend cannot start the MCP servers the host
+// configures with npx or a global npm install (ENOENT).
+//
+// It takes the version of nvm's default alias ("20.19.5", "v20", "20"); when
+// the alias is missing or symbolic ("lts/*", "node"), the last installed
+// version in glob order. The script runs under sh, where a glob without
+// matches stays literal and fails the -d test.
+const nvmNodeBinPATH = `if [ ! -d "$HOME/.nvm/current/bin" ] && [ -d "$HOME/.nvm/versions/node" ]; then
+  nvm_bin=
+  nvm_default=$(cat "$HOME/.nvm/alias/default" 2>/dev/null)
+  if [ -n "$nvm_default" ]; then
+    for d in "$HOME"/.nvm/versions/node/v"${nvm_default#v}"*/bin; do [ -d "$d" ] && nvm_bin=$d; done
+  fi
+  if [ -z "$nvm_bin" ]; then
+    for d in "$HOME"/.nvm/versions/node/*/bin; do [ -d "$d" ] && nvm_bin=$d; done
+  fi
+  [ -n "$nvm_bin" ] && export PATH="$nvm_bin:$PATH"
+  unset nvm_bin nvm_default d
+fi
+`
+
+// inlineNVMNodeBinPATH is nvmNodeBinPATH for a command line run by the SSH
+// user's login shell, which may be zsh (where a glob without matches is an
+// error): sh evaluates the snippet and hands back the PATH.
+func inlineNVMNodeBinPATH() string {
+	return `export PATH="$(sh -c ` + shellQuote(nvmNodeBinPATH+`printf %s "$PATH"`) + `)" && `
+}
+
 // buildPOSIXLauncherScript returns the sh script that starts the backend on a
 // POSIX remote host. It deletes itself first, exports the session's
 // environment, enters the project and execs the backend, so neither the
@@ -78,6 +109,7 @@ func buildPOSIXLauncherScript(envVars map[string]string, workDir, backendCommand
 	sb.WriteString("#!/bin/sh\n")
 	sb.WriteString("rm -f -- \"$0\"\n")
 	sb.WriteString("export PATH=\"$HOME/.local/bin:$HOME/.nvm/current/bin:/usr/local/bin:$PATH\"\n")
+	sb.WriteString(nvmNodeBinPATH)
 	keys := make([]string, 0, len(envVars))
 	for k := range envVars {
 		keys = append(keys, k)
