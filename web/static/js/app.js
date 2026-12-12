@@ -3147,29 +3147,38 @@ class OpenPoet {
         try {
             const data = await this.api('GET', `/projects/${projectId}/browser-profiles`);
             const profiles = data.browser_profiles || [];
+            const defaultProfile = data.default_profile || '';
             this._browserProfiles = profiles;
             container.innerHTML = `
                 <div class="form-label" style="margin-bottom: 4px;">Browser profiles</div>
                 <div style="font-size: 11px; color: var(--color-text-muted); margin-bottom: 8px;">
-                    Each enabled profile becomes its own MCP server (playwright-&lt;name&gt;), so a session picks the browser account by the server it calls. While any profile is enabled, the plain "playwright" server is not injected.
+                    Each enabled profile becomes its own MCP server (playwright-&lt;name&gt;), so a session picks the browser account by the server it calls. While any profile is enabled, the plain "playwright" server is only the default profile. A shared profile reaches every project on the same host.
                 </div>
                 ${profiles.length ? profiles.map(p => `
                     <div class="tp-tool-item" style="justify-content: space-between;">
                         <div style="display:flex;align-items:center;gap:6px;flex:1;min-width:0;">
-                            <input type="checkbox" ${p.enabled ? 'checked' : ''} title="Enable profile" onchange="app.toggleBrowserProfile(${projectId}, ${p.id}, this.checked)">
-                            <span class="tp-tool-name" style="cursor:pointer;" onclick="app.showBrowserProfileModal(${projectId}, ${p.id})">${this.escapeHtml(p.mcp_server)}</span>
+                            <input type="checkbox" ${p.enabled ? 'checked' : ''} ${p.inherited ? 'disabled title="Shared by another project on this host; change it there"' : `title="Enable profile" onchange="app.toggleBrowserProfile(${projectId}, ${p.id}, this.checked)"`}>
+                            <span class="tp-tool-name" ${p.inherited ? '' : `style="cursor:pointer;" onclick="app.showBrowserProfileModal(${projectId}, ${p.id})"`}>${this.escapeHtml(p.mcp_server)}</span>
                             <span class="tp-tool-desc" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;">
                                 ${p.mode === 'extension'
                                     ? `extension${p.has_extension_token ? ' · token set' : ' · approve on connect'}`
-                                    : `${this.escapeHtml(p.browser)} · <code style="font-size:11px;">${this.escapeHtml(p.user_data_dir)}</code>`}
+                                    : `${this.escapeHtml(p.browser)} · <code style="font-size:11px;">${this.escapeHtml(p.user_data_dir)}</code>`}${p.inherited ? ' · shared from another project' : (p.shared ? ' · shared on this host' : '')}${p.is_default ? ' · default' : ''}
                             </span>
                         </div>
-                        <div style="display:flex;gap:4px;flex-shrink:0;">
+                        ${p.inherited ? '' : `<div style="display:flex;gap:4px;flex-shrink:0;">
                             <button class="btn btn-sm btn-secondary" onclick="app.showBrowserProfileModal(${projectId}, ${p.id})" title="Edit browser profile">Edit</button>
                             <button class="btn btn-sm btn-danger" onclick="app.deleteBrowserProfile(${projectId}, ${p.id})" title="Delete browser profile">Del</button>
-                        </div>
+                        </div>`}
                     </div>
                 `).join('') : '<div class="meta-empty">No browser profiles: sessions get the plain "playwright" server.</div>'}
+                ${profiles.length ? `
+                    <div style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;">
+                        <label for="bp-default-${projectId}">Default (served as "playwright"):</label>
+                        <select id="bp-default-${projectId}" class="form-input" style="width:auto;" title="Default browser profile" onchange="app.setDefaultBrowserProfile(${projectId}, this.value)">
+                            <option value="" ${defaultProfile ? '' : 'selected'}>none</option>
+                            ${profiles.map(p => `<option value="${this.escapeHtml(p.name)}" ${p.name === defaultProfile ? 'selected' : ''}>${this.escapeHtml(p.name)}</option>`).join('')}
+                        </select>
+                    </div>` : ''}
                 <button class="btn btn-sm btn-secondary" style="margin-top: 8px;" onclick="app.showBrowserProfileModal(${projectId})" title="Add browser profile">+ Add Browser Profile</button>
             `;
         } catch (e) {
@@ -3213,6 +3222,10 @@ class OpenPoet {
                     ${p?.has_extension_token ? '<label style="font-size: 12px;"><input type="checkbox" name="clear_token"> Remove the stored token</label>' : ''}
                     <div style="font-size: 11px; color: var(--color-text-muted);">Stored encrypted and never shown again.</div>
                 </div>
+                <div class="form-group">
+                    <label style="font-size: 12px;"><input type="checkbox" name="shared" ${p?.shared ? 'checked' : ''}> Share with every project on this host</label>
+                    <div style="font-size: 11px; color: var(--color-text-muted);">The browser and its extension belong to the machine: projects on the same SSH host and user (or all local projects) get this profile too.</div>
+                </div>
             </form>
         `;
         const actions = `
@@ -3236,7 +3249,8 @@ class OpenPoet {
             name: field('name').value.trim(),
             mode: field('mode').value,
             browser: field('browser').value,
-            user_data_dir: field('user_data_dir').value.trim()
+            user_data_dir: field('user_data_dir').value.trim(),
+            shared: field('shared').checked
         };
         const token = field('extension_token').value.trim();
         if (token) {
@@ -3261,6 +3275,16 @@ class OpenPoet {
     async toggleBrowserProfile(projectId, profileId, enabled) {
         try {
             await this.api('PUT', `/projects/${projectId}/browser-profiles/${profileId}`, { enabled });
+        } catch (e) {
+            this.showToast('Error', e.message, 'error');
+        }
+        this.loadBrowserProfiles(projectId);
+    }
+
+    async setDefaultBrowserProfile(projectId, name) {
+        try {
+            await this.api('PUT', `/projects/${projectId}/browser-profiles/default`, { name });
+            this.showToast('Success', name ? `Default browser profile: ${name}` : 'Default browser profile cleared', 'success');
         } catch (e) {
             this.showToast('Error', e.message, 'error');
         }

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 // Browser profiles in the project's MCP block: list, create (dedicated and
-// extension), the token never coming back, toggle and delete. Runs against a
+// extension), the token never coming back, the default profile, sharing
+// with another project on the same host, toggle and delete. Runs against a
 // dev instance (OPENPOET_E2E_URL) on a throwaway project it removes.
 
 const assert = require('node:assert/strict');
@@ -15,6 +16,7 @@ async function main() {
   const consoleErrors = [];
   page.on('pageerror', err => consoleErrors.push(err.message));
   let projectId = null;
+  let peerId = null;
 
   try {
     await page.goto(baseURL, { waitUntil: 'networkidle' });
@@ -64,6 +66,25 @@ async function main() {
     assert.equal(afterBad.browser_profiles.length, 2, 'relative directory was accepted');
     await page.evaluate(() => window.app.hideModal());
 
+    // Default profile through the selector.
+    await page.selectOption(`#bp-default-${projectId}`, 'home');
+    await page.waitForFunction(() => (window.app._browserProfiles || []).some(p => p.name === 'home' && p.is_default));
+    const withDefault = await page.evaluate(id => window.app.api('GET', `/projects/${id}/browser-profiles`), projectId);
+    assert.equal(withDefault.default_profile, 'home');
+
+    // Shared on the host: another local project gets it, read-only.
+    await page.evaluate(([id, pid]) => window.app.showBrowserProfileModal(id, pid), [projectId, home.id]);
+    await page.check('#browser-profile-form [name="shared"]');
+    await page.evaluate(([id, pid]) => window.app.saveBrowserProfile(id, pid), [projectId, home.id]);
+    peerId = await page.evaluate(async () => (await window.app.api('POST', '/projects', { name: `bp-e2e-peer-${Date.now()}`, path: '/tmp', type: 'local' })).id);
+    const peer = await page.evaluate(id => window.app.api('GET', `/projects/${id}/browser-profiles`), peerId);
+    const inherited = peer.browser_profiles.find(p => p.name === 'home');
+    assert.ok(inherited && inherited.inherited && inherited.shared, 'shared profile did not reach the other project');
+    assert.ok(!JSON.stringify(peer).includes('smoke-token-value'), 'token returned to the other project');
+    await page.evaluate(id => window.app.loadBrowserProfiles(id), peerId);
+    assert.ok((await page.textContent('#project-browser-profiles')).includes('shared from another project'));
+    await page.evaluate(id => window.app.loadBrowserProfiles(id), projectId);
+
     // Toggle and delete.
     const work = listed.browser_profiles.find(p => p.name === 'work');
     await page.evaluate(([id, pid]) => window.app.toggleBrowserProfile(id, pid, false), [projectId, work.id]);
@@ -77,8 +98,10 @@ async function main() {
     assert.deepEqual(consoleErrors, [], `page errors: ${consoleErrors.join(' | ')}`);
     console.log('browser-profiles smoke: OK');
   } finally {
-    if (projectId) {
-      await page.evaluate(id => window.app.api('DELETE', `/projects/${id}`).catch(() => {}), projectId).catch(() => {});
+    for (const id of [peerId, projectId]) {
+      if (id) {
+        await page.evaluate(pid => window.app.api('DELETE', `/projects/${pid}`).catch(() => {}), id).catch(() => {});
+      }
     }
     await browser.close();
   }
