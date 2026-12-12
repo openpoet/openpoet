@@ -9,13 +9,13 @@ import (
 )
 
 // applyBrowserProfiles replaces the "playwright" entry with one entry per
-// enabled browser profile of the project, as session start does (see package
-// browserprofile).
+// enabled browser profile the project gets, plus its default profile as
+// "playwright", as session start does (see package browserprofile).
 func (cs *ConfigSyncer) applyBrowserProfiles(ctx context.Context, project *database.Project, entries map[string]codexMCPConfigEntry) error {
 	if cs.db == nil || project == nil {
 		return nil
 	}
-	profiles, err := cs.db.ListEnabledBrowserProfiles(ctx, project.ID)
+	profiles, def, err := cs.db.ResolveSessionBrowserProfiles(ctx, project)
 	if err != nil {
 		return fmt.Errorf("list browser profiles: %w", err)
 	}
@@ -34,7 +34,7 @@ func (cs *ConfigSyncer) applyBrowserProfiles(ctx context.Context, project *datab
 		return nil
 	}
 	delete(entries, browserprofile.BaseServerName)
-	for _, n := range named {
+	for _, n := range browserprofile.WithDefault(named, def) {
 		entries[n.Name] = codexMCPConfigEntry{Name: n.Name, Command: n.Server.Command, Args: n.Server.Args, Env: n.Server.Env}
 	}
 	return nil

@@ -14,7 +14,11 @@
 //     extension asks for approval on each connection).
 //
 // When a project has enabled profiles, the plain "playwright" server is not
-// injected: a session picks the account by the server it calls.
+// injected: a session picks the account by the server it calls. A project's
+// default profile is the exception: it is also served as "playwright", which
+// shadows a host-level server of that name (a Mac's own ~/.claude.json one).
+//
+// Profiles marked shared are offered to every project on the same host.
 package browserprofile
 
 import (
@@ -160,4 +164,18 @@ func Servers(base *Server, profiles []database.BrowserProfile, decrypt secretval
 		out = append(out, Named{Name: ServerName(p.Name), Server: server})
 	}
 	return out, nil
+}
+
+// WithDefault appends the default profile's server once more under
+// BaseServerName, when def names one of named.
+func WithDefault(named []Named, def string) []Named {
+	if def == "" {
+		return named
+	}
+	for _, n := range named {
+		if n.Name == ServerName(def) {
+			return append(named, Named{Name: BaseServerName, Server: n.Server})
+		}
+	}
+	return named
 }

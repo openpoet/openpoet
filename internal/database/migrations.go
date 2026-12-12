@@ -115,6 +115,7 @@ var migrations = []Migration{
 	{Version: 95, Description: "named browser profiles per project: each one becomes its own Playwright MCP server (playwright-<name>), in a dedicated browser data directory or through the browser extension with an encrypted token (browser_profiles)", Up: migrateV95},
 	{Version: 96, Description: "dq/1 pairing by a code the DeciQueue app shows: requests waiting for the owner to type the code (dq_pair_requests: hashed device code, user code, device name, expiry, approval, delivery)", Up: migrateV96},
 	{Version: 97, Description: "DeciQueue contract v1: OpenPoet as a client of the DeciQueue app through a relay mailbox (deciqueue_connections: relay, mailbox, encrypted key and token, last message read; deciqueue_sent: the card versions already sent to each connection)", Up: migrateV97},
+	{Version: 98, Description: "browser profiles shared by every project on the same host (browser_profiles.shared), and a per-project default profile also served as the plain playwright MCP server (project_browser_settings)", Up: migrateV98},
 }
 
 // RunMigrations applies all pending migrations to the database.
@@ -2938,6 +2939,28 @@ func migrateV97(tx *sqlx.Tx) error {
 	for _, statement := range statements {
 		if _, err := tx.Exec(statement); err != nil {
 			return fmt.Errorf("migrateV97 failed: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV98 lets a browser profile serve every project on its project's
+// host (a browser and its extension belong to the machine, not to one
+// project), and records which profile a project uses by default: that one is
+// also injected as the plain "playwright" server, shadowing a host-level
+// server of the same name.
+func migrateV98(tx *sqlx.Tx) error {
+	statements := []string{
+		`ALTER TABLE browser_profiles ADD COLUMN shared INTEGER NOT NULL DEFAULT 0`,
+		`CREATE TABLE IF NOT EXISTS project_browser_settings (
+			project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+			default_profile TEXT NOT NULL DEFAULT '',
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("migrateV98 failed: %w", err)
 		}
 	}
 	return nil

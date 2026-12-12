@@ -90,3 +90,14 @@ func TestValidName(t *testing.T) {
 		}
 	}
 }
+
+func TestWithDefaultServesTheDefaultProfileAsPlaywright(t *testing.T) {
+	named := []Named{{Name: "playwright-work", Server: Server{Command: "playwright-mcp", Args: []string{"--extension"}}}}
+	got := WithDefault(named, "work")
+	if len(got) != 2 || got[1].Name != BaseServerName || got[1].Server.Args[0] != "--extension" {
+		t.Fatalf("WithDefault = %+v", got)
+	}
+	if len(WithDefault(named, "")) != 1 || len(WithDefault(named, "missing")) != 1 {
+		t.Fatal("no default, or an unknown one, must not add playwright")
+	}
+}

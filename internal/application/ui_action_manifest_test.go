@@ -153,14 +153,15 @@ func validateUIActionManifest(t *testing.T, manifest uiActionManifest) (map[stri
 	// decision queue mutations (create/update/cancel by owners, next/open/
 	// snooze/answer/complement by the person); 149 with the three decision
 	// queue mutations request_context/skip/mark; 152 with the three browser
-	// profile mutations (create/update/delete). Internal transports:
+	// profile mutations (create/update/delete); 153 with setting a project's
+	// default browser profile. Internal transports:
 	// 4 with hooks.ingest_antigravity (the agy CLI hook bridge); 6 with the
 	// dq/1 pairing code and device revocation for the DeciQueue app; 7 with
 	// approving the code the DeciQueue app shows; 9 with connecting to and
 	// disconnecting from the DeciQueue app by the link it shows (contract v1);
 	// 6 once the three dq/1 routes were retired.
-	if implemented != 152 || internal != 6 {
-		t.Errorf("manifest convergence = %d implemented/%d internal, want 152/6", implemented, internal)
+	if implemented != 153 || internal != 6 {
+		t.Errorf("manifest convergence = %d implemented/%d internal, want 153/6", implemented, internal)
 	}
 	allowlist := make(map[string]struct{}, len(manifest.Allowlist))
 	for _, item := range manifest.Allowlist {

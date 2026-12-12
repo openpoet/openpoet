@@ -18,6 +18,9 @@ type BrowserProfileStore interface {
 	CreateBrowserProfile(context.Context, *database.BrowserProfile) error
 	UpdateBrowserProfile(context.Context, *database.BrowserProfile) error
 	DeleteBrowserProfile(context.Context, int64) error
+	ListSharedBrowserProfilesForProject(context.Context, *database.Project, bool) ([]database.BrowserProfile, error)
+	GetDefaultBrowserProfile(context.Context, int64) (string, error)
+	SetDefaultBrowserProfile(context.Context, int64, string) error
 }
 
 // BrowserProfileView is what the UI sees of a profile. The extension token is
@@ -32,6 +35,19 @@ type BrowserProfileView struct {
 	UserDataDir       string `json:"user_data_dir"`
 	HasExtensionToken bool   `json:"has_extension_token"`
 	Enabled           bool   `json:"enabled"`
+	// Shared offers the profile to every project on the same host.
+	Shared bool `json:"shared"`
+	// Inherited marks a profile another project on the same host shares with
+	// this one; it is edited in its own project.
+	Inherited bool `json:"inherited"`
+	IsDefault bool `json:"is_default"`
+}
+
+// BrowserProfileList is a project's profiles: its own, then the ones shared
+// with it on its host, and its default profile (served as "playwright").
+type BrowserProfileList struct {
+	Profiles       []BrowserProfileView `json:"browser_profiles"`
+	DefaultProfile string               `json:"default_profile"`
 }
 
 // BrowserProfileInput creates a profile, or updates the fields that are set.
@@ -43,6 +59,7 @@ type BrowserProfileInput struct {
 	UserDataDir    *string
 	ExtensionToken *string
 	Enabled        *bool
+	Shared         *bool
 }
 
 type BrowserProfileService struct {
@@ -55,19 +72,72 @@ func NewBrowserProfileService(store BrowserProfileStore, codec SecretCodec, effe
 	return &BrowserProfileService{store: store, codec: codec, effects: effects}
 }
 
-func (s *BrowserProfileService) List(ctx context.Context, projectID int64) ([]BrowserProfileView, error) {
-	if err := s.ensureProject(ctx, projectID); err != nil {
+func (s *BrowserProfileService) List(ctx context.Context, projectID int64) (*BrowserProfileList, error) {
+	project, err := s.project(ctx, projectID)
+	if err != nil {
 		return nil, err
 	}
 	items, err := s.store.ListBrowserProfiles(ctx, projectID)
 	if err != nil {
 		return nil, err
 	}
-	views := make([]BrowserProfileView, 0, len(items))
-	for _, item := range items {
-		views = append(views, browserProfileView(item))
+	shared, err := s.store.ListSharedBrowserProfilesForProject(ctx, project, false)
+	if err != nil {
+		return nil, err
 	}
-	return views, nil
+	def, err := s.store.GetDefaultBrowserProfile(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	list := &BrowserProfileList{Profiles: make([]BrowserProfileView, 0, len(items)+len(shared)), DefaultProfile: def}
+	seen := map[string]bool{}
+	for _, item := range items {
+		seen[item.Name] = true
+		view := browserProfileView(item)
+		view.IsDefault = def != "" && item.Name == def
+		list.Profiles = append(list.Profiles, view)
+	}
+	for _, item := range shared {
+		if seen[item.Name] {
+			continue
+		}
+		seen[item.Name] = true
+		view := browserProfileView(item)
+		view.Inherited = true
+		view.IsDefault = def != "" && item.Name == def
+		list.Profiles = append(list.Profiles, view)
+	}
+	return list, nil
+}
+
+// SetDefault picks the profile the project's sessions also get as the plain
+// "playwright" server: one of its own or shared profiles, or "" for none.
+func (s *BrowserProfileService) SetDefault(ctx context.Context, boundary R4Boundary, projectID int64, name string) (*BrowserProfileList, error) {
+	if err := requireR4(boundary); err != nil {
+		return nil, err
+	}
+	name = strings.TrimSpace(name)
+	list, err := s.List(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if name != "" {
+		found := false
+		for _, view := range list.Profiles {
+			if view.Name == name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, validationError("browser_profile_not_available", "The default must be one of the project's browser profiles or one shared on its host")
+		}
+	}
+	if err := s.store.SetDefaultBrowserProfile(ctx, projectID, name); err != nil {
+		return nil, err
+	}
+	publishApplicationChange(ctx, s.effects, ApplicationChange{Domain: "mcp", Action: "browser_profile_default_set", ID: projectID, Meta: map[string]any{"project_id": projectID}})
+	return s.List(ctx, projectID)
 }
 
 func (s *BrowserProfileService) Create(ctx context.Context, boundary R4Boundary, projectID int64, input BrowserProfileInput) (*BrowserProfileView, error) {
@@ -147,6 +217,9 @@ func (s *BrowserProfileService) apply(item *database.BrowserProfile, input Brows
 	if input.Enabled != nil {
 		item.Enabled = *input.Enabled
 	}
+	if input.Shared != nil {
+		item.Shared = *input.Shared
+	}
 	if input.ExtensionToken != nil {
 		token := strings.TrimSpace(*input.ExtensionToken)
 		if token == "" {
@@ -185,14 +258,19 @@ func (s *BrowserProfileService) apply(item *database.BrowserProfile, input Brows
 }
 
 func (s *BrowserProfileService) ensureProject(ctx context.Context, id int64) error {
+	_, err := s.project(ctx, id)
+	return err
+}
+
+func (s *BrowserProfileService) project(ctx context.Context, id int64) (*database.Project, error) {
 	if id <= 0 {
-		return validationError("invalid_project_id", "Project ID must be positive")
+		return nil, validationError("invalid_project_id", "Project ID must be positive")
 	}
 	item, err := s.store.GetProject(ctx, id)
 	if err != nil || item == nil {
-		return notFoundError("project_not_found", "Project not found", err)
+		return nil, notFoundError("project_not_found", "Project not found", err)
 	}
-	return nil
+	return item, nil
 }
 
 func (s *BrowserProfileService) profile(ctx context.Context, projectID, id int64) (*database.BrowserProfile, error) {
@@ -230,5 +308,6 @@ func browserProfileView(item database.BrowserProfile) BrowserProfileView {
 		UserDataDir:       item.UserDataDir,
 		HasExtensionToken: strings.TrimSpace(item.ExtensionToken) != "",
 		Enabled:           item.Enabled,
+		Shared:            item.Shared,
 	}
 }

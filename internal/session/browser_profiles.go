@@ -10,13 +10,14 @@ import (
 )
 
 // applyBrowserProfiles replaces the session's "playwright" MCP server with one
-// server per enabled browser profile of the project (see package
+// server per enabled browser profile the project gets (its own and the ones
+// shared on its host), plus its default profile as "playwright" (see package
 // browserprofile). servers holds buildMCPConfigJSON's entries.
 func (m *Manager) applyBrowserProfiles(ctx context.Context, project *database.Project, servers map[string]interface{}, decrypt secretvalue.DecryptFunc) error {
 	if m.db == nil || project == nil {
 		return nil
 	}
-	profiles, err := m.db.ListEnabledBrowserProfiles(ctx, project.ID)
+	profiles, def, err := m.db.ResolveSessionBrowserProfiles(ctx, project)
 	if err != nil {
 		return fmt.Errorf("list browser profiles: %w", err)
 	}
@@ -38,7 +39,7 @@ func (m *Manager) applyBrowserProfiles(ctx context.Context, project *database.Pr
 		return nil
 	}
 	delete(servers, browserprofile.BaseServerName)
-	for _, n := range named {
+	for _, n := range browserprofile.WithDefault(named, def) {
 		entry := map[string]interface{}{"command": n.Server.Command}
 		if len(n.Server.Args) > 0 {
 			entry["args"] = n.Server.Args

@@ -34,3 +34,29 @@ func TestCodexConfigReplacesPlaywrightWithProfiles(t *testing.T) {
 		t.Fatalf("profile server missing:\n%s", toml)
 	}
 }
+
+func TestCodexConfigGetsHostSharedProfilesAndTheDefaultAsPlaywright(t *testing.T) {
+	cs, project := setupConfigSyncTest(t)
+	ctx := context.Background()
+	owner := &database.Project{Name: "owner", Path: t.TempDir(), Type: project.Type, Backend: "claude_code", BackendConfig: "{}",
+		SSHHost: project.SSHHost, SSHPort: project.SSHPort, SSHUser: project.SSHUser}
+	if err := cs.db.CreateProject(ctx, owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.db.CreateBrowserProfile(ctx, &database.BrowserProfile{
+		ProjectID: owner.ID, Name: "work", Mode: database.BrowserProfileDedicated, Browser: "chrome",
+		UserDataDir: "/home/dev/.cache/openpoet-browser/work", Enabled: true, Shared: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.db.SetDefaultBrowserProfile(ctx, project.ID, "work"); err != nil {
+		t.Fatal(err)
+	}
+	toml, err := cs.buildCodexConfigTOML(ctx, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(toml, "[mcp_servers.playwright-work]") || !strings.Contains(toml, "[mcp_servers.playwright]") {
+		t.Fatalf("shared profile or its default alias missing:\n%s", toml)
+	}
+}

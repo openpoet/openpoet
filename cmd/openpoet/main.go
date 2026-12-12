@@ -1064,6 +1064,7 @@ func main() {
 		r.Delete("/projects/{id}/mcp-servers/{mcpId}", api.DeleteProjectMCPServerHandler)
 		r.Get("/projects/{id}/browser-profiles", api.ListBrowserProfilesHandler)
 		r.Post("/projects/{id}/browser-profiles", api.CreateBrowserProfileHandler)
+		r.Put("/projects/{id}/browser-profiles/default", api.SetDefaultBrowserProfileHandler)
 		r.Put("/projects/{id}/browser-profiles/{profileId}", api.UpdateBrowserProfileHandler)
 		r.Delete("/projects/{id}/browser-profiles/{profileId}", api.DeleteBrowserProfileHandler)
 

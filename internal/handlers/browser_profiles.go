@@ -20,12 +20,13 @@ type browserProfileRequest struct {
 	UserDataDir    *string `json:"user_data_dir"`
 	ExtensionToken *string `json:"extension_token"`
 	Enabled        *bool   `json:"enabled"`
+	Shared         *bool   `json:"shared"`
 }
 
 func (req browserProfileRequest) input() application.BrowserProfileInput {
 	return application.BrowserProfileInput{
 		Name: req.Name, Mode: req.Mode, Browser: req.Browser, UserDataDir: req.UserDataDir,
-		ExtensionToken: req.ExtensionToken, Enabled: req.Enabled,
+		ExtensionToken: req.ExtensionToken, Enabled: req.Enabled, Shared: req.Shared,
 	}
 }
 
@@ -68,12 +69,37 @@ func (a *API) ListBrowserProfilesHandler(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	items, err := service.List(platformUIContext(r), projectID)
+	list, err := service.List(platformUIContext(r), projectID)
 	if err != nil {
 		respondApplicationError(w, err)
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]interface{}{"browser_profiles": items})
+	respondJSON(w, http.StatusOK, list)
+}
+
+// SetDefaultBrowserProfileHandler handles PUT /projects/{id}/browser-profiles/default.
+func (a *API) SetDefaultBrowserProfileHandler(w http.ResponseWriter, r *http.Request) {
+	service, ok := a.browserProfileService(w)
+	if !ok {
+		return
+	}
+	projectID, _, ok := browserProfileIDs(w, r, false)
+	if !ok {
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "Invalid JSON")
+		return
+	}
+	list, err := service.SetDefault(platformUIContext(r), platformUIAuthorization(r), projectID, req.Name)
+	if err != nil {
+		respondApplicationError(w, err)
+		return
+	}
+	respondJSON(w, http.StatusOK, list)
 }
 
 // CreateBrowserProfileHandler handles POST /projects/{id}/browser-profiles.

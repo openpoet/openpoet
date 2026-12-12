@@ -97,3 +97,39 @@ func TestBrowserProfileServiceValidates(t *testing.T) {
 		t.Fatal("unapproved mutation accepted")
 	}
 }
+
+func TestBrowserProfileServiceListsHostSharedProfilesAndSetsTheDefault(t *testing.T) {
+	service, db, ownerID, _ := newBrowserProfileFixture(t)
+	ctx := context.Background()
+	// The fixture's project is local; a second local project shares its host.
+	consumer := &database.Project{Name: "c", Path: t.TempDir(), Type: "local", Backend: "claude_code", BackendConfig: "{}"}
+	if err := db.CreateProject(ctx, consumer); err != nil {
+		t.Fatal(err)
+	}
+	shared, err := service.Create(ctx, approvedUI, ownerID, BrowserProfileInput{Name: strp("personal"), Mode: strp("extension"), Shared: boolp(true)})
+	if err != nil || !shared.Shared {
+		t.Fatalf("create shared: %+v %v", shared, err)
+	}
+	if _, err := service.Create(ctx, approvedUI, ownerID, BrowserProfileInput{Name: strp("private"), Mode: strp("extension")}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := service.List(ctx, consumer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Profiles) != 1 || list.Profiles[0].Name != "personal" || !list.Profiles[0].Inherited {
+		t.Fatalf("consumer sees %+v, want only the shared profile, marked inherited", list.Profiles)
+	}
+	if _, err := service.SetDefault(ctx, approvedUI, consumer.ID, "private"); err == nil {
+		t.Fatal("an unshared profile of another project became the default")
+	}
+	if list, err = service.SetDefault(ctx, approvedUI, consumer.ID, "personal"); err != nil || list.DefaultProfile != "personal" || !list.Profiles[0].IsDefault {
+		t.Fatalf("set default: %+v %v", list, err)
+	}
+	if _, err := service.SetDefault(ctx, ActionAuthorization{}, consumer.ID, ""); err == nil {
+		t.Fatal("setting the default skipped the approval boundary")
+	}
+	if list, err = service.SetDefault(ctx, approvedUI, consumer.ID, ""); err != nil || list.DefaultProfile != "" {
+		t.Fatalf("clear default: %+v %v", list, err)
+	}
+}
