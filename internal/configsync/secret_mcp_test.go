@@ -135,3 +135,51 @@ func TestConfigSyncWritesWindowsVariantForWindowsProjects(t *testing.T) {
 		t.Fatalf("POSIX project got the Windows variant:\n%s", posixTOML)
 	}
 }
+
+func TestConfigSyncLeavesLinuxGlobalOutOfMacProjects(t *testing.T) {
+	cs, _ := setupConfigSyncTest(t)
+	encryptor, err := security.NewEncryptor("configsync-mcp-mac-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs.decryptFunc = encryptor.Decrypt
+	ctx := context.Background()
+
+	command, _ := secretvalue.Encrypt(encryptor, "/home/dev/.nvm/current/bin/playwright-mcp")
+	if err := cs.db.CreateMCPServer(ctx, &database.MCPServer{
+		Name: "playwright", Command: command, Args: `["--headless"]`, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	macProject := &database.Project{
+		Name: "mac", Path: "/Users/dev/app",
+		Type: "remote", Backend: "codex", BackendConfig: "{}",
+	}
+	if err := cs.db.CreateProject(ctx, macProject); err != nil {
+		t.Fatal(err)
+	}
+
+	toml, err := cs.buildCodexConfigTOML(ctx, macProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(toml, "/home/dev") {
+		t.Fatalf("Mac Codex config got the Linux path:\n%s", toml)
+	}
+	openCode, err := cs.buildOpenCodeMCPConfig(ctx, macProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := openCode["playwright"]; ok {
+		t.Fatalf("Mac OpenCode config got the Linux playwright server: %+v", openCode)
+	}
+	antigravity, err := cs.antigravityMCPEntries(ctx, macProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range antigravity {
+		if e.Name == "playwright" {
+			t.Fatalf("Mac Antigravity config got the Linux playwright server: %+v", e)
+		}
+	}
+}

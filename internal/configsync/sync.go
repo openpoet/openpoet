@@ -2015,6 +2015,9 @@ func (cs *ConfigSyncer) buildOpenCodeMCPConfig(ctx context.Context, project *dat
 			if decodeErr != nil {
 				return nil, decodeErr
 			}
+			if !database.GlobalCommandRunsOn(project, entry.Command) {
+				continue
+			}
 			entries[server.Name] = entry
 		}
 	}
@@ -2275,6 +2278,9 @@ func (cs *ConfigSyncer) buildCodexConfigTOML(ctx context.Context, project *datab
 		entry, decodeErr := cs.mcpConfigFromParts(server.Name, rawCommand, rawArgs, rawEnv)
 		if decodeErr != nil {
 			return "", decodeErr
+		}
+		if !database.GlobalCommandRunsOn(project, entry.Command) {
+			continue
 		}
 		entries[server.Name] = entry
 	}

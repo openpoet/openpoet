@@ -1817,6 +1817,10 @@ func (m *Manager) buildMCPConfigJSON(ctx context.Context, project *database.Proj
 		if decodeErr != nil {
 			return "", decodeErr
 		}
+		if !database.GlobalCommandRunsOn(project, command) {
+			log.Printf("[MCP inject] project=%d: global MCP server %q left out, its command is a Linux path and the project runs on macOS", project.ID, server.Name)
+			continue
+		}
 
 		serverConfig := map[string]interface{}{
 			"command": command,

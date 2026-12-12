@@ -1,6 +1,9 @@
 package database
 
-import "runtime"
+import (
+	"runtime"
+	"strings"
+)
 
 // TargetsWindows reports whether the sessions of this project run on Windows.
 //
@@ -52,4 +55,44 @@ func (m MCPServer) PartsFor(windows bool) (command, args, env string) {
 		env = m.Env
 	}
 	return m.CommandWindows, args, env
+}
+
+// TargetsMac reports whether the sessions of this project run on macOS.
+//
+// Remote projects are judged by the shape of their stored path, like
+// TargetsWindows: macOS keeps home directories under /Users/, which no Linux
+// host uses.
+func (p *Project) TargetsMac() bool {
+	if p == nil {
+		return false
+	}
+	if p.Type != "remote" {
+		return runtime.GOOS == "darwin"
+	}
+	return strings.HasPrefix(p.Path, "/Users/")
+}
+
+// linuxOnlyPrefixes are directory trees a macOS host never has.
+var linuxOnlyPrefixes = []string{"/home/", "/root/", "/snap/"}
+
+// GlobalCommandRunsOn reports whether a global MCP server's resolved command
+// can run on the project's host.
+//
+// A global server stores one absolute path, written for the OpenPoet host
+// (Linux). Only Windows has a variant, so a macOS project would get that Linux
+// path; injected under the server's name, it also hides the server the Mac
+// configures for itself (e.g. its own "playwright"). Such a global is left out
+// for macOS projects: the host's own configuration, or a project server of the
+// same name, serves instead. Bare commands ("npx") and paths that exist on both
+// systems are kept.
+func GlobalCommandRunsOn(p *Project, command string) bool {
+	if !p.TargetsMac() {
+		return true
+	}
+	for _, prefix := range linuxOnlyPrefixes {
+		if strings.HasPrefix(command, prefix) {
+			return false
+		}
+	}
+	return true
 }

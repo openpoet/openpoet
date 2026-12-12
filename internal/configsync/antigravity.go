@@ -266,6 +266,9 @@ func (cs *ConfigSyncer) antigravityMCPEntries(ctx context.Context, project *data
 		if decodeErr != nil {
 			return nil, decodeErr
 		}
+		if !database.GlobalCommandRunsOn(project, entry.Command) {
+			continue
+		}
 		entries[server.Name] = entry
 	}
 	projectServers, err := cs.db.ListEnabledProjectMCPServers(ctx, project.ID)
