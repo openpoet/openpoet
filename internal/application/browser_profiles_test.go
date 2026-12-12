@@ -133,3 +133,17 @@ func TestBrowserProfileServiceListsHostSharedProfilesAndSetsTheDefault(t *testin
 		t.Fatalf("clear default: %+v %v", list, err)
 	}
 }
+
+func TestBrowserProfileServiceKeepsTheBrowserProfileDirectoryName(t *testing.T) {
+	service, _, projectID, _ := newBrowserProfileFixture(t)
+	ctx := context.Background()
+	view, err := service.Create(ctx, approvedUI, projectID, BrowserProfileInput{Name: strp("personal"), Mode: strp("extension"), ProfileDirName: strp(" Profile 1 ")})
+	if err != nil || view.ProfileDirName != "Profile 1" {
+		t.Fatalf("create: %+v %v", view, err)
+	}
+	for _, bad := range []string{"../Default", "/Users/dev/Profile 1", ".."} {
+		if _, err := service.Update(ctx, approvedUI, projectID, view.ID, BrowserProfileInput{ProfileDirName: strp(bad)}); err == nil {
+			t.Fatalf("profile directory %q accepted", bad)
+		}
+	}
+}

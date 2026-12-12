@@ -34,6 +34,7 @@ type BrowserProfileView struct {
 	Browser           string `json:"browser"`
 	UserDataDir       string `json:"user_data_dir"`
 	HasExtensionToken bool   `json:"has_extension_token"`
+	ProfileDirName    string `json:"profile_dir_name"`
 	Enabled           bool   `json:"enabled"`
 	// Shared offers the profile to every project on the same host.
 	Shared bool `json:"shared"`
@@ -58,6 +59,7 @@ type BrowserProfileInput struct {
 	Browser        *string
 	UserDataDir    *string
 	ExtensionToken *string
+	ProfileDirName *string
 	Enabled        *bool
 	Shared         *bool
 }
@@ -220,6 +222,9 @@ func (s *BrowserProfileService) apply(item *database.BrowserProfile, input Brows
 	if input.Shared != nil {
 		item.Shared = *input.Shared
 	}
+	if input.ProfileDirName != nil {
+		item.ProfileDirName = strings.TrimSpace(*input.ProfileDirName)
+	}
 	if input.ExtensionToken != nil {
 		token := strings.TrimSpace(*input.ExtensionToken)
 		if token == "" {
@@ -251,6 +256,9 @@ func (s *BrowserProfileService) apply(item *database.BrowserProfile, input Brows
 			return validationError("invalid_browser_data_dir", "The browser data directory must be an absolute path on the session's host")
 		}
 	case database.BrowserProfileExtension:
+		if dir := item.ProfileDirName; dir != "" && (len(dir) > 100 || strings.ContainsAny(dir, "/\\\x00") || dir == "." || dir == "..") {
+			return validationError("invalid_browser_profile_dir_name", "The browser profile directory is a name such as Default or Profile 1, not a path")
+		}
 	default:
 		return validationError("invalid_browser_profile_mode", "Mode must be dedicated or extension")
 	}
@@ -307,6 +315,7 @@ func browserProfileView(item database.BrowserProfile) BrowserProfileView {
 		Browser:           item.Browser,
 		UserDataDir:       item.UserDataDir,
 		HasExtensionToken: strings.TrimSpace(item.ExtensionToken) != "",
+		ProfileDirName:    item.ProfileDirName,
 		Enabled:           item.Enabled,
 		Shared:            item.Shared,
 	}

@@ -19,6 +19,7 @@ type browserProfileRequest struct {
 	Browser        *string `json:"browser"`
 	UserDataDir    *string `json:"user_data_dir"`
 	ExtensionToken *string `json:"extension_token"`
+	ProfileDirName *string `json:"profile_dir_name"`
 	Enabled        *bool   `json:"enabled"`
 	Shared         *bool   `json:"shared"`
 }
@@ -26,7 +27,7 @@ type browserProfileRequest struct {
 func (req browserProfileRequest) input() application.BrowserProfileInput {
 	return application.BrowserProfileInput{
 		Name: req.Name, Mode: req.Mode, Browser: req.Browser, UserDataDir: req.UserDataDir,
-		ExtensionToken: req.ExtensionToken, Enabled: req.Enabled, Shared: req.Shared,
+		ExtensionToken: req.ExtensionToken, ProfileDirName: req.ProfileDirName, Enabled: req.Enabled, Shared: req.Shared,
 	}
 }
 

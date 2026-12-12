@@ -11,7 +11,10 @@
 //     token exists.
 //   - extension: --extension, with PLAYWRIGHT_MCP_EXTENSION_TOKEN set from the
 //     profile's encrypted token when it has one (without a token the
-//     extension asks for approval on each connection).
+//     extension asks for approval on each connection), and
+//     --profile-dir-name when the profile names the browser profile
+//     directory the extension lives in (otherwise the server picks the last
+//     used one that has the extension).
 //
 // When a project has enabled profiles, the plain "playwright" server is not
 // injected: a session picks the account by the server it calls. A project's
@@ -72,13 +75,14 @@ var Browsers = map[string]bool{"chrome": true, "msedge": true, "chromium": true,
 // flags that select the browser or the connection mode, with whether each
 // takes a value. A profile sets these itself.
 var modeFlags = map[string]bool{
-	"--extension":       false,
-	"--isolated":        false,
-	"--user-data-dir":   true,
-	"--browser":         true,
-	"--cdp-endpoint":    true,
-	"--storage-state":   true,
-	"--executable-path": true,
+	"--extension":        false,
+	"--isolated":         false,
+	"--user-data-dir":    true,
+	"--browser":          true,
+	"--cdp-endpoint":     true,
+	"--storage-state":    true,
+	"--executable-path":  true,
+	"--profile-dir-name": true,
 }
 
 // stripModeArgs removes the browser and mode flags from args, in both the
@@ -136,6 +140,9 @@ func Servers(base *Server, profiles []database.BrowserProfile, decrypt secretval
 		switch p.Mode {
 		case database.BrowserProfileExtension:
 			args = append(args, "--extension")
+			if dir := strings.TrimSpace(p.ProfileDirName); dir != "" {
+				args = append(args, "--profile-dir-name", dir)
+			}
 			if strings.TrimSpace(p.ExtensionToken) != "" {
 				token, err := secretvalue.Resolve(p.ExtensionToken, decrypt)
 				if err != nil {

@@ -101,3 +101,21 @@ func TestWithDefaultServesTheDefaultProfileAsPlaywright(t *testing.T) {
 		t.Fatal("no default, or an unknown one, must not add playwright")
 	}
 }
+
+func TestExtensionProfileNamesItsBrowserProfileDirectory(t *testing.T) {
+	base := &Server{Command: "playwright-mcp", Args: []string{"--extension", "--profile-dir-name", "Default"}}
+	got, err := Servers(base, []database.BrowserProfile{
+		{Name: "personal", Mode: database.BrowserProfileExtension, ProfileDirName: "Profile 1", Enabled: true},
+		{Name: "last-used", Mode: database.BrowserProfileExtension, Enabled: true},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"--extension", "--profile-dir-name", "Profile 1"}
+	if strings.Join(got[0].Server.Args, "|") != strings.Join(want, "|") {
+		t.Fatalf("args = %q, want %q (the base server's own profile directory must not leak)", got[0].Server.Args, want)
+	}
+	if strings.Join(got[1].Server.Args, "|") != "--extension" {
+		t.Fatalf("args without a directory = %q, want only --extension", got[1].Server.Args)
+	}
+}

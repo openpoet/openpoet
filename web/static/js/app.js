@@ -3161,7 +3161,7 @@ class OpenPoet {
                             <span class="tp-tool-name" ${p.inherited ? '' : `style="cursor:pointer;" onclick="app.showBrowserProfileModal(${projectId}, ${p.id})"`}>${this.escapeHtml(p.mcp_server)}</span>
                             <span class="tp-tool-desc" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;">
                                 ${p.mode === 'extension'
-                                    ? `extension${p.has_extension_token ? ' · token set' : ' · approve on connect'}`
+                                    ? `extension${p.profile_dir_name ? ` · ${this.escapeHtml(p.profile_dir_name)}` : ''}${p.has_extension_token ? ' · token set' : ' · approve on connect'}`
                                     : `${this.escapeHtml(p.browser)} · <code style="font-size:11px;">${this.escapeHtml(p.user_data_dir)}</code>`}${p.inherited ? ' · shared from another project' : (p.shared ? ' · shared on this host' : '')}${p.is_default ? ' · default' : ''}
                             </span>
                         </div>
@@ -3222,6 +3222,11 @@ class OpenPoet {
                     ${p?.has_extension_token ? '<label style="font-size: 12px;"><input type="checkbox" name="clear_token"> Remove the stored token</label>' : ''}
                     <div style="font-size: 11px; color: var(--color-text-muted);">Stored encrypted and never shown again.</div>
                 </div>
+                <div class="form-group" data-bp-mode="extension">
+                    <label class="form-label">Browser profile directory</label>
+                    <input type="text" class="form-input" name="profile_dir_name" value="${this.escapeHtml(p?.profile_dir_name || '')}" placeholder="e.g. Profile 1">
+                    <div style="font-size: 11px; color: var(--color-text-muted);">The profile of the user's browser that holds the extension (Default, Profile 1, ...). Blank: the last used profile with the extension.</div>
+                </div>
                 <div class="form-group">
                     <label style="font-size: 12px;"><input type="checkbox" name="shared" ${p?.shared ? 'checked' : ''}> Share with every project on this host</label>
                     <div style="font-size: 11px; color: var(--color-text-muted);">The browser and its extension belong to the machine: projects on the same SSH host and user (or all local projects) get this profile too.</div>
@@ -3250,7 +3255,8 @@ class OpenPoet {
             mode: field('mode').value,
             browser: field('browser').value,
             user_data_dir: field('user_data_dir').value.trim(),
-            shared: field('shared').checked
+            shared: field('shared').checked,
+            profile_dir_name: field('profile_dir_name').value.trim()
         };
         const token = field('extension_token').value.trim();
         if (token) {

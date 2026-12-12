@@ -21,25 +21,29 @@ const (
 // BrowserProfile is a named browser account a project's sessions may drive.
 // Each enabled profile is injected as the MCP server "playwright-<name>".
 type BrowserProfile struct {
-	ID             int64     `db:"id" json:"id"`
-	ProjectID      int64     `db:"project_id" json:"project_id"`
-	Name           string    `db:"name" json:"name"`
-	Mode           string    `db:"mode" json:"mode"`
-	Browser        string    `db:"browser" json:"browser"`
-	UserDataDir    string    `db:"user_data_dir" json:"user_data_dir"`
-	ExtensionToken string    `db:"extension_token" json:"-"` // secretvalue envelope
+	ID             int64  `db:"id" json:"id"`
+	ProjectID      int64  `db:"project_id" json:"project_id"`
+	Name           string `db:"name" json:"name"`
+	Mode           string `db:"mode" json:"mode"`
+	Browser        string `db:"browser" json:"browser"`
+	UserDataDir    string `db:"user_data_dir" json:"user_data_dir"`
+	ExtensionToken string `db:"extension_token" json:"-"` // secretvalue envelope
+	// ProfileDirName is, for an extension profile, the browser profile
+	// directory holding the extension ("Profile 1"); "" lets the Playwright
+	// MCP server pick the last used one.
+	ProfileDirName string    `db:"profile_dir_name" json:"profile_dir_name"`
 	Enabled        bool      `db:"enabled" json:"enabled"`
 	Shared         bool      `db:"shared" json:"shared"` // offered to every project on the same host
 	CreatedAt      time.Time `db:"created_at" json:"created_at"`
 	UpdatedAt      time.Time `db:"updated_at" json:"updated_at"`
 }
 
-const browserProfileColumns = `id, project_id, name, mode, browser, user_data_dir, extension_token, enabled, shared, created_at, updated_at`
+const browserProfileColumns = `id, project_id, name, mode, browser, user_data_dir, extension_token, profile_dir_name, enabled, shared, created_at, updated_at`
 
 func (d *DB) CreateBrowserProfile(ctx context.Context, p *BrowserProfile) error {
 	result, err := d.ExecContext(ctx,
-		`INSERT INTO browser_profiles (project_id, name, mode, browser, user_data_dir, extension_token, enabled, shared) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ProjectID, p.Name, p.Mode, p.Browser, p.UserDataDir, p.ExtensionToken, p.Enabled, p.Shared)
+		`INSERT INTO browser_profiles (project_id, name, mode, browser, user_data_dir, extension_token, profile_dir_name, enabled, shared) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ProjectID, p.Name, p.Mode, p.Browser, p.UserDataDir, p.ExtensionToken, p.ProfileDirName, p.Enabled, p.Shared)
 	if err != nil {
 		return err
 	}
@@ -70,8 +74,8 @@ func (d *DB) ListEnabledBrowserProfiles(ctx context.Context, projectID int64) ([
 
 func (d *DB) UpdateBrowserProfile(ctx context.Context, p *BrowserProfile) error {
 	_, err := d.ExecContext(ctx,
-		`UPDATE browser_profiles SET name=?, mode=?, browser=?, user_data_dir=?, extension_token=?, enabled=?, shared=?, updated_at=? WHERE id=?`,
-		p.Name, p.Mode, p.Browser, p.UserDataDir, p.ExtensionToken, p.Enabled, p.Shared, time.Now(), p.ID)
+		`UPDATE browser_profiles SET name=?, mode=?, browser=?, user_data_dir=?, extension_token=?, profile_dir_name=?, enabled=?, shared=?, updated_at=? WHERE id=?`,
+		p.Name, p.Mode, p.Browser, p.UserDataDir, p.ExtensionToken, p.ProfileDirName, p.Enabled, p.Shared, time.Now(), p.ID)
 	if err != nil {
 		return err
 	}

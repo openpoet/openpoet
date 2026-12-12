@@ -116,6 +116,7 @@ var migrations = []Migration{
 	{Version: 96, Description: "dq/1 pairing by a code the DeciQueue app shows: requests waiting for the owner to type the code (dq_pair_requests: hashed device code, user code, device name, expiry, approval, delivery)", Up: migrateV96},
 	{Version: 97, Description: "DeciQueue contract v1: OpenPoet as a client of the DeciQueue app through a relay mailbox (deciqueue_connections: relay, mailbox, encrypted key and token, last message read; deciqueue_sent: the card versions already sent to each connection)", Up: migrateV97},
 	{Version: 98, Description: "browser profiles shared by every project on the same host (browser_profiles.shared), and a per-project default profile also served as the plain playwright MCP server (project_browser_settings)", Up: migrateV98},
+	{Version: 99, Description: "browser profiles in extension mode name the browser profile directory the extension lives in (browser_profiles.profile_dir_name), since a browser can hold the extension in several profiles", Up: migrateV99},
 }
 
 // RunMigrations applies all pending migrations to the database.
@@ -2962,6 +2963,16 @@ func migrateV98(tx *sqlx.Tx) error {
 		if _, err := tx.Exec(statement); err != nil {
 			return fmt.Errorf("migrateV98 failed: %w", err)
 		}
+	}
+	return nil
+}
+
+// migrateV99 records, for an extension profile, which profile directory of
+// the user's browser to connect to ("Profile 1"): without it the Playwright
+// MCP server picks the last used profile that has the extension.
+func migrateV99(tx *sqlx.Tx) error {
+	if _, err := tx.Exec(`ALTER TABLE browser_profiles ADD COLUMN profile_dir_name TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("migrateV99 failed: %w", err)
 	}
 	return nil
 }

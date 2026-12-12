@@ -45,6 +45,7 @@ async function main() {
     await page.selectOption('#browser-profile-form [name="mode"]', 'extension');
     assert.equal(await page.isVisible('#browser-profile-form [name="user_data_dir"]'), false);
     await page.fill('#browser-profile-form [name="extension_token"]', 'smoke-token-value');
+    await page.fill('#browser-profile-form [name="profile_dir_name"]', 'Profile 1');
     await page.evaluate(id => window.app.saveBrowserProfile(id, null), projectId);
     await page.waitForSelector('#project-browser-profiles .tp-tool-name:has-text("playwright-home")');
 
@@ -54,6 +55,7 @@ async function main() {
     const home = listed.browser_profiles.find(p => p.name === 'home');
     assert.equal(home.has_extension_token, true);
     assert.equal(home.mcp_server, 'playwright-home');
+    assert.equal(home.profile_dir_name, 'Profile 1');
     const text = await page.textContent('#project-browser-profiles');
     assert.ok(text.includes('token set'), 'list does not say the token is set');
 
