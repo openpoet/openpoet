@@ -69,11 +69,15 @@ func TestDeferredAndDecidedQuestionsDoNotWait(t *testing.T) {
 		t.Fatalf("stored statuses = %v", statuses)
 	}
 
-	// Valid: Q1 and Q4 wait, the deferred and decided ones do not.
+	// Valid: Q1 and Q4 wait, each on its card; the deferred and decided
+	// ones do not.
 	api.syncArtifactDecision(ctx, artifact)
 	open := sessionCards(t, api, "sess-enf", "queued", "on_desk")
-	if len(open) != 1 || !strings.Contains(open[0].Context, "Ship it today?") || !strings.Contains(open[0].Context, "Which region?") ||
-		strings.Contains(open[0].Context, "Billing model?") || strings.Contains(open[0].Context, "Which gateway?") {
+	asked := map[string]bool{}
+	for _, card := range open {
+		asked[card.Question] = true
+	}
+	if len(open) != 2 || !asked["Ship it today?"] || !asked["Which region?"] {
 		t.Fatalf("open cards = %+v", open)
 	}
 
@@ -114,7 +118,7 @@ func TestClosedSessionGetsNoArtifactCard(t *testing.T) {
 	ctx := context.Background()
 	artifact := publishStaleArtifact(t, api, project.ID, staleQuestionsPage)
 	api.syncArtifactDecision(ctx, artifact)
-	if open := sessionCards(t, api, "sess-enf", "queued", "on_desk"); len(open) != 1 {
+	if open := sessionCards(t, api, "sess-enf", "queued", "on_desk"); len(open) != 2 {
 		t.Fatalf("a running session's artifact made %d card(s)", len(open))
 	}
 	if err := api.db.UpdateSessionStatus(ctx, "sess-enf", "stopped"); err != nil {
@@ -126,11 +130,11 @@ func TestClosedSessionGetsNoArtifactCard(t *testing.T) {
 		t.Fatalf("a stopped session kept an artifact card: %+v", open)
 	}
 	cancelled := sessionCards(t, api, "sess-enf", "cancelled")
-	if len(cancelled) != 1 || cancelled[0].CancelReason != decisionSessionClosed {
+	if len(cancelled) != 2 || cancelled[0].CancelReason != decisionSessionClosed || cancelled[1].CancelReason != decisionSessionClosed {
 		t.Fatalf("cancelled = %+v", cancelled)
 	}
 	api.syncArtifactDecision(ctx, artifact)
-	if all := sessionCards(t, api, "sess-enf", "queued", "on_desk", "snoozed", "answered", "cancelled"); len(all) != 1 {
+	if all := sessionCards(t, api, "sess-enf", "queued", "on_desk", "snoozed", "answered", "cancelled"); len(all) != 2 {
 		t.Fatalf("a stopped session got a new card: %d cards", len(all))
 	}
 }
@@ -142,9 +146,9 @@ func TestDeskRetiresStaleCardsBeforeShowingThem(t *testing.T) {
 	decisions := services.Collaboration.Decisions
 	artifact := publishStaleArtifact(t, api, project.ID, staleQuestionsPage)
 	api.syncArtifactDecision(ctx, artifact)
-	card := sessionCards(t, api, "sess-enf", "queued")[0]
+	cards := sessionCards(t, api, "sess-enf", "queued")
 
-	// The questions were answered without the card hearing of it.
+	// The questions were answered without the cards hearing of it.
 	answerDirectly(t, api, artifact.ID, "Q1", "y")
 	answerDirectly(t, api, artifact.ID, "Q4", "eu")
 	desk, err := decisions.Next(ctx, application.NextDecisionCommand{Authorization: stalePerson})
@@ -154,12 +158,50 @@ func TestDeskRetiresStaleCardsBeforeShowingThem(t *testing.T) {
 	if desk.Card != nil {
 		t.Fatalf("a card whose questions were answered reached the desk: %+v", desk.Card)
 	}
-	got, err := decisions.Get(ctx, application.DecisionRef{ID: card.ID})
+	if len(cards) != 2 {
+		t.Fatalf("cards = %+v", cards)
+	}
+	for _, card := range cards {
+		got, err := decisions.Get(ctx, application.DecisionRef{ID: card.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != "cancelled" || got.CancelReason != decisionArtifactNothingWaits || got.PresentedAt != nil {
+			t.Fatalf("stale card = status %s reason %q presented %v", got.Status, got.CancelReason, got.PresentedAt)
+		}
+	}
+}
+
+func TestDeskRetiresTheCardOfAQuestionAnsweredElsewhere(t *testing.T) {
+	api, project := decisionEnforcementFixture(t)
+	ctx := context.Background()
+	services, _ := api.platformApplicationServices()
+	decisions := services.Collaboration.Decisions
+	artifact := publishStaleArtifact(t, api, project.ID, staleQuestionsPage)
+	api.syncArtifactDecision(ctx, artifact)
+	keys := map[string]string{}
+	for _, card := range sessionCards(t, api, "sess-enf", "queued") {
+		keys[card.DedupeKey] = card.ID
+	}
+	q1, q4 := keys[decisionArtifactKey(artifact.ID, "Q1")], keys[decisionArtifactKey(artifact.ID, "Q4")]
+	if q1 == "" || q4 == "" {
+		t.Fatalf("cards by key = %v", keys)
+	}
+	// Q1 is answered without its card hearing of it: only Q4 reaches the desk.
+	answerDirectly(t, api, artifact.ID, "Q1", "y")
+	desk, err := decisions.Next(ctx, application.NextDecisionCommand{Authorization: stalePerson})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != "cancelled" || got.CancelReason != decisionArtifactNothingWaits || got.PresentedAt != nil {
-		t.Fatalf("stale card = status %s reason %q presented %v", got.Status, got.CancelReason, got.PresentedAt)
+	if desk.Card == nil || desk.Card.ID != q4 {
+		t.Fatalf("desk = %+v, want the card of Q4", desk.Card)
+	}
+	got, err := decisions.Get(ctx, application.DecisionRef{ID: q1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "cancelled" || got.CancelReason != decisionArtifactQuestionClosed {
+		t.Fatalf("card of Q1 = status %s reason %q", got.Status, got.CancelReason)
 	}
 }
 
@@ -211,17 +253,19 @@ func TestDeskStillShowsValidCards(t *testing.T) {
 	decisions := services.Collaboration.Decisions
 	artifact := publishStaleArtifact(t, api, project.ID, staleQuestionsPage)
 	api.syncArtifactDecision(ctx, artifact)
-	card := sessionCards(t, api, "sess-enf", "queued")[0]
+	cards := sessionCards(t, api, "sess-enf", "queued")
 	desk, err := decisions.Next(ctx, application.NextDecisionCommand{Authorization: stalePerson})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if desk.Card == nil || desk.Card.ID != card.ID || desk.Card.Status != "on_desk" {
+	if desk.Card == nil || desk.Card.Source != decisionArtifactSource || desk.Card.Status != "on_desk" {
 		t.Fatalf("a valid card did not reach the desk: %+v", desk.Card)
 	}
 	// An automation card (no session) is not checked and comes up as usual.
-	if _, err := decisions.Answer(ctx, application.AnswerDecisionCommand{Ref: application.DecisionRef{ID: card.ID}, OptionID: "approve", Authorization: stalePerson}); err != nil {
-		t.Fatal(err)
+	for _, card := range cards {
+		if _, err := decisions.Answer(ctx, application.AnswerDecisionCommand{Ref: application.DecisionRef{ID: card.ID}, OptionID: card.Options[0].ID, Authorization: stalePerson}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	user, err := decisions.Create(ctx, application.CreateDecisionCommand{
 		Owner: application.DecisionOwner{Type: application.DecisionOwnerUser, ID: "local-ui"}, Question: "Renew the domain?", Context: "The domain expires next month and renewal costs the usual fee.",

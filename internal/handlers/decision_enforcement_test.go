@@ -161,7 +161,7 @@ func TestRoutinePromptBecomesACardOnlyWhenAskedTo(t *testing.T) {
 	}
 }
 
-func TestArtifactQuestionsBecomeOneCardUntilAnswered(t *testing.T) {
+func TestArtifactQuestionsBecomeOneCardPerQuestionUntilAnswered(t *testing.T) {
 	api, project := decisionEnforcementFixture(t)
 	ctx := context.Background()
 	services, _ := api.platformApplicationServices()
@@ -179,17 +179,18 @@ func TestArtifactQuestionsBecomeOneCardUntilAnswered(t *testing.T) {
 	}
 	api.syncArtifactDecision(ctx, published.Artifact)
 	open := sessionCards(t, api, "sess-enf", "queued", "on_desk")
-	if len(open) != 1 {
-		t.Fatalf("open cards = %d, want 1", len(open))
+	if len(open) != 2 {
+		t.Fatalf("open cards = %d, want one per choice", len(open))
 	}
-	card := open[0]
-	if card.ArtifactID != published.Artifact.ID || card.Source != decisionArtifactSource || card.Kind != "choice" || len(card.Options) != 2 ||
-		!strings.Contains(card.Context, "Ship it today?") || strings.Contains(card.Context, "Anything else?") {
-		t.Fatalf("artifact card = %+v", card)
+	for _, card := range open {
+		if card.ArtifactID != published.Artifact.ID || card.Source != decisionArtifactSource || card.Kind != "choice" || len(card.Options) != 2 ||
+			!strings.Contains(card.Context, "do Artifact «Rollout plan»") || card.Authorizes != decisionArtifactAuthorizes {
+			t.Fatalf("artifact card = %+v", card)
+		}
 	}
-	// Publishing again does not make a second card.
+	// Publishing again does not make more cards.
 	api.syncArtifactDecision(ctx, published.Artifact)
-	if open := sessionCards(t, api, "sess-enf", "queued", "on_desk"); len(open) != 1 {
+	if open := sessionCards(t, api, "sess-enf", "queued", "on_desk"); len(open) != 2 {
 		t.Fatalf("open cards after a second sync = %d", len(open))
 	}
 
@@ -199,8 +200,13 @@ func TestArtifactQuestionsBecomeOneCardUntilAnswered(t *testing.T) {
 		t.Fatal(err)
 	}
 	api.syncArtifactDecision(ctx, published.Artifact)
-	if open := sessionCards(t, api, "sess-enf", "queued", "on_desk"); len(open) != 1 {
-		t.Fatalf("one question still waits: open cards = %d", len(open))
+	open = sessionCards(t, api, "sess-enf", "queued", "on_desk")
+	if len(open) != 1 || open[0].DedupeKey != decisionArtifactKey(published.Artifact.ID, "Q2") {
+		t.Fatalf("after answering Q1 in the artifact, open cards = %+v", open)
+	}
+	cancelled := sessionCards(t, api, "sess-enf", "cancelled")
+	if len(cancelled) != 1 || cancelled[0].DedupeKey != decisionArtifactKey(published.Artifact.ID, "Q1") {
+		t.Fatalf("cancelled = %+v", cancelled)
 	}
 	if _, err := artifacts.AnswerQuestions(ctx, application.AnswerArtifactQuestionsCommand{ArtifactID: published.Artifact.ID,
 		Answers: []application.ArtifactAnswerInput{{Question: "Q2", Options: []string{"eu"}}}, Authorization: person}); err != nil {
@@ -209,9 +215,6 @@ func TestArtifactQuestionsBecomeOneCardUntilAnswered(t *testing.T) {
 	api.syncArtifactDecision(ctx, published.Artifact)
 	if open := sessionCards(t, api, "sess-enf", "queued", "on_desk"); len(open) != 0 {
 		t.Fatalf("every choice is answered (the free-text one does not count) but %d card(s) stayed open", len(open))
-	}
-	if cancelled := sessionCards(t, api, "sess-enf", "cancelled"); len(cancelled) != 1 || cancelled[0].CancelReason == "" {
-		t.Fatalf("cancelled = %+v", cancelled)
 	}
 
 	// The agent resolves the answers it acted on: the questions do not wait
@@ -243,7 +246,146 @@ func TestArtifactQuestionsBecomeOneCardUntilAnswered(t *testing.T) {
 	}
 }
 
-func TestArtifactCardIsNotAskedAgainForTheSameQuestions(t *testing.T) {
+func TestArtifactQuestionCardsTakeTheQuestionsOwnAnswers(t *testing.T) {
+	artifact := application.ArtifactView{ID: "art1", Title: "Pricing plan"}
+	single := application.ArtifactQuestionView{ID: "T-A", Prompt: "Which plan ships first?", Type: "single",
+		Options: []application.ArtifactQuestionOption{{ID: "Basic", Label: "Basic"}, {ID: "pro.v2", Label: "Pro"}, {ID: "team", Label: "Team"}}}
+	card := decisionArtifactCard(artifact, single, "web")
+	if card.Kind != "choice" || card.Question != "Which plan ships first?" || card.Front != "web" || card.ArtifactID != "art1" ||
+		card.Source != decisionArtifactSource || card.Authorizes != decisionArtifactAuthorizes || card.Recommended != "" {
+		t.Fatalf("single card = %+v", card)
+	}
+	// "pro.v2" is no card option id, so every option goes by its position.
+	if len(card.Options) != 3 || card.Options[0].ID != "1" || card.Options[1].Label != "Pro" || card.Options[2].ID != "3" {
+		t.Fatalf("single options = %+v", card.Options)
+	}
+	if card.Context != "Pergunta T-A do Artifact «Pricing plan». Você também pode responder no próprio Artifact." {
+		t.Fatalf("single context = %q", card.Context)
+	}
+	own := single
+	own.Options = []application.ArtifactQuestionOption{{ID: "Basic", Label: "Basic"}, {ID: "team", Label: "Team"}}
+	if ids := decisionArtifactOptionIDs(own.Options); ids[0] != "basic" || ids[1] != "team" {
+		t.Fatalf("own option ids = %v", ids)
+	}
+
+	multi := application.ArtifactQuestionView{ID: "T-B", Prompt: "Which triggers?", Type: "multi",
+		Options: []application.ArtifactQuestionOption{{ID: "form", Label: "Form"}, {ID: "chat", Label: "Chat"}}}
+	card = decisionArtifactCard(artifact, multi, "")
+	if card.Kind != "choice" || len(card.Options) != 2 || card.Options[0].ID != "form" || !strings.Contains(card.Context, "mais de uma opção") {
+		t.Fatalf("multi card = %+v", card)
+	}
+
+	text := application.ArtifactQuestionView{ID: "T-C", Prompt: "Anything else?", Type: "text"}
+	card = decisionArtifactCard(artifact, text, "")
+	if card.Kind != "open" || len(card.Options) != 0 || !strings.HasPrefix(card.Context, "Pergunta T-C do Artifact") {
+		t.Fatalf("text card = %+v", card)
+	}
+
+	// More than five options do not fit a choice card: an open card lists them.
+	many := application.ArtifactQuestionView{ID: "T-D", Prompt: "Which city?", Type: "single"}
+	for _, name := range []string{"Lisboa", "Porto", "Braga", "Faro", "Évora", "Coimbra"} {
+		many.Options = append(many.Options, application.ArtifactQuestionOption{ID: strings.ToLower(name), Label: name})
+	}
+	card = decisionArtifactCard(artifact, many, "")
+	if card.Kind != "open" || len(card.Options) != 0 || !strings.Contains(card.Context, "\n6. Coimbra") {
+		t.Fatalf("many-options card = %+v", card)
+	}
+	if got := decisionArtifactOptionsFromText(many, " 2 "); len(got) != 1 || got[0].ID != "porto" {
+		t.Fatalf("text 2 = %+v", got)
+	}
+	if got := decisionArtifactOptionsFromText(many, "faro"); len(got) != 1 || got[0].ID != "faro" {
+		t.Fatalf("text faro = %+v", got)
+	}
+	if got := decisionArtifactOptionsFromText(many, "maybe later"); got != nil {
+		t.Fatalf("free text matched %+v", got)
+	}
+
+	// Every generated word for the person is Portuguese: no old English text.
+	for _, q := range []application.ArtifactQuestionView{single, multi, text, many} {
+		card := decisionArtifactCard(artifact, q, "")
+		for _, english := range []string{"Approve", "artifact's", "open question", "Answer each"} {
+			if strings.Contains(card.Context+card.Authorizes, english) {
+				t.Fatalf("card of %s has English text %q: %+v", q.ID, english, card)
+			}
+		}
+	}
+}
+
+func TestAnsweringAnArtifactQuestionCardAnswersTheQuestion(t *testing.T) {
+	api, project := decisionEnforcementFixture(t)
+	ctx := context.Background()
+	services, _ := api.platformApplicationServices()
+	artifacts, decisions := services.Collaboration.Artifacts, services.Collaboration.Decisions
+	page := `<html><body><script type="application/json" id="openpoet-questions">{"questions":[
+ {"id":"T-A","prompt":"Ship it today?","type":"single","options":[{"id":"y","label":"Yes"},{"id":"n","label":"No"}]},
+ {"id":"T-B","prompt":"Which region?","type":"single","options":[{"id":"us","label":"US"},{"id":"eu","label":"EU"}]}]}</script></body></html>`
+	pid := project.ID
+	published, err := artifacts.Create(ctx, application.CreateArtifactCommand{Title: "Go or not", Content: page, ProjectID: &pid, SessionID: "sess-enf",
+		Authorization: application.ActionAuthorization{Actor: application.Actor{Type: "session", ID: "sess-enf"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.syncArtifactDecision(ctx, published.Artifact)
+	var cardA, cardB application.DecisionCardView
+	for _, card := range sessionCards(t, api, "sess-enf", "queued", "on_desk") {
+		switch card.DedupeKey {
+		case decisionArtifactKey(published.Artifact.ID, "T-A"):
+			cardA = card
+		case decisionArtifactKey(published.Artifact.ID, "T-B"):
+			cardB = card
+		}
+	}
+	if cardA.ID == "" || cardB.ID == "" {
+		t.Fatal("each question did not get its card")
+	}
+
+	// Answered in the queue (web or the DeciQueue app, both through the
+	// decision service): the option becomes the artifact's answer.
+	person := application.ActionAuthorization{Actor: application.Actor{Type: "user", ID: "local-ui"}}
+	if _, err := decisions.Answer(ctx, application.AnswerDecisionCommand{Ref: application.DecisionRef{ID: cardA.ID}, OptionID: "n", Text: "next week", Authorization: person}); err != nil {
+		t.Fatal(err)
+	}
+	annotations, err := artifacts.ListAnnotations(ctx, published.Artifact.ID, "open")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(annotations) != 1 || annotations[0].Kind != "answer" || annotations[0].QuestionID != "T-A" || annotations[0].Body != "next week" ||
+		annotations[0].Answer == nil || len(annotations[0].Answer.Options) != 1 || annotations[0].Answer.Options[0].ID != "n" {
+		t.Fatalf("artifact answers = %+v", annotations)
+	}
+	pending, err := artifacts.PendingDecisionQuestions(ctx, published.Artifact.ID)
+	if err != nil || len(pending) != 1 || pending[0].ID != "T-B" {
+		t.Fatalf("pending = %+v, %v", pending, err)
+	}
+	api.syncArtifactDecision(ctx, published.Artifact)
+	if open := sessionCards(t, api, "sess-enf", "queued", "on_desk"); len(open) != 1 || open[0].ID != cardB.ID {
+		t.Fatalf("open cards = %+v", open)
+	}
+
+	// The session's message names the question and the option.
+	input := &recordingDecisionInput{}
+	effects := &decisionEffects{sessions: input, artifacts: artifacts}
+	answered, err := decisions.Answer(ctx, application.AnswerDecisionCommand{Ref: application.DecisionRef{ID: cardB.ID}, OptionID: "eu", Authorization: person})
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := application.DecisionChange{Event: application.DecisionEventAnswered, Card: *answered, Answer: &answered.Answers[0], Authorization: person}
+	note := effects.recordArtifactAnswer(ctx, change)
+	effects.deliverWithNote(ctx, change, note)
+	if len(input.commands) != 1 {
+		t.Fatalf("input = %+v", input.commands)
+	}
+	for _, want := range []string{"answered]", `option eu "EU"`, `question T-B ("Which region?") of artifact ` + published.Artifact.ID, "recorded in the artifact"} {
+		if !strings.Contains(input.commands[0].Text, want) {
+			t.Errorf("message lacks %q: %s", want, input.commands[0].Text)
+		}
+	}
+	if pending, _ := artifacts.PendingDecisionQuestions(ctx, published.Artifact.ID); len(pending) != 0 {
+		t.Fatalf("pending after both cards = %+v", pending)
+	}
+}
+
+func TestArtifactCardIsNotAskedAgainForTheSameQuestion(t *testing.T) {
 	api, project := decisionEnforcementFixture(t)
 	ctx := context.Background()
 	services, _ := api.platformApplicationServices()
@@ -256,14 +398,90 @@ func TestArtifactCardIsNotAskedAgainForTheSameQuestions(t *testing.T) {
 	}
 	api.syncArtifactDecision(ctx, published.Artifact)
 	card := sessionCards(t, api, "sess-enf", "queued", "on_desk")[0]
-	if _, err := services.Collaboration.Decisions.Answer(ctx, application.AnswerDecisionCommand{Ref: application.DecisionRef{ID: card.ID}, OptionID: "approve",
+	// A text that names no option cannot be the artifact's answer: the
+	// question still waits there, but the card is not asked again.
+	if _, err := services.Collaboration.Decisions.Answer(ctx, application.AnswerDecisionCommand{Ref: application.DecisionRef{ID: card.ID}, Text: "ask me tomorrow",
 		Authorization: application.ActionAuthorization{Actor: application.Actor{Type: "user", ID: "local-ui"}}}); err != nil {
 		t.Fatal(err)
 	}
+	if pending, _ := services.Collaboration.Artifacts.PendingDecisionQuestions(ctx, published.Artifact.ID); len(pending) != 1 {
+		t.Fatalf("pending = %+v", pending)
+	}
 	api.syncArtifactDecision(ctx, published.Artifact)
 	if open := sessionCards(t, api, "sess-enf", "queued", "on_desk"); len(open) != 0 {
-		t.Fatalf("the approved card was asked again: %+v", open)
+		t.Fatalf("the answered card was asked again: %+v", open)
 	}
+}
+
+func TestLegacyArtifactCardIsReplacedByQuestionCards(t *testing.T) {
+	api, project := decisionEnforcementFixture(t)
+	ctx := context.Background()
+	services, _ := api.platformApplicationServices()
+	decisions := services.Collaboration.Decisions
+	page := `<html><body><script type="application/json" id="openpoet-questions">{"questions":[
+ {"id":"Q1","prompt":"Go?","type":"single","options":[{"id":"y","label":"Yes"},{"id":"n","label":"No"}]},
+ {"id":"Q2","prompt":"Where?","type":"single","options":[{"id":"us","label":"US"},{"id":"eu","label":"EU"}]}]}</script></body></html>`
+	pid := project.ID
+	published, err := services.Collaboration.Artifacts.Create(ctx, application.CreateArtifactCommand{Title: "Go or not", Content: page, ProjectID: &pid, SessionID: "sess-enf",
+		Authorization: application.ActionAuthorization{Actor: application.Actor{Type: "session", ID: "sess-enf"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	system := application.ActionAuthorization{Actor: application.Actor{Type: "system", ID: "artifact-question-monitor"}}
+	legacy := func() string {
+		t.Helper()
+		created, err := decisions.Create(ctx, application.CreateDecisionCommand{
+			Owner: application.DecisionOwner{Type: application.DecisionOwnerSession, ID: "sess-enf"}, ProjectID: &pid,
+			Question: "Decide the 2 open question(s) of the artifact", Context: "The artifact asks you to decide two things; answer them in the artifact.",
+			Kind: "choice", Options: []application.DecisionOptionInput{{ID: "approve", Label: "Approve as it is"}, {ID: "answered", Label: "I answered in the artifact"}},
+			ArtifactID: published.Artifact.ID, Urgency: "today", Effort: "medium", Source: decisionArtifactSource,
+			DedupeKey: decisionArtifactPrefix + published.Artifact.ID, OriginRef: decisionArtifactPrefix + published.Artifact.ID + "#old", Authorization: system,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return created.Card.ID
+	}
+	checkReplaced := func(id string) {
+		t.Helper()
+		got, err := decisions.Get(ctx, application.DecisionRef{ID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != "cancelled" || got.CancelReason != decisionArtifactLegacyReplaced {
+			t.Fatalf("legacy card = status %s reason %q", got.Status, got.CancelReason)
+		}
+		open := sessionCards(t, api, "sess-enf", "queued", "on_desk")
+		if len(open) != 2 {
+			t.Fatalf("open cards = %+v", open)
+		}
+		for _, card := range open {
+			if decisionArtifactQuestionID(card) == "" {
+				t.Fatalf("a legacy card stayed open: %+v", card)
+			}
+		}
+	}
+
+	// On the next sync.
+	first := legacy()
+	api.syncArtifactDecision(ctx, published.Artifact)
+	checkReplaced(first)
+
+	// Before the desk shows it, when no sync ran.
+	for _, card := range sessionCards(t, api, "sess-enf", "queued", "on_desk") {
+		if err := decisions.CancelOpenByKey(ctx, card.Owner, card.DedupeKey, "test", system); err != nil {
+			t.Fatal(err)
+		}
+	}
+	second := legacy()
+	desk, err := decisions.Next(ctx, application.NextDecisionCommand{Authorization: application.ActionAuthorization{Actor: application.Actor{Type: "user", ID: "local-ui"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if desk.Card == nil || decisionArtifactQuestionID(*desk.Card) == "" {
+		t.Fatalf("desk = %+v, want a question card", desk.Card)
+	}
+	checkReplaced(second)
 }
 
 func TestTurnEndQuestionCatchesOnlyQuestionsForThePerson(t *testing.T) {

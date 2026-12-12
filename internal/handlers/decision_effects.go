@@ -73,13 +73,22 @@ type decisionQuestionAnswerer interface {
 	Answer(ctx context.Context, command application.AnswerSessionQuestionCommand) (*application.AnswerSessionQuestionResult, error)
 }
 
+// decisionArtifactAnswerer records the answer of an artifact question's
+// card in the artifact (ArtifactService).
+type decisionArtifactAnswerer interface {
+	Questions(ctx context.Context, artifactID string, version int) (application.ArtifactQuestionsView, error)
+	AnswerQuestions(ctx context.Context, command application.AnswerArtifactQuestionsCommand) ([]application.ArtifactAnnotationView, error)
+}
+
 // decisionEffects carries committed decision-queue changes out of the
-// application service: the UI refresh signal, and the answer delivered to
-// the session that owns the card.
+// application service: the UI refresh signal, the answer of an artifact
+// question's card recorded in the artifact, and the answer delivered to the
+// session that owns the card.
 type decisionEffects struct {
 	hub       *websocket.Hub
 	sessions  decisionSessionInput
 	questions decisionQuestionAnswerer
+	artifacts decisionArtifactAnswerer
 	// notify, when set, receives every change (urgent-card notifications).
 	notify func(context.Context, application.DecisionChange)
 	// recordDelivery, when set, records how a context request reached the
@@ -110,11 +119,24 @@ func (e *decisionEffects) DecisionChanged(ctx context.Context, change applicatio
 	if change.Event != application.DecisionEventAnswered && change.Event != application.DecisionEventComplemented {
 		return
 	}
+	// The answer of an artifact question's card is the answer to that
+	// question: it is recorded in the artifact before the request that
+	// answered returns, as if given in the artifact's panel.
+	note := ""
+	if change.Event == application.DecisionEventAnswered {
+		note = e.recordArtifactAnswer(ctx, change)
+	}
 	// Delivery waits on the session; the request that answered must not.
-	go e.deliver(context.WithoutCancel(ctx), change)
+	go e.deliverWithNote(context.WithoutCancel(ctx), change, note)
 }
 
 func (e *decisionEffects) deliver(ctx context.Context, change application.DecisionChange) {
+	e.deliverWithNote(ctx, change, "")
+}
+
+// deliverWithNote delivers the answer; note, when set, is added to the line
+// typed into the session (what the answer did in the artifact).
+func (e *decisionEffects) deliverWithNote(ctx context.Context, change application.DecisionChange, note string) {
 	ctx, cancel := context.WithTimeout(ctx, decisionDeliveryWait)
 	defer cancel()
 	card := change.Card
@@ -149,7 +171,7 @@ func (e *decisionEffects) deliver(ctx context.Context, change application.Decisi
 		return
 	}
 	err := e.sessions.SendInput(ctx, application.SendSessionInputCommand{
-		SessionID: card.Owner.ID, Text: decisionSessionMessage(change),
+		SessionID: card.Owner.ID, Text: decisionSessionMessageWith(change, note),
 		Authorization: application.ActionAuthorization{
 			Actor: application.Actor{Type: "system", ID: "decision-queue"}, Reason: "decision card " + card.Ref + " " + change.Event,
 		},
@@ -223,6 +245,12 @@ func decisionPromptContextText(card application.DecisionCardView) string {
 
 // decisionSessionMessage is the one line typed into the owning session.
 func decisionSessionMessage(change application.DecisionChange) string {
+	return decisionSessionMessageWith(change, "")
+}
+
+// decisionSessionMessageWith is decisionSessionMessage with a note on what
+// the answer did (an artifact question's answer recorded in the artifact).
+func decisionSessionMessageWith(change application.DecisionChange, note string) string {
 	card, answer := change.Card, change.Answer
 	var sb strings.Builder
 	if change.Event == application.DecisionEventComplemented {
@@ -244,6 +272,10 @@ func decisionSessionMessage(change application.DecisionChange) string {
 		} else {
 			sb.WriteString(" This authorizes only what the card asked.")
 		}
+	}
+	if note != "" {
+		sb.WriteString(" ")
+		sb.WriteString(note)
 	}
 	fmt.Fprintf(&sb, " (get_decision %s shows the card.)", card.Ref)
 	return truncateRunes(sb.String(), 8000)

@@ -74,8 +74,8 @@ the answer comes back to this session as a message starting with
   be turned into a card for you, with less context than you would give it.
 - ` + "`AskUserQuestion`" + ` and plan approval become a card by themselves; you do not
   need a second one for them.
-- Decisions inside an artifact: declare them as questions (one card is made for
-  the artifact, with its link). Do not list decisions in a page without
+- Decisions inside an artifact: declare them as questions (each open question
+  becomes a card with its options, linked to the artifact). Do not list decisions in a page without
   declaring them: they reach nobody.
 - Routine prompts (workspace trust, tool permissions, confirmations) are
   answered by the automation operator, not by a card.

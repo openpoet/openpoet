@@ -5,13 +5,14 @@
 // bearer) are written into the instance's database and removed at the end.
 //
 // Checked: an artifact the session publishes with declared questions becomes
-// ONE decision card (source artifact_questions) linked to the artifact, with
-// "Approve as it is" and "I answered in the artifact"; the card screen shows
-// it with a button that opens the artifact; publishing a new version keeps the
-// same card; answering every choice in the artifact cancels the card; a page
-// with a "Decisões" section and no declared question is published with the
-// undeclared_decisions warning and makes no card. Runs on desktop and on an
-// emulated phone (touch).
+// one decision card per open choice (source artifact_questions, dedupe key
+// artifact:<id>:<question>) linked to the artifact, with the question's prompt
+// and its own options; the card screen shows it with a button that opens the
+// artifact; publishing a new version keeps the same cards; answering Q1 on its
+// card records that answer in the artifact; answering Q2 in the artifact
+// cancels its card; a page with a "Decisões" section and no declared question
+// is published with the undeclared_decisions warning and makes no card. Runs
+// on desktop and on an emulated phone (touch).
 //
 //   OPENPOET_E2E_URL  instance (default http://localhost:8080)
 //   OPENPOET_E2E_DB   its SQLite database (default ./openpoet.db)
@@ -62,7 +63,7 @@ function createOwner() {
   const sessionID = `${RUN}-session`;
   const token = `opst1_${sessionID}.${crypto.randomBytes(24).toString('base64url')}`;
   const hash = crypto.createHash('sha256').update(token).digest('hex');
-  write(`insert into sessions (id, project_id, status, name, mcp_token_hash) values (${quote(sessionID)}, ${projectID}, 'stopped', 'enforcement smoke', ${quote(hash)})`);
+  write(`insert into sessions (id, project_id, status, name, mcp_token_hash) values (${quote(sessionID)}, ${projectID}, 'running', 'enforcement smoke', ${quote(hash)})`);
   return { projectID, sessionID, token };
 }
 
@@ -98,8 +99,10 @@ function pageWithQuestions(mark, extra = '') {
 }
 
 function artifactCards(artifactID) {
-  return sql(`select id, number, status, source, kind, options_json, cancel_reason from decision_cards where dedupe_key = ${quote('artifact:' + artifactID)} order by created_at`);
+  return sql(`select id, number, status, source, kind, question, options_json, dedupe_key, cancel_reason from decision_cards where artifact_id = ${quote(artifactID)} and source = 'artifact_questions' order by created_at`);
 }
+
+const isOpen = row => ['queued', 'on_desk'].includes(row.status);
 
 async function run(profile, owner) {
   const MARK = `${RUN}-${profile.name}`;
@@ -112,23 +115,26 @@ async function run(profile, owner) {
   try {
     await page.goto(baseURL, { waitUntil: 'networkidle' });
 
-    // 1. An artifact with declared questions becomes one card.
+    // 1. An artifact with declared questions becomes one card per choice.
     const created = await api(page, 'POST', '/api/artifacts', { title: `Rollout ${MARK}`, html: pageWithQuestions(MARK) }, owner.token);
     assert.equal(created.status, 201, `publish: ${created.text}`);
     const artifactID = created.json.id;
     assert.equal(created.json.questions, 3);
     assert.ok(!created.json.undeclared_decisions, 'a page with declared questions is not warned');
-    const [card] = await waitFor(() => { const rows = artifactCards(artifactID); return rows.length ? rows : null; }, 'the artifact card');
-    assert.equal(card.source, 'artifact_questions');
+    const cards = await waitFor(() => { const rows = artifactCards(artifactID); return rows.length === 2 ? rows : null; }, 'the cards of the questions');
+    const card = cards.find(row => row.dedupe_key === `artifact:${artifactID}:Q1`);
+    const card2 = cards.find(row => row.dedupe_key === `artifact:${artifactID}:Q2`);
+    assert.ok(card && card2, `cards: ${JSON.stringify(cards)}`);
     assert.equal(card.kind, 'choice');
-    assert.deepEqual(JSON.parse(card.options_json).map(o => o.label), ['Approve as it is', 'I answered in the artifact']);
-    assert.ok(['queued', 'on_desk'].includes(card.status), `status ${card.status}`);
+    assert.equal(card.question, 'Ship it today?');
+    assert.deepEqual(JSON.parse(card.options_json).map(o => [o.id, o.label]), [['y', 'Yes'], ['n', 'No']]);
+    assert.ok(isOpen(card), `status ${card.status}`);
 
     // The card screen shows it, with the button that opens the artifact.
     await page.goto(`${baseURL}/app/decision/D-${card.number}`, { waitUntil: 'networkidle' });
     const node = page.locator(`.decision-card[data-id="${card.id}"]`);
     await node.waitFor({ state: 'visible', timeout: 10000 });
-    await assert.doesNotReject(node.locator('.decision-question').filter({ hasText: 'open question(s) of the artifact' }).waitFor({ timeout: 5000 }));
+    await assert.doesNotReject(node.locator('.decision-question').filter({ hasText: 'Ship it today?' }).waitFor({ timeout: 5000 }));
     const open = node.locator('.decision-read');
     assert.equal((await open.textContent()).trim(), 'Open the artifact');
     await press(open);
@@ -139,15 +145,23 @@ async function run(profile, owner) {
     const updated = await api(page, 'PUT', `/api/artifacts/${artifactID}`, { html: pageWithQuestions(MARK, '<p>v2</p>'), base_version: 1 }, owner.token);
     assert.equal(updated.status, 200, `update: ${updated.text}`);
     await new Promise(resolve => setTimeout(resolve, 800));
-    assert.equal(artifactCards(artifactID).filter(row => ['queued', 'on_desk'].includes(row.status)).length, 1, 'one open card per artifact');
+    assert.equal(artifactCards(artifactID).filter(isOpen).length, 2, 'one open card per question');
 
-    // 3. Every choice answered in the artifact: the card is cancelled (the
-    // free-text question does not keep it open).
-    const answered = await api(page, 'PUT', `/api/artifacts/${artifactID}/answers`, { answers: [{ question: 'Q1', options: ['y'] }, { question: 'Q2', options: ['eu'] }] });
+    // 3. Q1 answered on its card: the answer is recorded in the artifact.
+    const onCard = await api(page, 'POST', `/api/decisions/${card.id}/answer`, { option: 'n', mode: 'option' });
+    assert.equal(onCard.status, 200, `answer the card: ${onCard.text}`);
+    const answers = await api(page, 'GET', `/api/artifacts/${artifactID}/annotations?status=all`);
+    const recorded = (answers.json?.annotations || answers.json || []).find(a => a.question_id === 'Q1');
+    assert.ok(recorded && recorded.answer?.options?.[0]?.id === 'n', `Q1 answer in the artifact: ${answers.text}`);
+
+    // 4. Q2 answered in the artifact: its card is cancelled (the free-text
+    // question never had one).
+    const answered = await api(page, 'PUT', `/api/artifacts/${artifactID}/answers`, { answers: [{ question: 'Q2', options: ['eu'] }] });
     assert.ok(answered.status === 200 || answered.status === 201, `answers: ${answered.text}`);
-    await waitFor(() => artifactCards(artifactID).every(row => row.status === 'cancelled'), 'the card is cancelled once every choice is answered');
+    await waitFor(() => artifactCards(artifactID).find(row => row.id === card2.id).status === 'cancelled', 'the card of Q2 is cancelled once Q2 is answered');
+    assert.equal(artifactCards(artifactID).filter(isOpen).length, 0, 'no card stays open');
 
-    // 4. Decisions listed without declared questions: a warning, no card.
+    // 5. Decisions listed without declared questions: a warning, no card.
     const loose = await api(page, 'POST', '/api/artifacts', {
       title: `Loose ${MARK}`, html: `<!doctype html><html><body><h1>Report</h1><h2>Decisões pendentes</h2><p>1. Deploy?</p></body></html>`,
     }, owner.token);

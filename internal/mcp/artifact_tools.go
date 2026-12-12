@@ -564,7 +564,7 @@ func artifactDecisionsNote(heading, toolPrefix string) string {
 		return ""
 	}
 	return fmt.Sprintf(" WARNING: the section %q looks like decisions for the user, but this version declares no question, so they reach nobody: "+
-		"the user decides only through the decision queue. Declare them as questions (openpoet-questions block: open questions become a decision card linked to this artifact), "+
+		"the user decides only through the decision queue. Declare them as questions (openpoet-questions block: each open question becomes a decision card linked to this artifact), "+
 		"or ask with %sask_decision. If the section only reports decisions already made, ignore this.", oneLine(heading, 160), toolPrefix)
 }
 
