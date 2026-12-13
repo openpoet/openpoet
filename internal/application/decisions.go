@@ -656,6 +656,14 @@ func (s *DecisionService) writeUpdate(ctx context.Context, tx *database.Decision
 			changed["artifact_id"] = next.ArtifactID
 		case "context_reply":
 			changed["context_reply"] = next.ContextReply
+		case "question":
+			changed["question"] = next.Question
+		case "options":
+			changed["options"] = decodeDecisionOptions(next.OptionsJSON)
+		case "recommended":
+			changed["recommended"] = next.Recommended
+		case "origin_ref":
+			changed["origin_ref"] = next.OriginRef
 		}
 	}
 	if err := s.appendEvent(ctx, tx, DecisionEventUpdated, next, authorization, changed); err != nil {

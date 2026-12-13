@@ -224,6 +224,7 @@ func (t *DecisionTx) UpdateCard(ctx context.Context, card *DecisionCard, previou
 		front = :front, question = :question, context = :context, options_json = :options_json,
 		recommended = :recommended, link_url = :link_url, artifact_id = :artifact_id, read_minutes = :read_minutes,
 		urgency = :urgency, effort = :effort, due_at = :due_at, blocks = :blocks, authorizes = :authorizes,
+		origin_ref = :origin_ref,
 		status = :status, queued_at = :queued_at, snoozed_until = :snoozed_until, presented_at = :presented_at,
 		presented_via = :presented_via, cancel_reason = :cancel_reason, version = :version,
 		updated_at = :updated_at, closed_at = :closed_at, kind = :kind, dedupe_key = :dedupe_key,

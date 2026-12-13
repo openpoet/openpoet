@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log"
 	"sort"
@@ -731,4 +732,117 @@ func (s *DecisionService) CancelOpenByKey(ctx context.Context, owner DecisionOwn
 		}
 	}
 	return nil
+}
+
+// RefreshDecisionCommand is what a monitor rewrites in the open card it
+// keeps for one thing (an artifact): the question, the context, the options
+// of a choice card, the recommended option and the origin reference. A nil
+// field is kept.
+type RefreshDecisionCommand struct {
+	Question    *string
+	Context     *string
+	Options     []DecisionOptionInput
+	Recommended *string
+	OriginRef   *string
+}
+
+// RefreshOpenByKey rewrites, in place, the open card of an owner with a
+// dedupe key, so the thing it asks about can change without a second card.
+// It returns false when no card of that key is open. The card keeps its
+// number, its place in the queue and its kind; a card on the desk stays
+// there with the new text. It is meant for the monitors that own cards on
+// behalf of a session (the authorization is a system actor), like
+// CancelOpenByKey.
+func (s *DecisionService) RefreshOpenByKey(ctx context.Context, owner DecisionOwner, dedupeKey string, command RefreshDecisionCommand, authorization ActionAuthorization) (bool, error) {
+	if strings.TrimSpace(dedupeKey) == "" {
+		return false, nil
+	}
+	if err := requireActionActor(authorization); err != nil {
+		return false, err
+	}
+	found := false
+	var changes []DecisionChange
+	err := s.store.WithDecisionTx(ctx, func(tx *database.DecisionTx) error {
+		changes = nil
+		found = false
+		card, err := tx.GetOpenCardByDedupe(ctx, owner.Type, owner.ID, dedupeKey)
+		if err != nil || card == nil {
+			return err
+		}
+		found = true
+		next := *card
+		var fields []string
+		if command.Question != nil {
+			question, err := decisionText(*command.Question, "question", 1, maxDecisionQuestionRunes)
+			if err != nil {
+				return err
+			}
+			if question != card.Question {
+				next.Question = question
+				fields = append(fields, "question")
+			}
+		}
+		if command.Context != nil {
+			text, err := decisionText(*command.Context, "context", minDecisionContextRunes, maxDecisionContextRunes)
+			if err != nil {
+				return err
+			}
+			if text != card.Context {
+				next.Context = text
+				fields = append(fields, "context")
+			}
+		}
+		options := decodeDecisionOptions(card.OptionsJSON)
+		if command.Options != nil {
+			if card.Kind != "choice" {
+				return validationError("decision_options_invalid", "only a choice card has options to rewrite")
+			}
+			normalized, err := decisionOptions(card.Kind, command.Options)
+			if err != nil {
+				return err
+			}
+			encoded, err := json.Marshal(normalized)
+			if err != nil {
+				return err
+			}
+			if string(encoded) != card.OptionsJSON {
+				next.OptionsJSON = string(encoded)
+				options = normalized
+				fields = append(fields, "options")
+			}
+		}
+		if command.Recommended != nil || command.Options != nil {
+			value := card.Recommended
+			if command.Recommended != nil {
+				value = *command.Recommended
+			}
+			recommended, err := decisionRecommended(options, value)
+			if err != nil {
+				return err
+			}
+			if recommended != card.Recommended {
+				next.Recommended = recommended
+				fields = append(fields, "recommended")
+			}
+		}
+		if command.OriginRef != nil {
+			originRef, err := decisionPlainText(*command.OriginRef, "origin_ref", maxDecisionRefRunes)
+			if err != nil {
+				return err
+			}
+			if originRef != card.OriginRef {
+				next.OriginRef = originRef
+				fields = append(fields, "origin_ref")
+			}
+		}
+		if len(fields) == 0 {
+			return nil
+		}
+		return s.writeUpdate(ctx, tx, card, &next, fields, authorization, database.DecisionTime(s.now()), &changes)
+	})
+	if err != nil {
+		return found, mapDecisionStoreError(err)
+	}
+	s.emit(ctx, changes)
+	return found, nil
 }
