@@ -36,10 +36,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     structured view, the slash palette, approvals and agy's questions and
     forms in OpenPoet modals, live model/effort/mode, plans, usage, a stored
     transcript, resume, cancel and an inactivity watchdog.
-  - Model catalog from `agy models`, a settings panel in the project form,
-    session defaults, and badges. Sign in once on the host with `agy`, or set
+  - Model catalog: a bundled list (from T3 Code's model manifest) until the
+    user presses ↻, which runs `agy models`. No page render or setting check
+    starts agy, since it signs in to the user's Google account. A settings
+    panel in the project form with a Terms of Service notice, session
+    defaults, and badges. Sign in once on the host with `agy`, or set
     `GEMINI_API_KEY` in the service environment with `auth_method`
     `gemini-api-key`.
+  - Terms of Service suspension (`TOS_VIOLATION`): over ACP the turn fails and
+    the session refuses further prompts; in the CLI runtime the screen raises
+    an attention event and automated input stops. Both show the appeal link.
+    The CLI runtime also raises an attention event for agy's first-run setup.
+    In full access, a permission request agy still sends over ACP gets the
+    widest option it offers.
 
 - **Markdown artifacts**: an artifact version can be markdown instead of HTML
   (`markdown` / `markdown_path` on `openpoet_create_artifact` and

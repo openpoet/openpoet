@@ -1013,6 +1013,10 @@ func (m *Manager) SubmitLineToSession(sessionID string, text string, textToEnter
 	if !ok {
 		return fmt.Errorf("session not found: %s", sessionID)
 	}
+	if m.antigravitySuspended(sessionID) {
+		// Every prompt on a suspended account counts against it.
+		return errAntigravitySuspended
+	}
 	// Hold the input lock across BOTH writes so no other writer can slip bytes
 	// into the text→Enter window (the time.Sleep below is exactly that gap).
 	rs.inputMu.Lock()
@@ -1777,6 +1781,7 @@ func (m *Manager) checkForNotificationTriggers(sessionID string, data []byte) {
 	m.feedScreen(sessionID, data)
 	m.ScanOutputForAttention(sessionID, data)
 	m.observeClaudeEffort(sessionID)
+	m.observeAntigravityScreen(sessionID)
 }
 
 // ScanOutputForAttention runs the PTY attention sentinel over one output

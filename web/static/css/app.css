@@ -1743,6 +1743,27 @@ body {
     color: var(--color-text);
 }
 
+.backend-config-notice {
+    margin: 8px 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--color-text);
+    background: var(--color-bg-secondary, transparent);
+    border: 1px solid var(--color-border);
+}
+
+.backend-config-notice-warn {
+    border-color: var(--color-warning, #d97706);
+    box-shadow: inset 3px 0 0 var(--color-warning, #d97706);
+}
+
+.backend-config-notice a {
+    color: inherit;
+    text-decoration: underline;
+}
+
 .backend-config-subtitle,
 .backend-config-note {
     margin-top: 4px;

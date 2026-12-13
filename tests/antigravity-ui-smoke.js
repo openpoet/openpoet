@@ -18,6 +18,14 @@ async function main() {
   });
   page.on('pageerror', err => consoleErrors.push(err.message));
 
+  // No page render may make the server run agy: it signs in to the user's
+  // Google account, so only the ↻ button (a user action) lists models.
+  const agyModelRequests = [];
+  page.on('request', req => {
+    const url = req.url();
+    if (url.includes('/models?') && url.includes('harness=antigravity') && url.includes('refresh=1')) agyModelRequests.push(url);
+  });
+
   try {
     await page.goto(baseURL, { waitUntil: 'networkidle' });
 
@@ -26,19 +34,24 @@ async function main() {
       if (!app) return { ok: false, error: 'app missing' };
       app.showProjectModal({ name: 'agy-e2e', path: '/home/dev/app', type: 'local', backend: 'antigravity',
         backend_config: JSON.stringify({ runtime: 'acp', mode: 'plan', auth_method: 'gemini-api-key', agent: 'reviewer' }) });
-      await new Promise(resolve => setTimeout(resolve, 50));
+      await new Promise(resolve => setTimeout(resolve, 300));
       const formEl = document.getElementById('project-form');
       if (!formEl) return { ok: false, error: 'project form missing' };
       const panel = document.getElementById('antigravity-backend-config');
       const option = formEl.querySelector('[name="backend"] option[value="antigravity"]');
       const config = JSON.parse(app._buildProjectBackendConfig(new FormData(formEl)));
+      const tos = document.getElementById('antigravity-tos-notice');
+      const tosLinks = tos ? [...tos.querySelectorAll('a')].map(a => a.href) : [];
+      const catalog = await app._loadModelCatalog('antigravity');
       // Switching away hides the panel.
       formEl.querySelector('[name="backend"]').value = 'codex';
       app.onProjectBackendChange();
       const hiddenForCodex = panel.classList.contains('hidden');
       app.hideModal?.();
       const badge = app._renderProjectCard({ id: 1, name: 'p', path: '/home/dev/app', type: 'local', backend: 'antigravity', tags: [] });
-      return { ok: true, hasOption: !!option, panelShown: !!panel, config, hiddenForCodex, badge };
+      return { ok: true, hasOption: !!option, panelShown: !!panel, config, hiddenForCodex, badge,
+        tosText: tos?.textContent || '', tosLinks, catalogBundled: !!catalog?.bundled, catalogSize: (catalog?.models || []).length,
+        statusHint: app._catalogStatusHint(catalog) };
     });
     assert.equal(form.ok, true, form.error || 'form smoke failed');
     assert.equal(form.hasOption, true, 'backend select lacks Antigravity');
@@ -47,6 +60,12 @@ async function main() {
     assert.equal(form.config.mode, 'plan');
     assert.equal(form.config.auth_method, 'gemini-api-key');
     assert.equal(form.config.agent, 'reviewer');
+    assert.ok(form.tosText.includes('TOS_VIOLATION') && form.tosText.includes('CLIProxyAPI'), `ToS notice: ${form.tosText}`);
+    assert.ok(form.tosLinks.includes('https://antigravity.google.com/appeal'), 'ToS notice lacks the appeal link');
+    assert.ok(form.tosLinks.includes('https://antigravity.google/terms'), 'ToS notice lacks the Terms link');
+    assert.equal(form.catalogBundled, true, 'before a reload the Antigravity list is the bundled one');
+    assert.ok(form.catalogSize > 0, 'the Antigravity model list must not be empty');
+    assert.ok(form.statusHint.includes('press ↻'), `status hint: ${form.statusHint}`);
     assert.equal(form.config.enable_mcp, true);
     assert.equal(form.hiddenForCodex, true, 'panel stays visible for another backend');
     assert.ok(form.badge.includes('badge-antigravity'), 'project card lacks the Antigravity badge');
@@ -127,6 +146,7 @@ async function main() {
     assert.ok(palette.calls.some(c => c.action === 'input/send' && c.params.text === '/review'), 'native command not sent');
     assert.deepEqual(palette.sent, ['/explain '], 'a command with an argument must be left on the input line');
     assert.equal(palette.svLabel, 'antigravity', 'structured view pill must name Antigravity');
+    assert.deepEqual(agyModelRequests, [], 'a page render asked the server to run agy');
     assert.deepEqual(consoleErrors, [], `browser console errors:\n${consoleErrors.join('\n')}`);
     console.log('antigravity-ui-smoke: ok');
   } finally {

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"openpoet/internal/agyterms"
 	"openpoet/internal/database"
 )
 
@@ -320,6 +321,22 @@ func TestAgyACPApprovalSendsOptionIDByteForByte(t *testing.T) {
 	}
 }
 
+// In full access a permission request agy still sends is answered by the
+// runner with the widest option, without OpenPoet's approval hook.
+func TestAgyACPFullAccessAnswersPermissionItself(t *testing.T) {
+	h := newAgyHarness(t, map[string]interface{}{"auto_approve": true}, nil)
+	h.permReply = func(map[string]interface{}) string {
+		t.Error("approval hook called in full access")
+		return `{}`
+	}
+	h.start()
+	h.send("approve")
+	stops := h.waitStops(1)
+	if !strings.Contains(stops[0]["last_assistant_message"].(string), `"optionId":"always "`) {
+		t.Fatalf("answer = %v", stops[0]["last_assistant_message"])
+	}
+}
+
 func TestAgyACPApprovalHookFailureCancels(t *testing.T) {
 	h := newAgyHarness(t, nil, nil)
 	h.permReply = func(map[string]interface{}) string { return `{}` }
@@ -593,5 +610,39 @@ func TestBuildRemotePOSIXExecCommandForAgy(t *testing.T) {
 		if !strings.Contains(cmd, want) {
 			t.Fatalf("command lacks %q:\n%s", want, cmd)
 		}
+	}
+}
+
+// A suspended account answers with assistant text and end_turn. The turn must
+// fail with the appeal link, and the session must refuse every later prompt:
+// each one would count against the account.
+func TestAgyACPSuspendedAccountBlocksLaterPrompts(t *testing.T) {
+	for _, trigger := range []string{"suspended", "suspended-error"} {
+		t.Run(trigger, func(t *testing.T) {
+			h := newAgyHarness(t, nil, nil)
+			h.start()
+			h.send(trigger)
+			stops := h.waitStops(1)
+			if stops[0]["turn_status"] != "failed" {
+				t.Fatalf("stop = %v", stops[0])
+			}
+			var found bool
+			for _, e := range h.runner.transcriptSnapshot()["events"].([]codexTranscriptEvent) {
+				if e.Kind == "error" && e.Title == "Antigravity account suspended" && strings.Contains(e.Text, agyterms.AppealURL) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("no suspension block with the appeal link in the transcript")
+			}
+			_, _ = h.runner.Write([]byte("hello\r"))
+			time.Sleep(200 * time.Millisecond)
+			if n := len(h.sent("session/prompt")); n != 1 {
+				t.Fatalf("prompts sent after the suspension = %d, want only the first", n)
+			}
+			if !strings.Contains(h.output(), agyterms.AppealURL) {
+				t.Fatalf("terminal lacks the appeal link: %q", h.output())
+			}
+		})
 	}
 }

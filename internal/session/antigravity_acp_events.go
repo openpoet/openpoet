@@ -85,6 +85,17 @@ func (r *AntigravityACPRunner) handlePermission(conn *acp.Conn, id json.RawMessa
 	if title == "" {
 		title = tool
 	}
+	// Full access: agy may still ask despite the skip flag (T3 Code's docs
+	// say so too); OpenPoet answers with the widest option agy offers.
+	if r.fullAccess() {
+		for _, kind := range []string{acp.AllowAlways, acp.AllowOnce} {
+			if optionID, ok := acp.SelectPermissionOption(req.Options, kind); ok {
+				r.write([]byte(fmt.Sprintf("\r\n\x1b[90mAuto-approved: %s\x1b[0m\r\n", title)))
+				ask.answer(acp.PermissionSelected(optionID))
+				return
+			}
+		}
+	}
 	r.setPhase("waiting_approval", title)
 	r.write([]byte(fmt.Sprintf("\r\n\x1b[33mApproval requested: %s\x1b[0m\r\n", title)))
 	event := map[string]interface{}{
@@ -120,6 +131,13 @@ func (r *AntigravityACPRunner) handlePermission(conn *acp.Conn, id json.RawMessa
 	}
 	r.setPhase("working", "Approval answered")
 	ask.answer(acp.PermissionSelected(optionID))
+}
+
+// fullAccess reports whether the project or session gives agy full access.
+func (r *AntigravityACPRunner) fullAccess() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.agy.AutoApprove || (r.cfg != nil && r.cfg.DangerouslySkipPermissions)
 }
 
 // permissionTool names an approval the way Claude Code hooks do, so the
@@ -520,6 +538,7 @@ func (r *AntigravityACPRunner) handleNotification(method string, params json.Raw
 			r.ensureTurn()
 			r.setPhase("responding", "Writing response")
 			r.streamText("assistant", text)
+			r.noteAgentText(text)
 		}
 	case "agent_thought_chunk":
 		if text := agyChunkText(u); text != "" {

@@ -5,7 +5,8 @@
 //     the Agent SDK uses for supportedModels()).
 //   - Codex: the app-server "model/list" JSON-RPC method.
 //   - OpenCode: `opencode models`.
-//   - Antigravity: `agy models` (antigravity.go).
+//   - Antigravity: `agy models` (antigravity.go), only when a user presses
+//     reload; until then a bundled list (antigravity_models.go).
 //
 // Probes are slow (they boot the CLI), so results are cached per harness.
 package modelcatalog
@@ -97,6 +98,12 @@ type Catalog struct {
 	Models    []Model   `json:"models"`
 	FetchedAt time.Time `json:"fetched_at"`
 	Error     string    `json:"error,omitempty"`
+	// OnDemand marks a harness whose CLI is only run when a user explicitly
+	// asks for its list (refresh).
+	OnDemand bool `json:"on_demand,omitempty"`
+	// Bundled marks a list that ships with OpenPoet instead of coming from
+	// the CLI: a model outside it is accepted, the account may offer more.
+	Bundled bool `json:"bundled,omitempty"`
 }
 
 const (
@@ -116,7 +123,18 @@ type Service struct {
 	cache   map[string]entry
 	pending map[string]chan struct{}
 	probes  map[string]func(context.Context) ([]Model, error)
+	// onDemand harnesses are probed only on an explicit refresh, never to
+	// render a page or validate a setting. Until a probe succeeds they answer
+	// with their bundled list.
+	onDemand map[string]bool
+	bundled  map[string][]Model
 }
+
+// onDemandHarnesses run their CLI only when a user asks for the list. The
+// Antigravity CLI signs in to the user's Google account on every launch, and
+// Google counts traffic no user asked for against the account (see agyterms),
+// so rendering a form or validating a setting must never start it.
+var onDemandHarnesses = map[string]bool{"antigravity": true}
 
 // NewService returns a Service wired to the real CLIs.
 func NewService() *Service {
@@ -129,6 +147,8 @@ func NewService() *Service {
 			"opencode":    probeOpenCode,
 			"antigravity": probeAntigravity,
 		},
+		onDemand: onDemandHarnesses,
+		bundled:  map[string][]Model{"antigravity": antigravityBundledModels},
 	}
 }
 
@@ -140,11 +160,24 @@ func (s *Service) Supported(harness string) bool {
 
 // Get returns the cached catalog for harness, probing the CLI when the cache
 // is empty, expired or refresh is set. Probe failures are returned inside the
-// Catalog (Error) so the UI can still fall back to free text.
+// Catalog (Error) so the UI can still fall back to free text. An on-demand
+// harness is probed only when refresh is set: otherwise its last catalog is
+// returned whatever its age, or its bundled list.
 func (s *Service) Get(ctx context.Context, harness string, refresh bool) Catalog {
 	probe, ok := s.probes[harness]
 	if !ok {
 		return Catalog{Harness: harness, Models: []Model{}, Error: "unsupported harness"}
+	}
+	if s.onDemand[harness] {
+		if !refresh {
+			s.mu.Lock()
+			e, cached := s.cache[harness]
+			s.mu.Unlock()
+			if cached {
+				return e.catalog
+			}
+			return s.bundledCatalog(harness, "")
+		}
 	}
 	for {
 		s.mu.Lock()
@@ -172,7 +205,7 @@ func (s *Service) Get(ctx context.Context, harness string, refresh bool) Catalog
 		models, err := probe(probeCtx)
 		cancel()
 
-		catalog := Catalog{Harness: harness, Models: models, FetchedAt: time.Now()}
+		catalog := Catalog{Harness: harness, Models: models, FetchedAt: time.Now(), OnDemand: s.onDemand[harness]}
 		ttl := successTTL
 		if catalog.Models == nil {
 			catalog.Models = []Model{}
@@ -180,6 +213,10 @@ func (s *Service) Get(ctx context.Context, harness string, refresh bool) Catalog
 		if err != nil {
 			catalog.Error = err.Error()
 			ttl = failureTTL
+		}
+		if s.onDemand[harness] && len(catalog.Models) == 0 && len(s.bundled[harness]) > 0 {
+			// A failed or empty answer keeps the bundled list, not an empty one.
+			catalog = s.bundledCatalog(harness, catalog.Error)
 		}
 		s.mu.Lock()
 		s.cache[harness] = entry{catalog: catalog, expires: time.Now().Add(ttl)}
@@ -552,4 +589,11 @@ func parseOpenCodeModels(out string) []Model {
 		models = append(models, Model{ID: id, Label: id})
 	}
 	return models
+}
+
+// bundledCatalog is an on-demand harness's shipped list, with errMsg from a
+// failed probe when there was one.
+func (s *Service) bundledCatalog(harness, errMsg string) Catalog {
+	models := append([]Model{}, s.bundled[harness]...)
+	return Catalog{Harness: harness, Models: models, OnDemand: true, Bundled: len(models) > 0, Error: errMsg}
 }

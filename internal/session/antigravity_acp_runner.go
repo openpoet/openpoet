@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"openpoet/internal/acp"
+	"openpoet/internal/agyterms"
 	"openpoet/internal/database"
 	"openpoet/internal/websocket"
 )
@@ -83,9 +84,15 @@ type AntigravityACPRunner struct {
 	turnDone        chan struct{}
 	cancelRequested bool
 	turnFailed      bool
-	lastActivity    time.Time
-	asks            map[string]*agyPendingAsk
-	tools           map[string]*agyToolState
+	// agentTail holds the end of the turn's assistant text, where agy puts
+	// an account-suspension notice (it can arrive split across chunks).
+	agentTail string
+	// suspended is set once Google answered that Antigravity is suspended
+	// on this account: no prompt is sent after that.
+	suspended    bool
+	lastActivity time.Time
+	asks         map[string]*agyPendingAsk
+	tools        map[string]*agyToolState
 
 	// Terminal input.
 	inputBuffer      []rune
@@ -886,6 +893,11 @@ func (r *AntigravityACPRunner) submit(text string) error {
 		r.mu.Unlock()
 		return errors.New("the Antigravity session is not ready")
 	}
+	if r.suspended {
+		r.mu.Unlock()
+		r.writeWarning("Not sent", agyterms.Message())
+		return errAntigravitySuspended
+	}
 	if len(r.asks) > 0 {
 		r.mu.Unlock()
 		r.writeWarning("Answer the pending Antigravity question or approval first", "")
@@ -927,6 +939,7 @@ func (r *AntigravityACPRunner) openTurnLocked() {
 	r.turnDone = make(chan struct{})
 	r.cancelRequested = false
 	r.turnFailed = false
+	r.agentTail = ""
 	r.lastStreamKind = ""
 	r.transcriptStreams = nil
 	r.turnTranscriptSeq = r.transcriptSeq
@@ -1034,12 +1047,54 @@ func (r *AntigravityACPRunner) closeTurn(turnID, status string) {
 
 func (r *AntigravityACPRunner) reportPromptError(err error) {
 	msg := err.Error()
+	if agyterms.IsSuspension(msg) {
+		r.markSuspended()
+		return
+	}
 	if acp.ClassifyError(err) == acp.ErrorAuthRequired {
 		msg = antigravitySignInError(err).Error()
 	}
 	r.resetStreams()
 	r.addTranscriptBlock("error", msg, "Antigravity error", "", "failed")
 	r.write([]byte(fmt.Sprintf("\r\n\x1b[31mAntigravity error: %s\x1b[0m\r\n", msg)))
+}
+
+// errAntigravitySuspended refuses input to a session whose account Google
+// suspended.
+var errAntigravitySuspended = errors.New("Antigravity is suspended on this account (Terms of Service); appeal at " + agyterms.AppealURL)
+
+// noteAgentText watches the assistant text for agy's suspension notice.
+func (r *AntigravityACPRunner) noteAgentText(text string) {
+	r.mu.Lock()
+	tail := r.agentTail + text
+	if len(tail) > 4096 {
+		tail = tail[len(tail)-4096:]
+	}
+	r.agentTail = tail
+	r.mu.Unlock()
+	if agyterms.IsSuspension(tail) {
+		r.markSuspended()
+	}
+}
+
+// markSuspended fails the turn and blocks every later prompt of the session,
+// once. agy answers a suspended account with assistant text and a normal
+// end_turn, so without this the session would look healthy and automation
+// would keep sending prompts the account is penalised for.
+func (r *AntigravityACPRunner) markSuspended() {
+	r.mu.Lock()
+	if r.suspended {
+		r.mu.Unlock()
+		return
+	}
+	r.suspended = true
+	r.turnFailed = true
+	r.mu.Unlock()
+	msg := agyterms.Message()
+	log.Printf("[antigravity] %s: account suspended (TOS_VIOLATION); prompts blocked", r.sessionLabel())
+	r.resetStreams()
+	r.addTranscriptBlock("error", msg, "Antigravity account suspended", "", "failed")
+	r.write([]byte("\r\n\x1b[31m" + msg + "\x1b[0m\r\n"))
 }
 
 // ensureTurn opens a background turn when agy works without a prompt in

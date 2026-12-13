@@ -152,3 +152,14 @@ func TestCatalogHarnessAntigravityAndBackendLists(t *testing.T) {
 		t.Fatal("antigravity must be a known session backend")
 	}
 }
+
+// A bundled list (Antigravity before anyone reloads it from agy) does not
+// refuse a model it lacks: the account may offer more.
+func TestRuntimeSettingsValidatorAcceptsModelsOutsideABundledList(t *testing.T) {
+	v := NewRuntimeSettingsValidator(fakeModelCatalogs{
+		"antigravity": {Harness: "antigravity", Bundled: true, OnDemand: true, Models: []modelcatalog.Model{{ID: "gemini-4-carbon"}}},
+	}, nil)
+	if err := v.Validate(context.Background(), RuntimeSettingsCheck{Backend: "antigravity", Model: "gemini-5-new"}); err != nil {
+		t.Fatalf("Validate = %v", err)
+	}
+}

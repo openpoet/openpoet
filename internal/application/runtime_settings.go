@@ -104,7 +104,7 @@ func (v *RuntimeSettingsValidator) Validate(ctx context.Context, check RuntimeSe
 		}
 		entry, found = catalog.Find(lookup)
 		alias := check.Backend == "claude_code" && harness == "claude_code" && claudeCodeAliases[strings.ToLower(lookup)]
-		if !found && !alias && len(catalog.Models) > 0 && !check.Remote {
+		if !found && !alias && len(catalog.Models) > 0 && !catalog.Bundled && !check.Remote {
 			return runtimeSettingError("model %q is not in the list the %s CLI reports; accepted: %s", check.Model, harness, modelIDList(catalog))
 		}
 	}

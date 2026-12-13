@@ -229,6 +229,14 @@ func (f *agyFake) prompt(id json.RawMessage, text string) {
 		if text == "hang" {
 			f.reply(id, map[string]interface{}{"stopReason": "cancelled"})
 		}
+	case text == "suspended":
+		// agy 1.5.25 on a suspended account: the notice is assistant text
+		// and the prompt still ends with end_turn.
+		f.say("\n⚠ This service has been disabled in this account for violation ")
+		f.say("of Terms of Service. Please submit an appeal to continue using this product.\n\nSubmit Appeal: https://antigravity.google.com/appeal\n")
+		f.reply(id, map[string]interface{}{"stopReason": "end_turn"})
+	case text == "suspended-error":
+		f.fail(id, -32603, "transport error (PermissionDenied, HTTP 403): This service has been disabled in this account for violation of Terms of Service.")
 	case text == "busy":
 		f.mu.Lock()
 		first := !f.busyOnce

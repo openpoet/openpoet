@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
 	"strings"
+
+	"openpoet/internal/agyterms"
 )
 
 // probeAntigravity lists the models of the Antigravity CLI with `agy models`.
@@ -37,6 +40,9 @@ func probeAntigravity(ctx context.Context) ([]Model, error) {
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		out, err := cmd.Output()
+		if agyterms.IsSuspension(string(out) + "\n" + stderr.String()) {
+			return nil, errors.New(agyterms.Message())
+		}
 		if err != nil {
 			msg := strings.TrimSpace(stderr.String())
 			if len(msg) > 300 {

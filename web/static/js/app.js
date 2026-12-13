@@ -6485,6 +6485,18 @@ class OpenPoet {
             </div>`;
     }
 
+    // The hint under a model picker when no model is matched. An on-demand
+    // catalog (Antigravity) never runs the CLI to render a page: it shows a
+    // bundled list until someone presses ↻, which asks agy (it signs in to
+    // the user's Google account).
+    _catalogStatusHint(catalog) {
+        if (catalog?.bundled) {
+            const prefix = catalog.error ? `Reload failed: ${catalog.error}. ` : '';
+            return `${prefix}Bundled model list — press ↻ to ask agy for your account's list, or type a model ID`;
+        }
+        return catalog?.error ? `Model list unavailable: ${catalog.error}` : '';
+    }
+
     _loadModelCatalog(harness, refresh = false) {
         this._modelCatalogs = this._modelCatalogs || {};
         if (refresh || !this._modelCatalogs[harness]) {
@@ -6575,7 +6587,7 @@ class OpenPoet {
             if (hint) {
                 hint.classList.toggle('model-picker-hint-warn', !!current && !efforts.includes(current));
                 hint.textContent = entry ? `Levels ${entry.label || entry.id} accepts: ${efforts.join(', ')}`
-                    : (catalog?.error ? `Model list unavailable: ${catalog.error}` : '');
+                    : this._catalogStatusHint(catalog);
             }
         };
         render();
@@ -6630,17 +6642,19 @@ class OpenPoet {
                     hint.classList.toggle('model-picker-hint-warn', !globalModel);
                     return;
                 }
-                hint.textContent = catalog.error ? `Model list unavailable: ${catalog.error}` : '';
+                hint.textContent = this._catalogStatusHint(catalog);
                 return;
             }
             const match = entries.find(m => m.id === value);
             if (match) {
                 hint.textContent = match.resolved_id ? `${match.label} → currently ${match.resolved_id}` : match.label;
+            } else if (catalog.bundled) {
+                hint.textContent = 'Not in the bundled list — used as typed (press ↻ to load your account\'s list)';
             } else if ((catalog.models || []).length) {
                 hint.textContent = 'Not in the list reported by the CLI — saving is refused for local projects';
                 hint.classList.add('model-picker-hint-warn');
             } else {
-                hint.textContent = catalog.error ? `Model list unavailable: ${catalog.error}` : '';
+                hint.textContent = this._catalogStatusHint(catalog);
             }
         };
 
@@ -6880,6 +6894,12 @@ class OpenPoet {
                         <div class="backend-config-title">Antigravity Settings</div>
                         <div class="backend-config-subtitle">CLI runs the agy terminal app with OpenPoet hooks; ACP is driven by OpenPoet over the Agent Client Protocol (local projects). OpenPoet syncs AGENTS.md, .agents/skills, hooks and MCP config. Sign in once on the host with <code>agy</code>.</div>
                     </div>
+                </div>
+                <div class="backend-config-notice backend-config-notice-warn" id="antigravity-tos-notice" role="note">
+                    <strong>Google account rules.</strong> Use only the official, unmodified <code>agy</code> on your own account, for your own work.
+                    Never put an Antigravity login in a proxy or another tool (such as CLIProxyAPI): Google suspends the account, and a second violation bans it for good.
+                    If a session reports <code>TOS_VIOLATION</code>, stop and appeal at <a href="https://antigravity.google.com/appeal" target="_blank" rel="noopener">antigravity.google.com/appeal</a>.
+                    <a href="https://antigravity.google/terms" target="_blank" rel="noopener">Terms</a>
                 </div>
                 <div class="backend-config-grid">
                     <div class="form-group">
