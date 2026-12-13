@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -368,7 +369,6 @@ func deciqueueStatus(view application.DecisionCardView) string {
 
 // deciqueueCardOf maps a decision card onto contract §4.2.
 func (a *API) deciqueueCardOf(ctx context.Context, view application.DecisionCardView) deciqueue.Card {
-	links := a.Links()
 	card := deciqueue.Card{
 		ID: view.ID, Ref: view.Ref, Owner: view.Owner.Agent, Front: view.Front, Question: view.Question,
 		Context: view.Context, Kind: view.Kind, Options: make([]deciqueue.CardOption, 0, len(view.Options)),
@@ -388,14 +388,7 @@ func (a *API) deciqueueCardOf(ctx context.Context, view application.DecisionCard
 	for _, o := range view.Options {
 		card.Options = append(card.Options, deciqueue.CardOption{ID: o.ID, Label: o.Label, Consequence: o.Consequence, Recommended: o.ID == view.Recommended})
 	}
-	switch {
-	case view.ArtifactID != "":
-		card.Link = &deciqueue.CardLink{URL: links.Absolute(ctx, "/app/artifact/"+view.ArtifactID), Label: "Artifact", ReadMinutes: view.ReadMinutes, Protected: true}
-	case view.Link != "":
-		// Only artifacts open through a one-time URL (open_link); another
-		// OpenPoet page opens as it is, in a browser paired with OpenPoet.
-		card.Link = &deciqueue.CardLink{URL: links.Absolute(ctx, view.Link), ReadMinutes: view.ReadMinutes}
-	}
+	card.Link = a.deciqueueLinkOf(ctx, view)
 	if r := view.ContextRequest; r != nil {
 		state := "sent"
 		switch {
@@ -419,6 +412,73 @@ func (a *API) deciqueueCardOf(ctx context.Context, view application.DecisionCard
 		}
 	}
 	return card
+}
+
+// deciqueueLinkOf is the card's link as the phone opens it: always an
+// absolute http(s) URL, or no link at all (a button that opens nothing is
+// worse than none). A link a client stored absolute stays as it is; an
+// OpenPoet path goes on the public base URL. An OpenPoet artifact, by
+// artifact_id or by its own URL, is protected and can be read once without
+// signing in (open_link).
+func (a *API) deciqueueLinkOf(ctx context.Context, view application.DecisionCardView) *deciqueue.CardLink {
+	links := a.Links()
+	if id := a.deciqueueArtifactOf(ctx, view); id != "" {
+		target := links.Absolute(ctx, "/app/artifact/"+id)
+		if target == "" {
+			target = deciqueueWebURL(view.Link)
+		}
+		if target == "" {
+			return nil
+		}
+		return &deciqueue.CardLink{URL: target, Label: "Artifact", ReadMinutes: view.ReadMinutes, Protected: true}
+	}
+	if view.Link == "" {
+		return nil
+	}
+	target := deciqueueWebURL(view.Link)
+	if target == "" {
+		target = links.Absolute(ctx, view.Link)
+	}
+	if target == "" {
+		log.Printf("[DeciQueue] %s: link %q cannot be opened on the phone (no public base URL for a path); sent without it", view.Ref, view.Link)
+		return nil
+	}
+	// Only artifacts open through a one-time URL (open_link); another page
+	// opens as it is, in the phone's browser.
+	return &deciqueue.CardLink{URL: target, ReadMinutes: view.ReadMinutes}
+}
+
+// deciqueueWebURL returns link when it is an absolute http(s) URL.
+func deciqueueWebURL(link string) string {
+	parsed, err := url.Parse(strings.TrimSpace(link))
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+		return ""
+	}
+	return parsed.String()
+}
+
+// deciqueueArtifactOf is the OpenPoet artifact a card asks to read: its
+// artifact_id, or the id in a link to this OpenPoet's artifact viewer
+// (/app/artifact/<id>, as a path or on the public host).
+func (a *API) deciqueueArtifactOf(ctx context.Context, view application.DecisionCardView) string {
+	if view.ArtifactID != "" {
+		return view.ArtifactID
+	}
+	parsed, err := url.Parse(strings.TrimSpace(view.Link))
+	if err != nil || view.Link == "" {
+		return ""
+	}
+	if parsed.Host != "" {
+		host := a.Links().PublicHost(ctx)
+		if host == "" || !strings.EqualFold(parsed.Hostname(), host) {
+			return ""
+		}
+	}
+	id, ok := strings.CutPrefix(parsed.Path, "/app/artifact/")
+	if !ok || id == "" || strings.Contains(id, "/") {
+		return ""
+	}
+	return id
 }
 
 // deciqueueQueue is contract §4.4: the open cards in the order the desk
@@ -623,18 +683,19 @@ func (s *deciqueueSync) apply(ctx context.Context, action deciqueue.Action) (dec
 		if card.Link == nil {
 			return deciqueueFail(op, "not_found", "this card has no link"), false
 		}
-		if current.ArtifactID == "" {
+		artifactID := s.api.deciqueueArtifactOf(ctx, *current)
+		if artifactID == "" {
 			return deciqueue.Result{OpID: op, OK: true, URL: card.Link.URL}, false
 		}
-		ticket, err := s.api.deciqueueLinks().issue(current.ArtifactID, time.Now())
+		ticket, err := s.api.deciqueueLinks().issue(artifactID, time.Now())
 		if err != nil {
 			return deciqueue.Result{}, true
 		}
-		url := s.api.Links().Absolute(ctx, deciqueueOncePath+ticket)
-		if url == "" {
+		once := s.api.Links().Absolute(ctx, deciqueueOncePath+ticket)
+		if once == "" {
 			return deciqueueFail(op, "not_actionable", "OpenPoet has no public address configured (Settings › Public base URL), so it cannot make a link the phone can open"), false
 		}
-		return deciqueue.Result{OpID: op, OK: true, URL: url}, false
+		return deciqueue.Result{OpID: op, OK: true, URL: once}, false
 	default:
 		return deciqueueFail(op, "not_supported", "unknown action "+action.Action), false
 	}
