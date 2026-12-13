@@ -152,6 +152,17 @@
     display: none;
 }
 
+/* "Excluir card": last in the menu, set apart, quiet until hovered. */
+.dq-later-menu .dq-decline {
+    margin-left: auto;
+    color: var(--color-text-secondary);
+}
+
+.dq-later-menu .dq-decline:hover,
+.dq-later-menu .dq-decline:focus-visible {
+    color: var(--color-danger, #ef4444);
+}
+
 /* ---- card ------------------------------------------------------------ */
 
 .decision-card,

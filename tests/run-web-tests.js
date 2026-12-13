@@ -47,6 +47,7 @@ const GROUPS = {
     'tests/decision-queue-smoke.js',
     'tests/decision-context-smoke.js',
     'tests/decision-enforcement-smoke.js',
+    'tests/decision-decline-smoke.js',
     'tests/codex-transcript-snapshot-smoke.js',
     'tests/session-restore-lazy-smoke.js',
     'tests/structured-view-resume-smoke.js',

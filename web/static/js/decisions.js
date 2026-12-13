@@ -479,6 +479,8 @@ class DecisionQueue {
                 return;
             case 'snooze':
                 return this.snooze(Number(button.dataset.minutes) || 240);
+            case 'decline':
+                return this.confirmDecline();
             case 'banner':
                 if (button.dataset.ref) return this.openCard(button.dataset.ref);
                 this.card = null;
@@ -560,6 +562,12 @@ class DecisionQueue {
 
     hasOptions(card) {
         return (card?.options || []).length > 0;
+    }
+
+    // A card takes free text unless it has options and its owner declared a
+    // strict choice.
+    allowsText(card) {
+        return !this.hasOptions(card) || card?.allow_custom_answer !== false;
     }
 
     // The answer as it would be sent now, or null when there is none.
@@ -769,6 +777,40 @@ class DecisionQueue {
         if (!menu) return;
         menu.hidden = !menu.hidden;
         this.actionbar.querySelector('[data-decision-action="later"]')?.setAttribute('aria-expanded', String(!menu.hidden));
+    }
+
+    // "Excluir card": asks first, then takes the card out of the queue for
+    // good, without an answer. Its owner is told the person chose not to
+    // answer.
+    confirmDecline() {
+        if (!this.card || this.busy) return;
+        const card = this.card;
+        this.toggleLater();
+        const run = () => this.decline(card);
+        if (typeof window.showConfirmModal === 'function') {
+            window.showConfirmModal('Excluir este card?', 'Ele sai da fila sem resposta.', run, 'Excluir', null, 'Cancelar');
+        } else if (window.confirm('Excluir este card? Ele sai da fila sem resposta.')) {
+            run();
+        }
+    }
+
+    async decline(card) {
+        if (!card || this.busy) return;
+        this.busy = true;
+        try {
+            await this.api('POST', `/decisions/${encodeURIComponent(card.id)}/decline`, { version: card.version });
+            if (this.card?.id === card.id) {
+                this.card = null;
+                this.resetAnswer();
+            }
+            window.app?.showToast('Decision', `${card.ref} excluído: saiu da fila sem resposta.`, 'info');
+        } catch (err) {
+            window.app?.showToast('Decision', err.message || String(err), 'error');
+        } finally {
+            this.busy = false;
+        }
+        await this.loadDesk({ present: true });
+        if (this.queueOpen) await this.loadQueue();
     }
 
     async snooze(minutes) {
@@ -1221,8 +1263,12 @@ class DecisionQueue {
         (card.options || []).forEach((option, index) => {
             group.appendChild(this.renderChoice(option.id, `${index + 1}. ${option.label}`, option.consequence, option.id === card.recommended));
         });
-        group.appendChild(this.renderChoice(DECISION_TEXT_CHOICE, this.hasOptions(card) ? 'Write my own answer' : 'Write your answer',
-            'Decides and closes the card', false, 'dq-choice-text'));
+        // Every card takes the person's own words unless its owner declared a
+        // strict choice (allow_custom_answer false).
+        if (this.allowsText(card)) {
+            group.appendChild(this.renderChoice(DECISION_TEXT_CHOICE, this.hasOptions(card) ? 'Write my own answer' : 'Write your answer',
+                'Decides and closes the card', false, 'dq-choice-text'));
+        }
         if (card.context_requestable) {
             const ask = this.renderChoice(DECISION_CONTEXT_CHOICE, 'Ask for more context',
                 `Does not decide. Goes to ${this.ownerName(card)}, and the card comes back updated.`, false, 'dq-choice-context');
@@ -1386,8 +1432,8 @@ class DecisionQueue {
             skip.title = 'Skip: put this card at the back of the deck and see the next one';
             const later = this.el('button', 'btn btn-secondary dq-later', '⋯');
             later.dataset.decisionAction = 'later';
-            later.title = 'More: put this card off for a while';
-            later.setAttribute('aria-label', 'More: put this card off for a while');
+            later.title = 'More: put this card off, or delete it';
+            later.setAttribute('aria-label', 'More: put this card off, or delete it');
             later.setAttribute('aria-expanded', 'false');
             const send = this.el('button', 'btn btn-primary dq-review-btn', 'Review answer');
             send.dataset.decisionAction = 'review';
@@ -1402,6 +1448,11 @@ class DecisionQueue {
                 item.title = `Put this card off: ${label}`;
                 menu.appendChild(item);
             });
+            // Discreet on purpose: last in the "more" menu, never a main button.
+            const decline = this.el('button', 'btn btn-secondary dq-decline', 'Excluir card');
+            decline.dataset.decisionAction = 'decline';
+            decline.title = 'Excluir card: sai da fila sem resposta (card perdido ou sem sentido)';
+            menu.appendChild(decline);
             bar.appendChild(menu);
         }
         bar.appendChild(row);

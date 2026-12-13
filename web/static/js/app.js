@@ -12926,7 +12926,7 @@ class OpenPoet {
 }
 
 // Global confirm modal - replaces native confirm() across the entire system
-function showConfirmModal(title, message, onConfirm, confirmLabel = 'Confirm', onCancel = null) {
+function showConfirmModal(title, message, onConfirm, confirmLabel = 'Confirm', onCancel = null, cancelLabel = 'Cancel') {
     document.querySelector('.confirm-modal-overlay')?.remove();
 
     const overlay = document.createElement('div');
@@ -12936,7 +12936,7 @@ function showConfirmModal(title, message, onConfirm, confirmLabel = 'Confirm', o
             <div class="confirm-modal-title">${title}</div>
             <div class="confirm-modal-message">${message}</div>
             <div class="confirm-modal-actions">
-                <button class="confirm-modal-cancel">Cancel</button>
+                <button class="confirm-modal-cancel">${cancelLabel}</button>
                 <button class="confirm-modal-confirm">${confirmLabel}</button>
             </div>
         </div>
