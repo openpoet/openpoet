@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -15,8 +16,28 @@ import (
 )
 
 // defaultSessionName is the name OpenPoet gives a session nobody named:
-// "<project> (15:36:51)".
-var defaultSessionName = regexp.MustCompile(`^.* \(\d{2}:\d{2}:\d{2}\)$`)
+// "<project> (15:36:51)", the clock time it was created.
+var defaultSessionName = regexp.MustCompile(`^.* \((\d{2}):(\d{2}):(\d{2})\)$`)
+
+// sessionStarted is when a session began. start_time moves each time the
+// session is resumed (a restart resumes them all), so for a session nobody
+// named it is the clock time in its name, on the last day that time came
+// before the card was made.
+func sessionStarted(name string, start, cardMade time.Time) time.Time {
+	m := defaultSessionName.FindStringSubmatch(strings.TrimSpace(name))
+	if m == nil || cardMade.IsZero() {
+		return start
+	}
+	h, _ := strconv.Atoi(m[1])
+	mi, _ := strconv.Atoi(m[2])
+	sec, _ := strconv.Atoi(m[3])
+	made := cardMade.In(time.Local)
+	at := time.Date(made.Year(), made.Month(), made.Day(), h, mi, sec, 0, time.Local)
+	if at.After(made) {
+		at = at.AddDate(0, 0, -1)
+	}
+	return at
+}
 
 // deciqueueOriginOf says where a card comes from (contract §4.2 origin),
 // from OpenPoet's own records and never from the text of whoever asked: the
@@ -54,7 +75,7 @@ func (a *API) deciqueueOriginOf(ctx context.Context, view application.DecisionCa
 					derived.Task = task.Title
 				}
 			}
-			derived.Session = sessionTitle(session.Name, session.StartTime, derived.Task)
+			derived.Session = sessionTitle(session.Name, sessionStarted(session.Name, session.StartTime, view.CreatedAt), derived.Task)
 		}
 	}
 	if derived.Project == "" && view.ProjectID != nil {

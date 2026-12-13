@@ -152,6 +152,18 @@ func TestSessionTitle(t *testing.T) {
 			t.Errorf("sessionTitle(%q, %q) = %q, want %q", c.name, c.task, got, c.want)
 		}
 	}
+	// A resumed session's start_time is the restart; the name keeps when it began.
+	restart := time.Date(2026, 12, 13, 13, 12, 0, 0, time.Local)
+	cardMade := time.Date(2026, 12, 13, 1, 20, 0, 0, time.Local)
+	if got := sessionStarted("Loja (22:14:00)", restart, cardMade); !got.Equal(time.Date(2026, 12, 12, 22, 14, 0, 0, time.Local)) {
+		t.Errorf("sessionStarted (before midnight) = %v", got)
+	}
+	if got := sessionStarted("Loja (00:30:05)", restart, cardMade); !got.Equal(time.Date(2026, 12, 13, 0, 30, 5, 0, time.Local)) {
+		t.Errorf("sessionStarted (same day) = %v", got)
+	}
+	if got := sessionStarted("Revisão", restart, cardMade); !got.Equal(restart) {
+		t.Errorf("a named session keeps start_time: %v", got)
+	}
 	if got := sessionOfOriginRef("session:abc-1:q2"); got != "abc-1" {
 		t.Errorf("sessionOfOriginRef = %q", got)
 	}
