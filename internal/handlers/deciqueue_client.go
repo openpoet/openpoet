@@ -282,6 +282,10 @@ type deciqueueSync struct {
 	conn    *database.DeciQueueConnection
 	mailbox *deciqueue.Mailbox
 	digest  string
+	// origins is the origin each card was last sent with in this run of
+	// OpenPoet: a card goes again when it changes (a session renamed, an agent
+	// named) even at the same version, and once after a restart.
+	origins map[string]string
 }
 
 func (s *deciqueueSync) run(ctx context.Context) {
@@ -304,14 +308,19 @@ func (s *deciqueueSync) run(ctx context.Context) {
 	open := map[string]bool{}
 	for _, view := range views {
 		open[view.ID] = true
-		if prev, ok := known[view.ID]; ok && !prev.Gone && prev.Version >= view.Version {
+		card := s.api.deciqueueCardOf(ctx, view)
+		origin, _ := json.Marshal(card.Origin)
+		if prev, ok := known[view.ID]; ok && !prev.Gone && prev.Version >= view.Version && s.origins[view.ID] == string(origin) {
 			continue
 		}
-		card := s.api.deciqueueCardOf(ctx, view)
 		if err := s.mailbox.Send(ctx, deciqueue.TypeCard, card); err != nil {
 			return
 		}
 		_ = s.api.db.MarkDeciQueueSent(ctx, s.conn.ID, view.ID, view.Version, false)
+		if s.origins == nil {
+			s.origins = map[string]string{}
+		}
+		s.origins[view.ID] = string(origin)
 	}
 	for _, item := range sent {
 		if item.Gone || open[item.CardID] {
@@ -368,8 +377,12 @@ func (a *API) deciqueueCardOf(ctx context.Context, view application.DecisionCard
 		Status: deciqueueStatus(view), SnoozedUntil: view.SnoozedUntil, CanRequestContext: view.ContextRequestable,
 		Answers: make([]deciqueue.CardAnswer, 0, len(view.Answers)), Version: view.Version,
 	}
+	// Who asks, as a name: the agent, else the project. Never an id (the
+	// session's id used to show here).
+	card.Origin = a.deciqueueOriginOf(ctx, view)
+	card.Owner = card.Origin.Agent
 	if card.Owner == "" {
-		card.Owner = view.Owner.ID
+		card.Owner = card.Origin.Project
 	}
 	for _, o := range view.Options {
 		card.Options = append(card.Options, deciqueue.CardOption{ID: o.ID, Label: o.Label, Consequence: o.Consequence, Recommended: o.ID == view.Recommended})

@@ -308,9 +308,26 @@ type CreateDecisionCommand struct {
 	// NoContextRequest hides "ask for more context" (a card whose owner
 	// cannot be asked, such as a session question that takes no text).
 	NoContextRequest bool
+	// AgentName is the name the client's platform gives the owning agent
+	// ("João"). It names the agent until a person edits the name in OpenPoet.
+	AgentName string
+	// OriginLabel is an origin line the client's platform derives (e.g. its
+	// own task), shown with the card's origin. Never the asker's free text.
+	OriginLabel string
 	// Authorization is the acting principal.
 	Authorization ActionAuthorization
 }
+
+// decisionOriginStore keeps where a card comes from (database.DB does).
+type decisionOriginStore interface {
+	SeedDecisionAgentName(ctx context.Context, ownerID, slug, name string, announced bool) error
+	SetDecisionCardOriginLabel(ctx context.Context, cardID, label string) error
+}
+
+const (
+	maxDecisionAgentNameRunes   = 60
+	maxDecisionOriginLabelRunes = 120
+)
 
 type DecisionCreateResult struct {
 	Card     DecisionCardView `json:"card"`
@@ -455,6 +472,12 @@ func (s *DecisionService) Create(ctx context.Context, command CreateDecisionComm
 	if err != nil {
 		return nil, err
 	}
+	if utf8.RuneCountInString(strings.TrimSpace(command.AgentName)) > maxDecisionAgentNameRunes {
+		return nil, validationError("decision_agent_name_too_long", "agent_name must be up to 60 characters")
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(command.OriginLabel)) > maxDecisionOriginLabelRunes {
+		return nil, validationError("decision_origin_label_too_long", "origin_label must be up to 120 characters")
+	}
 	var result *DecisionCreateResult
 	var changes []DecisionChange
 	err = s.store.WithDecisionTx(ctx, func(tx *database.DecisionTx) error {
@@ -527,6 +550,14 @@ func (s *DecisionService) Create(ctx context.Context, command CreateDecisionComm
 	})
 	if err != nil {
 		return nil, mapDecisionStoreError(err)
+	}
+	if origins, ok := s.store.(decisionOriginStore); ok {
+		if name := strings.TrimSpace(command.AgentName); name != "" && command.Owner.Agent != "" {
+			_ = origins.SeedDecisionAgentName(ctx, command.Owner.ID, strings.TrimSpace(command.Owner.Agent), name, true)
+		}
+		if label := strings.TrimSpace(command.OriginLabel); label != "" {
+			_ = origins.SetDecisionCardOriginLabel(ctx, result.Card.ID, label)
+		}
 	}
 	s.emit(ctx, changes)
 	return result, nil

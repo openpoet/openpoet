@@ -117,6 +117,7 @@ var migrations = []Migration{
 	{Version: 97, Description: "DeciQueue contract v1: OpenPoet as a client of the DeciQueue app through a relay mailbox (deciqueue_connections: relay, mailbox, encrypted key and token, last message read; deciqueue_sent: the card versions already sent to each connection)", Up: migrateV97},
 	{Version: 98, Description: "browser profiles shared by every project on the same host (browser_profiles.shared), and a per-project default profile also served as the plain playwright MCP server (project_browser_settings)", Up: migrateV98},
 	{Version: 99, Description: "browser profiles in extension mode name the browser profile directory the extension lives in (browser_profiles.profile_dir_name), since a browser can hold the extension in several profiles", Up: migrateV99},
+	{Version: 100, Description: "where a decision card comes from: the display name of each agent of an automation client (decision_agent_names, editable) and a copy of each card's origin (decision_card_origins: the client's own origin line, and the project, session, task and artifact seen last, kept when the session is gone)", Up: migrateV100},
 }
 
 // RunMigrations applies all pending migrations to the database.
@@ -2973,6 +2974,41 @@ func migrateV98(tx *sqlx.Tx) error {
 func migrateV99(tx *sqlx.Tx) error {
 	if _, err := tx.Exec(`ALTER TABLE browser_profiles ADD COLUMN profile_dir_name TEXT NOT NULL DEFAULT ''`); err != nil {
 		return fmt.Errorf("migrateV99 failed: %w", err)
+	}
+	return nil
+}
+
+// migrateV100 adds where a decision card comes from. decision_agent_names
+// holds the name shown for each agent of an automation client (seeded from the
+// agent's slug, editable); decision_card_origins keeps, per card, the origin
+// line the client sent and a copy of the origin last derived, for when the
+// session behind it is gone. Both are new tables: older binaries never read
+// them.
+func migrateV100(tx *sqlx.Tx) error {
+	statements := []string{
+		`CREATE TABLE IF NOT EXISTS decision_agent_names (
+			owner_id TEXT NOT NULL,
+			slug TEXT NOT NULL,
+			display_name TEXT NOT NULL,
+			edited INTEGER NOT NULL DEFAULT 0,
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (owner_id, slug)
+		)`,
+		`CREATE TABLE IF NOT EXISTS decision_card_origins (
+			card_id TEXT PRIMARY KEY REFERENCES decision_cards(id) ON DELETE CASCADE,
+			label TEXT NOT NULL DEFAULT '',
+			project TEXT NOT NULL DEFAULT '',
+			session TEXT NOT NULL DEFAULT '',
+			task TEXT NOT NULL DEFAULT '',
+			artifact TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("migrateV100 failed: %w", err)
+		}
 	}
 	return nil
 }

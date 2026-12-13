@@ -52,6 +52,8 @@ type decisionOptionPayload struct {
 
 type decisionCreatePayload struct {
 	Agent       string                  `json:"agent,omitempty" doc:"slug of the agent that owns the card (the client stays the owner)"`
+	AgentName   string                  `json:"agent_name,omitempty" doc:"the agent's display name from the client's platform (e.g. João, up to 60); names the agent on every card until a person edits it in OpenPoet"`
+	OriginLabel string                  `json:"origin_label,omitempty" doc:"an origin line the client's platform derives, such as its own task (up to 120); shown with the card's origin, never the asker's free text"`
 	Front       string                  `json:"front,omitempty" doc:"front / project the card belongs to (up to 80)"`
 	Question    string                  `json:"question" doc:"ONE short question (up to 200 characters)"`
 	Context     string                  `json:"context" doc:"self-contained context, 40 to 700 characters"`
@@ -235,7 +237,8 @@ func (e *decisionCollaborationExecutor) Validate(_ context.Context, input Platfo
 				Kind: payload.Kind, Options: options, Recommended: string(payload.Recommended), Link: payload.Link,
 				ArtifactID: payload.ArtifactID, ReadMinutes: payload.ReadMinutes, Urgency: payload.Urgency, Effort: payload.Effort,
 				DueAt: deadline, Blocks: payload.Blocked, Authorizes: payload.Authorizes, OriginRef: payload.OriginRef,
-				DedupeKey: payload.DedupeKey, Source: "automation", Authorization: authorization,
+				DedupeKey: payload.DedupeKey, Source: "automation", AgentName: payload.AgentName, OriginLabel: payload.OriginLabel,
+				Authorization: authorization,
 			})
 		})
 	case "decisions.update":

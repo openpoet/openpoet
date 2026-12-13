@@ -181,3 +181,46 @@ func TestDecisionContextRequestCapabilities(t *testing.T) {
 		t.Fatalf("important deck = %+v %v", listed, err)
 	}
 }
+
+// The client's platform names the agent and gives an origin line; a name a
+// person edited in OpenPoet stays.
+func TestDecisionCreateTakesTheAgentNameAndOriginLabel(t *testing.T) {
+	db, err := database.New(filepath.Join(t.TempDir(), "decisions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	executor := &decisionCollaborationExecutor{service: application.NewDecisionService(db, nil)}
+	client := application.Actor{Type: "automation_client", ID: "client-a"}
+	created, err := runDecisionCommand(t, executor, "decisions.create", `{
+		"agent":"joao","agent_name":"João","origin_label":"Task: revisar contratos","question":"Renovo o contrato?",
+		"context":"O contrato vence no dia 20 e o reajuste proposto é de 4%, abaixo da inflação.",
+		"kind":"sim_nao","urgency":"semana","effort":"rapido"}`, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if name, _ := db.DecisionAgentDisplayName(ctx, "client-a", "joao"); name != "João" {
+		t.Fatalf("agent name = %q", name)
+	}
+	origin, _ := db.GetDecisionCardOrigin(ctx, created.(*application.DecisionCreateResult).Card.ID)
+	if origin.Label != "Task: revisar contratos" {
+		t.Fatalf("origin label = %q", origin.Label)
+	}
+	if err := db.SetDecisionAgentName(ctx, "client-a", "joao", "João Pedro"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runDecisionCommand(t, executor, "decisions.create", `{
+		"agent":"joao","agent_name":"Joao","question":"E o aluguel?",
+		"context":"O aluguel também vence no dia 20 e o proprietário pediu resposta até sexta.",
+		"kind":"sim_nao","urgency":"semana","effort":"rapido"}`, client); err != nil {
+		t.Fatal(err)
+	}
+	if name, _ := db.DecisionAgentDisplayName(ctx, "client-a", "joao"); name != "João Pedro" {
+		t.Fatalf("an announced name replaced the edited one: %q", name)
+	}
+	if _, err := runDecisionCommand(t, executor, "decisions.create", `{"agent":"joao","origin_label":"`+strings.Repeat("x", 121)+`",
+		"question":"Longo?","context":"Um rótulo de origem longo demais deve ser recusado pelo OpenPoet.","kind":"sim_nao","urgency":"semana","effort":"rapido"}`, client); err == nil {
+		t.Fatal("a 121-character origin label was accepted")
+	}
+}

@@ -86,7 +86,22 @@ type Card struct {
 	ContextRequest    *ContextRequest `json:"context_request,omitempty"`
 	ComplementUntil   *time.Time      `json:"complement_until,omitempty"`
 	Answers           []CardAnswer    `json:"answers"`
+	Origin            *CardOrigin     `json:"origin,omitempty"`
 	Version           int64           `json:"version"`
+}
+
+// CardOrigin is where a card comes from (§4.2), filled by the client from its
+// own records, never from the text of whoever asked.
+type CardOrigin struct {
+	Kind     string `json:"kind"`
+	Agent    string `json:"agent,omitempty"`
+	System   string `json:"system,omitempty"`
+	Project  string `json:"project,omitempty"`
+	Session  string `json:"session,omitempty"`
+	Task     string `json:"task,omitempty"`
+	Artifact string `json:"artifact,omitempty"`
+	Label    string `json:"label,omitempty"`
+	URL      string `json:"url,omitempty"`
 }
 
 type CardGone struct {

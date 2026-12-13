@@ -5695,6 +5695,7 @@ class OpenPoet {
         }
         if (activeTab === 'settings') {
             this.loadDeciQueueConnections();
+            this.loadDecisionAgentNames();
         }
         this._restoreScrollTop('config-content', this._viewState['config']?.scrollTop);
     }
@@ -6144,6 +6145,11 @@ class OpenPoet {
                     <div style="border-top: 1px solid var(--color-border, #30363d); padding-top: 12px; margin-top: 12px;">
                         <div style="font-size: 13px; font-weight: 600; margin-bottom: 8px;">Connected Apps</div>
                         <div id="deciqueue-connections-list"><div style="font-size: 12px; color: var(--text-secondary, #999);">Loading...</div></div>
+                    </div>
+                    <div style="border-top: 1px solid var(--color-border, #30363d); padding-top: 12px; margin-top: 12px;">
+                        <div style="font-size: 13px; font-weight: 600; margin-bottom: 4px;">Agent names</div>
+                        <div style="font-size: 12px; color: var(--text-secondary, #999); margin-bottom: 8px;">How each card names the agent that asks ("Ana pergunta"). Filled in the first time an agent asks; edit to fix it.</div>
+                        <div id="decision-agent-names-list"><div style="font-size: 12px; color: var(--text-secondary, #999);">Loading...</div></div>
                     </div>
                 </div>
             </div>
@@ -10018,6 +10024,40 @@ class OpenPoet {
             }).join('');
         } catch (e) {
             list.innerHTML = `<div style="${muted}">Could not load connected apps</div>`;
+        }
+    }
+
+    async loadDecisionAgentNames() {
+        const list = document.getElementById('decision-agent-names-list');
+        if (!list) return;
+        const muted = 'font-size: 12px; color: var(--text-secondary, #999);';
+        try {
+            const result = await this.api('GET', '/decisions/agent-names');
+            const names = (result && result.names) || [];
+            if (names.length === 0) {
+                list.innerHTML = `<div style="${muted}">No agent has asked yet</div>`;
+                return;
+            }
+            list.innerHTML = names.map((n, i) => `
+                <form onsubmit="event.preventDefault(); app.saveDecisionAgentName(${i});" style="display: flex; align-items: center; gap: 6px; padding: 4px 0; font-size: 12px;">
+                    <code style="flex: 0 0 auto; min-width: 70px;">${this.escapeHtml(n.slug)}</code>
+                    <input id="agent-name-${i}" value="${this.escapeHtml(n.display_name)}" maxlength="60" aria-label="Name shown for ${this.escapeHtml(n.slug)}" data-owner="${this.escapeHtml(n.owner_id)}" data-slug="${this.escapeHtml(n.slug)}" style="flex: 1; min-width: 0; padding: 6px 8px; background: var(--color-bg-tertiary); border: 1px solid var(--color-border); border-radius: 6px; color: inherit;">
+                    <button class="btn btn-xs" type="submit" title="Save the name shown for this agent">Save</button>
+                </form>`).join('');
+        } catch (e) {
+            list.innerHTML = `<div style="${muted}">Could not load agent names</div>`;
+        }
+    }
+
+    async saveDecisionAgentName(i) {
+        const input = document.getElementById(`agent-name-${i}`);
+        if (!input || !input.value.trim()) return;
+        try {
+            await this.api('PUT', '/decisions/agent-names', { owner_id: input.dataset.owner, slug: input.dataset.slug, display_name: input.value.trim() });
+            this.showToast('Success', 'Name saved', 'success');
+            this.loadDecisionAgentNames();
+        } catch (error) {
+            this._showApiError(error);
         }
     }
 

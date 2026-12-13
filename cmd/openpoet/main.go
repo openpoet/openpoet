@@ -1130,6 +1130,8 @@ func main() {
 		r.Get("/deciqueue/connections", api.ListDeciQueueConnections)
 		r.Post("/deciqueue/connections", api.ConnectDeciQueue)
 		r.Delete("/deciqueue/connections/{id}", api.DisconnectDeciQueue)
+		r.Get("/decisions/agent-names", api.ListDecisionAgentNames)
+		r.Put("/decisions/agent-names", api.SetDecisionAgentName)
 		r.Post("/artifacts", api.CreateArtifact)
 		r.Get("/artifacts", api.ListArtifacts)
 		r.Get("/artifacts/legacy-docs/report", api.LegacyDocsReport)
