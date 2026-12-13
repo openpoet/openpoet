@@ -77,6 +77,7 @@ type decisionQuestionAnswerer interface {
 // card in the artifact (ArtifactService).
 type decisionArtifactAnswerer interface {
 	Questions(ctx context.Context, artifactID string, version int) (application.ArtifactQuestionsView, error)
+	PendingDecisionQuestions(ctx context.Context, artifactID string) ([]application.ArtifactQuestionView, error)
 	AnswerQuestions(ctx context.Context, command application.AnswerArtifactQuestionsCommand) ([]application.ArtifactAnnotationView, error)
 }
 

@@ -78,6 +78,11 @@ type ArtifactQuestionView struct {
 	// person), "deferred" (put off on purpose) or "decided" (settled outside
 	// the artifact). Only an open question makes a decision card wait.
 	Status string `json:"status,omitempty"`
+	// Recommended are the ids of the options the publisher recommends: one
+	// for a single choice, one or more for a multiple choice, none for a
+	// text question. A choice that waits for the person must have it: the
+	// decision card offers to follow the recommendations.
+	Recommended []string `json:"recommended,omitempty"`
 }
 
 // Question statuses a publisher may declare.
@@ -180,6 +185,8 @@ func ParseArtifactQuestions(html string) ([]ArtifactQuestionView, error) {
 		Options []ArtifactQuestionOption `json:"options"`
 		Comment *bool                    `json:"comment"`
 		Status  string                   `json:"status"`
+		// Recommended is an option id, or a list of them for a multi.
+		Recommended json.RawMessage `json:"recommended"`
 	}
 	var raw []rawQuestion
 	body := strings.TrimSpace(blocks[0])
@@ -272,9 +279,69 @@ func ParseArtifactQuestions(html string) ([]ArtifactQuestionView, error) {
 		default:
 			return nil, invalidArtifactQuestions("question %q has the type %q; use \"single\", \"multi\" or \"text\"", id, item.Type)
 		}
+		recommended, err := artifactQuestionRecommended(question, item.Recommended)
+		if err != nil {
+			return nil, err
+		}
+		question.Recommended = recommended
 		questions = append(questions, question)
 	}
 	return questions, nil
+}
+
+// artifactQuestionRecommended reads and checks the recommendation of a
+// question: a string or a list of option ids of that question. A text
+// question takes none. A choice that waits for the person needs one, so the
+// decision card can offer to follow the recommendations; a choice declared
+// deferred or decided may go without.
+func artifactQuestionRecommended(question ArtifactQuestionView, raw json.RawMessage) ([]string, error) {
+	var ids []string
+	if trimmed := strings.TrimSpace(string(raw)); trimmed != "" && trimmed != "null" {
+		var one string
+		if err := json.Unmarshal(raw, &one); err == nil {
+			ids = []string{one}
+		} else if err := json.Unmarshal(raw, &ids); err != nil {
+			return nil, invalidArtifactQuestions("the recommended value of question %q must be an option id, or a list of option ids for a multi question", question.ID)
+		}
+	}
+	cleaned := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		cleaned = append(cleaned, id)
+	}
+	if question.Type == ArtifactQuestionText {
+		if len(cleaned) > 0 {
+			return nil, invalidArtifactQuestions("question %q is a text question and cannot have a recommended option", question.ID)
+		}
+		return nil, nil
+	}
+	if len(cleaned) == 0 {
+		if !question.waits() {
+			return nil, nil
+		}
+		return nil, invalidArtifactQuestions("question %q does not say which option you recommend: add \"recommended\":\"<option id>\" (a list of ids for a multi question). The decision card offers the person to follow the recommendations", question.ID)
+	}
+	if question.Type == ArtifactQuestionSingle && len(cleaned) > 1 {
+		return nil, invalidArtifactQuestions("question %q is a single choice and recommends %d options; recommend one", question.ID, len(cleaned))
+	}
+	for _, id := range cleaned {
+		found := false
+		for _, option := range question.Options {
+			if option.ID == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, invalidArtifactQuestions("question %q recommends %q, which is not one of its option ids", question.ID, id)
+		}
+	}
+	return cleaned, nil
 }
 
 // artifactQuestionRows turns parsed questions into the rows stored with a
@@ -290,9 +357,18 @@ func artifactQuestionRows(questions []ArtifactQuestionView) ([]database.Artifact
 		if err != nil {
 			return nil, err
 		}
+		recommended := question.Recommended
+		if recommended == nil {
+			recommended = []string{}
+		}
+		encodedRecommended, err := json.Marshal(recommended)
+		if err != nil {
+			return nil, err
+		}
 		rows = append(rows, database.ArtifactQuestion{
 			QuestionID: question.ID, Type: question.Type, Prompt: question.Prompt,
 			OptionsJSON: string(encoded), AllowComment: question.Comment, Status: question.Status,
+			RecommendedJSON: string(encodedRecommended),
 		})
 	}
 	return rows, nil
@@ -304,6 +380,12 @@ func artifactQuestionView(row *database.ArtifactQuestion) ArtifactQuestionView {
 		view.Status = row.Status
 	}
 	_ = json.Unmarshal([]byte(row.OptionsJSON), &view.Options)
+	if row.RecommendedJSON != "" {
+		_ = json.Unmarshal([]byte(row.RecommendedJSON), &view.Recommended)
+		if len(view.Recommended) == 0 {
+			view.Recommended = nil
+		}
+	}
 	return view
 }
 

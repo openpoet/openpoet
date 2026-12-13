@@ -419,6 +419,9 @@ func main() {
 	}
 	// DeciQueue app connections (contract v1): one loop per connection.
 	api.StartDeciQueue(context.Background())
+	// Artifact questions: one card per artifact; legacy cards (one per
+	// question) still open are merged.
+	api.StartArtifactCardMerge(context.Background())
 
 	// Initialize OTEL handler for Claude Code token tracking
 	otelHandler := handlers.NewOTELHandler(db)

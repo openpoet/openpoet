@@ -14,10 +14,10 @@ import (
 // and Q3 decided in the document, and Q4 still open.
 const staleQuestionsPage = `<!doctype html><html><body><h1>Plan</h1>
 <script type="application/json" id="openpoet-questions">{"questions":[
- {"id":"Q1","prompt":"Ship it today?","type":"single","options":[{"id":"y","label":"Yes"},{"id":"n","label":"No"}]},
- {"id":"Q2","prompt":"Billing model?","type":"single","status":"deferred","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]},
- {"id":"Q3","prompt":"Which gateway?","type":"single","status":"decided","options":[{"id":"x","label":"X"},{"id":"z","label":"Z"}]},
- {"id":"Q4","prompt":"Which region?","type":"single","options":[{"id":"us","label":"US"},{"id":"eu","label":"EU"}]}]}</script></body></html>`
+ {"id":"Q1","prompt":"Ship it today?","type":"single","recommended":"y","options":[{"id":"y","label":"Yes"},{"id":"n","label":"No"}]},
+ {"id":"Q2","prompt":"Billing model?","type":"single","status":"deferred","recommended":"a","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]},
+ {"id":"Q3","prompt":"Which gateway?","type":"single","status":"decided","recommended":"x","options":[{"id":"x","label":"X"},{"id":"z","label":"Z"}]},
+ {"id":"Q4","prompt":"Which region?","type":"single","recommended":"eu","options":[{"id":"us","label":"US"},{"id":"eu","label":"EU"}]}]}</script></body></html>`
 
 var (
 	staleSessionActor = application.ActionAuthorization{Actor: application.Actor{Type: "session", ID: "sess-enf"}}
@@ -69,15 +69,12 @@ func TestDeferredAndDecidedQuestionsDoNotWait(t *testing.T) {
 		t.Fatalf("stored statuses = %v", statuses)
 	}
 
-	// Valid: Q1 and Q4 wait, each on its card; the deferred and decided
-	// ones do not.
+	// Valid: Q1 and Q4 wait, on the artifact's one card; the deferred and
+	// decided ones do not.
 	api.syncArtifactDecision(ctx, artifact)
 	open := sessionCards(t, api, "sess-enf", "queued", "on_desk")
-	asked := map[string]bool{}
-	for _, card := range open {
-		asked[card.Question] = true
-	}
-	if len(open) != 2 || !asked["Ship it today?"] || !asked["Which region?"] {
+	if len(open) != 1 || !strings.Contains(open[0].Question, ": 2 decisões") || !strings.Contains(open[0].Context, "Ship it today?") ||
+		!strings.Contains(open[0].Context, "Which region?") || strings.Contains(open[0].Context, "Billing model?") || strings.Contains(open[0].Context, "Which gateway?") {
 		t.Fatalf("open cards = %+v", open)
 	}
 
@@ -97,7 +94,7 @@ func TestDeferredAndDecidedQuestionsDoNotWait(t *testing.T) {
 func TestOnlyDeferredQuestionsMakeNoCard(t *testing.T) {
 	api, project := decisionEnforcementFixture(t)
 	page := `<html><body><script type="application/json" id="openpoet-questions">{"questions":[
- {"id":"D11","prompt":"Billing model?","type":"single","status":"deferred","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]},
+ {"id":"D11","prompt":"Billing model?","type":"single","status":"deferred","recommended":"a","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]},
  {"id":"NOTES","prompt":"Anything else?","type":"text"}]}</script></body></html>`
 	artifact := publishStaleArtifact(t, api, project.ID, page)
 	api.syncArtifactDecision(context.Background(), artifact)
@@ -107,7 +104,7 @@ func TestOnlyDeferredQuestionsMakeNoCard(t *testing.T) {
 }
 
 func TestUnknownQuestionStatusIsRefused(t *testing.T) {
-	_, err := application.ParseArtifactQuestions(`<script type="application/json" id="openpoet-questions">{"questions":[{"id":"Q","prompt":"P","status":"later","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]}]}</script>`)
+	_, err := application.ParseArtifactQuestions(`<script type="application/json" id="openpoet-questions">{"questions":[{"id":"Q","prompt":"P","status":"later","recommended":"a","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]}]}</script>`)
 	if err == nil || !strings.Contains(err.Error(), "status") {
 		t.Fatalf("an unknown status was accepted: %v", err)
 	}
@@ -118,7 +115,7 @@ func TestClosedSessionGetsNoArtifactCard(t *testing.T) {
 	ctx := context.Background()
 	artifact := publishStaleArtifact(t, api, project.ID, staleQuestionsPage)
 	api.syncArtifactDecision(ctx, artifact)
-	if open := sessionCards(t, api, "sess-enf", "queued", "on_desk"); len(open) != 2 {
+	if open := sessionCards(t, api, "sess-enf", "queued", "on_desk"); len(open) != 1 {
 		t.Fatalf("a running session's artifact made %d card(s)", len(open))
 	}
 	if err := api.db.UpdateSessionStatus(ctx, "sess-enf", "stopped"); err != nil {
@@ -130,11 +127,11 @@ func TestClosedSessionGetsNoArtifactCard(t *testing.T) {
 		t.Fatalf("a stopped session kept an artifact card: %+v", open)
 	}
 	cancelled := sessionCards(t, api, "sess-enf", "cancelled")
-	if len(cancelled) != 2 || cancelled[0].CancelReason != decisionSessionClosed || cancelled[1].CancelReason != decisionSessionClosed {
+	if len(cancelled) != 1 || cancelled[0].CancelReason != decisionSessionClosed {
 		t.Fatalf("cancelled = %+v", cancelled)
 	}
 	api.syncArtifactDecision(ctx, artifact)
-	if all := sessionCards(t, api, "sess-enf", "queued", "on_desk", "snoozed", "answered", "cancelled"); len(all) != 2 {
+	if all := sessionCards(t, api, "sess-enf", "queued", "on_desk", "snoozed", "answered", "cancelled"); len(all) != 1 {
 		t.Fatalf("a stopped session got a new card: %d cards", len(all))
 	}
 }
@@ -158,7 +155,7 @@ func TestDeskRetiresStaleCardsBeforeShowingThem(t *testing.T) {
 	if desk.Card != nil {
 		t.Fatalf("a card whose questions were answered reached the desk: %+v", desk.Card)
 	}
-	if len(cards) != 2 {
+	if len(cards) != 1 {
 		t.Fatalf("cards = %+v", cards)
 	}
 	for _, card := range cards {
@@ -172,36 +169,35 @@ func TestDeskRetiresStaleCardsBeforeShowingThem(t *testing.T) {
 	}
 }
 
-func TestDeskRetiresTheCardOfAQuestionAnsweredElsewhere(t *testing.T) {
+func TestDeskShowsTheArtifactCardWhileAQuestionStillWaits(t *testing.T) {
 	api, project := decisionEnforcementFixture(t)
 	ctx := context.Background()
 	services, _ := api.platformApplicationServices()
 	decisions := services.Collaboration.Decisions
 	artifact := publishStaleArtifact(t, api, project.ID, staleQuestionsPage)
 	api.syncArtifactDecision(ctx, artifact)
-	keys := map[string]string{}
-	for _, card := range sessionCards(t, api, "sess-enf", "queued") {
-		keys[card.DedupeKey] = card.ID
+	cards := sessionCards(t, api, "sess-enf", "queued")
+	if len(cards) != 1 || cards[0].DedupeKey != decisionArtifactKey(artifact.ID) {
+		t.Fatalf("cards = %+v", cards)
 	}
-	q1, q4 := keys[decisionArtifactKey(artifact.ID, "Q1")], keys[decisionArtifactKey(artifact.ID, "Q4")]
-	if q1 == "" || q4 == "" {
-		t.Fatalf("cards by key = %v", keys)
-	}
-	// Q1 is answered without its card hearing of it: only Q4 reaches the desk.
+	// Q1 is answered without the card hearing of it: Q4 still waits, so the
+	// card reaches the desk.
 	answerDirectly(t, api, artifact.ID, "Q1", "y")
 	desk, err := decisions.Next(ctx, application.NextDecisionCommand{Authorization: stalePerson})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if desk.Card == nil || desk.Card.ID != q4 {
-		t.Fatalf("desk = %+v, want the card of Q4", desk.Card)
+	if desk.Card == nil || desk.Card.ID != cards[0].ID {
+		t.Fatalf("desk = %+v, want the artifact's card", desk.Card)
 	}
-	got, err := decisions.Get(ctx, application.DecisionRef{ID: q1})
+	// The next sync rewrites it on the desk: one decision left.
+	api.syncArtifactDecision(ctx, artifact)
+	got, err := decisions.Get(ctx, application.DecisionRef{ID: cards[0].ID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != "cancelled" || got.CancelReason != decisionArtifactQuestionClosed {
-		t.Fatalf("card of Q1 = status %s reason %q", got.Status, got.CancelReason)
+	if got.Status != "on_desk" || !strings.HasSuffix(got.Question, ": 1 decisão esperando você") || strings.Contains(got.Context, "Ship it today?") {
+		t.Fatalf("card on the desk = status %s question %q context %q", got.Status, got.Question, got.Context)
 	}
 }
 

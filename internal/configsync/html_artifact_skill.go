@@ -178,15 +178,17 @@ build your own radios, checkboxes or text boxes for it, and do not tell the
 user to "annotate the option": a choice made inside the page is lost when the
 page reloads and never reaches you.
 
-Declared questions are also how the decision reaches the user: each question
-that waits for an answer becomes its own decision card (D-N) in the user's
-queue, linked to the artifact, with the question's prompt and its options (a
-text question takes a free-text answer). An answer given on the card is
-recorded in the artifact as the answer to that question, exactly as if given in
-the artifact, and the "[OpenPoet decision D-N answered]" message names the
-question and the option chosen. A question answered in the artifact has its
-card cancelled. A multi question's card picks one option; several are marked
-in the artifact. A section that lists
+Declared questions are also how the decision reaches the user. While some wait
+for an answer, OpenPoet keeps ONE decision card (D-N) for the whole artifact in
+the user's queue: it says what the artifact is, how many decisions wait (each
+with the option you recommend), links to the artifact, and offers two answers.
+"Vou responder no Artifact" decides nothing: the user answers in the artifact
+and the answers reach you as annotations. "Seguir com as recomendações" records
+the recommended option of every pending question in the artifact as the user's
+answer, and the "[OpenPoet decision D-N answered]" message lists them. A new
+question, or a new version, updates that same card; when every question is
+answered in the artifact, the card closes by itself. Do not open cards of your
+own for the questions an artifact declares. A section that lists
 decisions without declaring them reaches nobody (the publish result warns about
 it): declare them, or ask with ` + "`openpoet_ask_decision`" + `.
 
@@ -196,9 +198,9 @@ it): declare them, or ask with ` + "`openpoet_ask_decision`" + `.
 ` + "```" + `
 <script type="application/json" id="openpoet-questions">
 {"questions":[
-  {"id":"D1","prompt":"What do we call it?","type":"single",
+  {"id":"D1","prompt":"What do we call it?","type":"single","recommended":"b",
    "options":[{"id":"a","label":"Routine"},{"id":"b","label":"Automation"}]},
-  {"id":"D2","prompt":"Which triggers ship first?","type":"multi",
+  {"id":"D2","prompt":"Which triggers ship first?","type":"multi","recommended":["form"],
    "options":[{"id":"form","label":"Form"},{"id":"chat","label":"Chat"}]},
   {"id":"NOTES","prompt":"Anything else we should know?","type":"text"}
 ]}
@@ -207,6 +209,9 @@ it): declare them, or ask with ` + "`openpoet_ask_decision`" + `.
 
    - ` + "`type`" + `: ` + "`single`" + ` (one option), ` + "`multi`" + ` (one or more) or ` + "`text`" + ` (free
      text).
+   - ` + "`recommended`" + `: the option you recommend (an option id; a list of ids for
+     ` + "`multi`" + `). **Required on every open ` + "`single`" + ` and ` + "`multi`" + ` question**: a
+     publish without it is refused. A ` + "`text`" + ` question has none.
    - Ids are letters, digits and ` + "`_ - . :`" + `, up to 64 characters. **Keep them
      the same across versions**: an answer follows its question id.
    - Up to 200 questions and 30 options each; a prompt of up to 500 characters,

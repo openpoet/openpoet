@@ -10,8 +10,8 @@ import (
 
 const artifactQuestionsBlock = `<script type="application/json" id="openpoet-questions">
 {"questions":[
- {"id":"D1","prompt":"What do we call it?","type":"single","options":[{"id":"a","label":"Routine"},{"id":"b","label":"Automation"}]},
- {"id":"D2","prompt":"Which triggers ship first?","type":"multi","comment":false,"options":[{"id":"form","label":"Form"},{"id":"chat","label":"Chat"},{"id":"cron","label":"Schedule"}]},
+ {"id":"D1","prompt":"What do we call it?","type":"single","recommended":"a","options":[{"id":"a","label":"Routine"},{"id":"b","label":"Automation"}]},
+ {"id":"D2","prompt":"Which triggers ship first?","type":"multi","comment":false,"recommended":"form","options":[{"id":"form","label":"Form"},{"id":"chat","label":"Chat"},{"id":"cron","label":"Schedule"}]},
  {"id":"NOTES","prompt":"Anything else?","type":"text"}
 ]}
 </script>`
@@ -50,7 +50,7 @@ func TestParseArtifactQuestions(t *testing.T) {
 
 	// Forms the block may take.
 	for _, block := range []string{
-		`<script id='openpoet-questions' type='application/json'>[{"id":"q","prompt":"P","options":[{"id":"y","label":"Yes"},{"id":"n","label":"No"}]}]</script>`,
+		`<script id='openpoet-questions' type='application/json'>[{"id":"q","prompt":"P","recommended":"y","options":[{"id":"y","label":"Yes"},{"id":"n","label":"No"}]}]</script>`,
 		`<SCRIPT TYPE=application/json ID=openpoet-questions >{"questions":[{"id":"q","prompt":"P"}]}</SCRIPT >`,
 		`<script type="application/json" id="openpoet-questions">{"questions":[]}</script>`,
 	} {
@@ -59,7 +59,7 @@ func TestParseArtifactQuestions(t *testing.T) {
 		}
 	}
 	// The type is inferred: options make a single choice, none makes a text question.
-	inferred, err := ParseArtifactQuestions(artifactWithQuestions(`<script type="application/json" id="openpoet-questions">[{"id":"c","prompt":"P","options":[{"id":"y","label":"Yes"},{"id":"n","label":"No"}]},{"id":"t","prompt":"T"}]</script>`))
+	inferred, err := ParseArtifactQuestions(artifactWithQuestions(`<script type="application/json" id="openpoet-questions">[{"id":"c","prompt":"P","recommended":"y","options":[{"id":"y","label":"Yes"},{"id":"n","label":"No"}]},{"id":"t","prompt":"T"}]</script>`))
 	if err != nil || inferred[0].Type != "single" || inferred[1].Type != "text" {
 		t.Fatalf("inferred = %+v err=%v", inferred, err)
 	}
@@ -73,12 +73,12 @@ func TestParseArtifactQuestions(t *testing.T) {
 		"duplicate id":       `<script type="application/json" id="openpoet-questions">[{"id":"q","prompt":"P"},{"id":"q","prompt":"P2"}]</script>`,
 		"no prompt":          `<script type="application/json" id="openpoet-questions">[{"id":"q","prompt":"  "}]</script>`,
 		"unknown type":       `<script type="application/json" id="openpoet-questions">[{"id":"q","prompt":"P","type":"radio"}]</script>`,
-		"single one option":  `<script type="application/json" id="openpoet-questions">[{"id":"q","prompt":"P","type":"single","options":[{"id":"a","label":"A"}]}]</script>`,
+		"single one option":  `<script type="application/json" id="openpoet-questions">[{"id":"q","prompt":"P","type":"single","recommended":"a","options":[{"id":"a","label":"A"}]}]</script>`,
 		"multi no option":    `<script type="application/json" id="openpoet-questions">[{"id":"q","prompt":"P","type":"multi"}]</script>`,
-		"text with options":  `<script type="application/json" id="openpoet-questions">[{"id":"q","prompt":"P","type":"text","options":[{"id":"a","label":"A"}]}]</script>`,
-		"duplicate option":   `<script type="application/json" id="openpoet-questions">[{"id":"q","prompt":"P","options":[{"id":"a","label":"A"},{"id":"a","label":"B"}]}]</script>`,
-		"option no label":    `<script type="application/json" id="openpoet-questions">[{"id":"q","prompt":"P","options":[{"id":"a","label":""},{"id":"b","label":"B"}]}]</script>`,
-		"option bad id":      `<script type="application/json" id="openpoet-questions">[{"id":"q","prompt":"P","options":[{"id":"<a>","label":"A"},{"id":"b","label":"B"}]}]</script>`,
+		"text with options":  `<script type="application/json" id="openpoet-questions">[{"id":"q","prompt":"P","type":"text","recommended":"a","options":[{"id":"a","label":"A"}]}]</script>`,
+		"duplicate option":   `<script type="application/json" id="openpoet-questions">[{"id":"q","prompt":"P","recommended":"a","options":[{"id":"a","label":"A"},{"id":"a","label":"B"}]}]</script>`,
+		"option no label":    `<script type="application/json" id="openpoet-questions">[{"id":"q","prompt":"P","recommended":"a","options":[{"id":"a","label":""},{"id":"b","label":"B"}]}]</script>`,
+		"option bad id":      `<script type="application/json" id="openpoet-questions">[{"id":"q","prompt":"P","recommended":"<a>","options":[{"id":"<a>","label":"A"},{"id":"b","label":"B"}]}]</script>`,
 		"prompt too long":    `<script type="application/json" id="openpoet-questions">[{"id":"q","prompt":"` + strings.Repeat("p", 501) + `"}]</script>`,
 		"too many questions": `<script type="application/json" id="openpoet-questions">[` + strings.TrimSuffix(strings.Repeat(`{"id":"q","prompt":"P"},`, 201), ",") + `]</script>`,
 	}
@@ -89,7 +89,7 @@ func TestParseArtifactQuestions(t *testing.T) {
 		}
 	}
 	// A multi-line prompt or label is stored as one line.
-	folded, err := ParseArtifactQuestions(artifactWithQuestions(`<script type="application/json" id="openpoet-questions">[{"id":"q","prompt":"Line one\nline two","options":[{"id":"a","label":" A\tlabel "},{"id":"b","label":"B"}]}]</script>`))
+	folded, err := ParseArtifactQuestions(artifactWithQuestions(`<script type="application/json" id="openpoet-questions">[{"id":"q","prompt":"Line one\nline two","recommended":"a","options":[{"id":"a","label":" A\tlabel "},{"id":"b","label":"B"}]}]</script>`))
 	if err != nil || folded[0].Prompt != "Line one line two" || folded[0].Options[0].Label != "A label" {
 		t.Fatalf("folded = %+v err=%v", folded, err)
 	}
@@ -246,7 +246,7 @@ func TestArtifactQuestionsAreStoredPerVersionAndAnswered(t *testing.T) {
 	}
 
 	// A new version declares its own questions: D1 lost option "b", D2 is gone.
-	v2 := artifactWithQuestions(`<script type="application/json" id="openpoet-questions">[{"id":"D1","prompt":"What do we call it?","options":[{"id":"a","label":"Routine"},{"id":"c","label":"Procedure"}]}]</script>`)
+	v2 := artifactWithQuestions(`<script type="application/json" id="openpoet-questions">[{"id":"D1","prompt":"What do we call it?","recommended":"a","options":[{"id":"a","label":"Routine"},{"id":"c","label":"Procedure"}]}]</script>`)
 	updated, err := service.Update(ctx, UpdateArtifactCommand{ArtifactID: id, Content: v2, BaseVersion: 1, Authorization: phase4Authorization()})
 	if err != nil || updated.Version != 2 || updated.Questions != 1 {
 		t.Fatalf("update = %+v err=%v", updated, err)
@@ -309,5 +309,39 @@ func TestNotesKeepWorkingNextToAnswers(t *testing.T) {
 	}
 	if kinds != "note answer note " {
 		t.Fatalf("kinds in creation order = %q", kinds)
+	}
+}
+
+func TestOpenChoicesDeclareTheRecommendedOption(t *testing.T) {
+	block := func(questions string) string {
+		return artifactWithQuestions(`<script type="application/json" id="openpoet-questions">[` + questions + `]</script>`)
+	}
+	questions, err := ParseArtifactQuestions(block(`{"id":"a","prompt":"P","recommended":"y","options":[{"id":"y","label":"Yes"},{"id":"n","label":"No"}]},
+		{"id":"b","prompt":"P","type":"multi","recommended":["x","z"],"options":[{"id":"x","label":"X"},{"id":"z","label":"Z"},{"id":"w","label":"W"}]},
+		{"id":"c","prompt":"P","status":"deferred","options":[{"id":"y","label":"Yes"},{"id":"n","label":"No"}]},
+		{"id":"d","prompt":"P","type":"text"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := questions[0].Recommended; len(got) != 1 || got[0] != "y" {
+		t.Fatalf("single recommended = %v", got)
+	}
+	if got := questions[1].Recommended; len(got) != 2 || got[0] != "x" || got[1] != "z" {
+		t.Fatalf("multi recommended = %v", got)
+	}
+	if questions[2].Recommended != nil || questions[3].Recommended != nil {
+		t.Fatalf("deferred or text recommended = %v %v", questions[2].Recommended, questions[3].Recommended)
+	}
+	for name, questions := range map[string]string{
+		"open single without":  `{"id":"q","prompt":"P","options":[{"id":"y","label":"Yes"},{"id":"n","label":"No"}]}`,
+		"open multi without":   `{"id":"q","prompt":"P","type":"multi","options":[{"id":"y","label":"Yes"}]}`,
+		"unknown option":       `{"id":"q","prompt":"P","recommended":"maybe","options":[{"id":"y","label":"Yes"},{"id":"n","label":"No"}]}`,
+		"single with two":      `{"id":"q","prompt":"P","recommended":["y","n"],"options":[{"id":"y","label":"Yes"},{"id":"n","label":"No"}]}`,
+		"text with one":        `{"id":"q","prompt":"P","type":"text","recommended":"y"}`,
+		"not a string or list": `{"id":"q","prompt":"P","recommended":3,"options":[{"id":"y","label":"Yes"},{"id":"n","label":"No"}]}`,
+	} {
+		if _, err := ParseArtifactQuestions(block(questions)); err == nil || !strings.Contains(err.Error(), "recommend") {
+			t.Errorf("%s: err = %v", name, err)
+		}
 	}
 }

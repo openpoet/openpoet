@@ -74,9 +74,11 @@ the answer comes back to this session as a message starting with
   be turned into a card for you, with less context than you would give it.
 - ` + "`AskUserQuestion`" + ` and plan approval become a card by themselves; you do not
   need a second one for them.
-- Decisions inside an artifact: declare them as questions (each open question
-  becomes a card with its options, linked to the artifact). Do not list decisions in a page without
-  declaring them: they reach nobody.
+- Decisions inside an artifact: declare them as questions, each with the option
+  you recommend. OpenPoet keeps ONE card for the artifact (how many decisions
+  wait, a link to it, "Vou responder no Artifact" or "Seguir com as
+  recomendações"); do not open cards of your own for them. Do not list
+  decisions in a page without declaring them: they reach nobody.
 - Routine prompts (workspace trust, tool permissions, confirmations) are
   answered by the automation operator, not by a card.
 - Without MCP: ` + "`$OPENPOET_BIN cli call openpoet_ask_decision '{\"question\":\"…\",\"context\":\"…\",\"kind\":\"yes_no\",\"urgency\":\"today\",\"effort\":\"quick\"}'`" + `.

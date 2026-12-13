@@ -171,7 +171,7 @@ func TestDeclinedArtifactQuestionIsNotAskedAgain(t *testing.T) {
 	artifact := publishStaleArtifact(t, api, project.ID, staleQuestionsPage)
 	api.syncArtifactDecision(ctx, artifact)
 	open := sessionCards(t, api, "sess-enf", "queued", "on_desk")
-	if len(open) != 2 {
+	if len(open) != 1 {
 		t.Fatalf("open = %+v", open)
 	}
 	services, _ := api.platformApplicationServices()
@@ -180,8 +180,9 @@ func TestDeclinedArtifactQuestionIsNotAskedAgain(t *testing.T) {
 	}
 	api.syncArtifactDecision(ctx, artifact)
 	api.syncArtifactDecision(ctx, artifact)
-	after := sessionCards(t, api, "sess-enf", "queued", "on_desk")
-	if len(after) != 1 || after[0].ID == open[0].ID || after[0].DedupeKey == open[0].DedupeKey {
-		t.Fatalf("the declined question came back: %+v", after)
+	// One card per artifact: the declined card does not come back, and no
+	// other card asks its questions.
+	if after := sessionCards(t, api, "sess-enf", "queued", "on_desk"); len(after) != 0 {
+		t.Fatalf("the declined artifact card came back: %+v", after)
 	}
 }

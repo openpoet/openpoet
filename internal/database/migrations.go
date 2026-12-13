@@ -119,6 +119,7 @@ var migrations = []Migration{
 	{Version: 99, Description: "browser profiles in extension mode name the browser profile directory the extension lives in (browser_profiles.profile_dir_name), since a browser can hold the extension in several profiles", Up: migrateV99},
 	{Version: 100, Description: "where a decision card comes from: the display name of each agent of an automation client (decision_agent_names, editable) and a copy of each card's origin (decision_card_origins: the client's own origin line, and the project, session, task and artifact seen last, kept when the session is gone)", Up: migrateV100},
 	{Version: 101, Description: "decision queue: a card the person deleted without answering (decision_cards.declined: a cancelled card the person declined, shown as status declined) and whether a card takes the person's own text instead of an option (decision_cards.allow_custom_answer, default 1)", Up: migrateV101},
+	{Version: 102, Description: "artifacts: the options a declared question recommends (artifact_questions.recommended_json), so one decision card per artifact can offer to follow the recommendations", Up: migrateV102},
 }
 
 // RunMigrations applies all pending migrations to the database.
@@ -3028,6 +3029,23 @@ func migrateV101(tx *sqlx.Tx) error {
 		if _, err := tx.Exec(statement); err != nil {
 			return fmt.Errorf("migrateV101 failed: %w", err)
 		}
+	}
+	return nil
+}
+
+// migrateV102 adds the options a declared question recommends. The column is
+// additive with a default, and the question queries name their columns, so
+// a binary rolled back keeps inserting and reading questions.
+func migrateV102(tx *sqlx.Tx) error {
+	var present int
+	if err := tx.Get(&present, `SELECT COUNT(*) FROM pragma_table_info('artifact_questions') WHERE name = 'recommended_json'`); err != nil {
+		return fmt.Errorf("migrateV102 failed: %w", err)
+	}
+	if present > 0 {
+		return nil
+	}
+	if _, err := tx.Exec(`ALTER TABLE artifact_questions ADD COLUMN recommended_json TEXT NOT NULL DEFAULT '[]'`); err != nil {
+		return fmt.Errorf("migrateV102 failed: %w", err)
 	}
 	return nil
 }

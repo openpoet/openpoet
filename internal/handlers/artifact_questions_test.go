@@ -13,7 +13,7 @@ import (
 const artifactQuestionsHTML = `<!doctype html><html><body><h1>Plan</h1>
 <script type="application/json" id="openpoet-questions">
 {"questions":[
- {"id":"D1","prompt":"What do we call it?","options":[{"id":"a","label":"Routine"},{"id":"b","label":"Automation"}]},
+ {"id":"D1","prompt":"What do we call it?","recommended":"a","options":[{"id":"a","label":"Routine"},{"id":"b","label":"Automation"}]},
  {"id":"NOTES","prompt":"Anything else?","type":"text"}
 ]}
 </script>

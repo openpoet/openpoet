@@ -68,7 +68,7 @@ func TestArtifactFramesAcceptsOneDocument(t *testing.T) {
 		"tabs that show and hide": `<nav><button data-tab="a">A</button><button data-tab="b">B</button></nav>
 <section id="a"><p>A</p></section><section id="b" hidden><img src="data:image/png;base64,AAAA" alt="b"></section>
 <script>document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => document.querySelectorAll('section').forEach(s => s.hidden = s.id !== b.dataset.tab));</script>`,
-		"questions block": `<script type="application/json" id="openpoet-questions">{"questions":[{"id":"D1","prompt":"Allow <iframe> embeds?","type":"single","options":[{"id":"a","label":"Yes"},{"id":"b","label":"No"}]}]}</script>`,
+		"questions block": `<script type="application/json" id="openpoet-questions">{"questions":[{"id":"D1","prompt":"Allow <iframe> embeds?","type":"single","recommended":"a","options":[{"id":"a","label":"Yes"},{"id":"b","label":"No"}]}]}</script>`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {

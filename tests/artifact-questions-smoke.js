@@ -14,8 +14,8 @@ const FREE_TEXT = 'Validate in staging first e2e-text-marker';
 
 const questions = {
   questions: [
-    { id: 'D1', prompt: 'What do we call it?', type: 'single', options: [{ id: 'a', label: 'Routine' }, { id: 'b', label: 'Automation' }] },
-    { id: 'D2', prompt: 'Which triggers ship first?', type: 'multi', comment: false, options: [{ id: 'form', label: 'Form' }, { id: 'chat', label: 'Chat' }, { id: 'cron', label: 'Schedule' }] },
+    { id: 'D1', prompt: 'What do we call it?', type: 'single', recommended: 'b', options: [{ id: 'a', label: 'Routine' }, { id: 'b', label: 'Automation' }] },
+    { id: 'D2', prompt: 'Which triggers ship first?', type: 'multi', comment: false, recommended: ['form'], options: [{ id: 'form', label: 'Form' }, { id: 'chat', label: 'Chat' }, { id: 'cron', label: 'Schedule' }] },
     { id: 'NOTES', prompt: 'Anything else?', type: 'text' },
   ],
 };

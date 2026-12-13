@@ -74,6 +74,9 @@ type ArtifactQuestion struct {
 	AllowComment bool   `db:"allow_comment" json:"comment"`
 	// Status is "open" (waits for the person), "deferred" or "decided".
 	Status string `db:"status" json:"status"`
+	// RecommendedJSON lists the ids of the recommended options ("[]" for
+	// none).
+	RecommendedJSON string `db:"recommended_json" json:"-"`
 }
 
 // ArtifactListItem is an artifact row plus the figures a listing shows.
@@ -171,10 +174,14 @@ func insertArtifactQuestions(ctx context.Context, tx *sqlx.Tx, artifactID string
 		if status == "" {
 			status = "open"
 		}
+		recommended := question.RecommendedJSON
+		if recommended == "" {
+			recommended = "[]"
+		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO artifact_questions (artifact_id, version, position, question_id, type, prompt, options_json, allow_comment, status)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			artifactID, version, position, question.QuestionID, question.Type, question.Prompt, options, question.AllowComment, status); err != nil {
+			`INSERT INTO artifact_questions (artifact_id, version, position, question_id, type, prompt, options_json, allow_comment, status, recommended_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			artifactID, version, position, question.QuestionID, question.Type, question.Prompt, options, question.AllowComment, status, recommended); err != nil {
 			return err
 		}
 	}
@@ -186,7 +193,7 @@ func insertArtifactQuestions(ctx context.Context, tx *sqlx.Tx, artifactID string
 func (d *DB) ListArtifactQuestions(ctx context.Context, artifactID string, version int) ([]ArtifactQuestion, error) {
 	questions := []ArtifactQuestion{}
 	err := d.SelectContext(ctx, &questions,
-		`SELECT artifact_id, version, position, question_id, type, prompt, options_json, allow_comment, status
+		`SELECT artifact_id, version, position, question_id, type, prompt, options_json, allow_comment, status, recommended_json
 		 FROM artifact_questions WHERE artifact_id = ? AND version = ? ORDER BY position`, artifactID, version)
 	return questions, err
 }
