@@ -23,7 +23,8 @@ authorizes only what the card asked.
 | `authorizes` | What the answer authorizes, and nothing beyond it. |
 | `link` / `artifact_id` / `read_minutes` | What to read. `read` cards need a `link` or an `artifact_id`. |
 | `front`, `agent`, `project_id`, `origin_ref` | Labels and the source of the question, for example `task:12`, `session:<id>` or the connector's own reference. |
-| `dedupe_key` | An open card of the same owner with the same key is returned instead of a new one. A new urgency, deadline, context or blocked value is applied to it. |
+| `dedupe_key` | An open card of the same owner with the same key is returned instead of a new one. A new urgency, deadline, context or blocked value is applied to it. A key whose card the person deleted (`declined`) is refused with `decision_declined`: the same question is not asked again on its own. |
+| `allow_custom_answer` | Default `true`: on every kind (`yes_no` and `choice` included) the person may answer in their own words instead of an option; that answer has `text` and no `option_id`. Send `false` only for a strict choice; an `open` card always takes text. |
 
 Cards are numbered `D-1`, `D-2`, ... by OpenPoet. A number used by another
 system belongs in `origin_ref`.
@@ -89,7 +90,7 @@ not executed again) and a `dedupe_key` (the same open card is returned).
 ## Events
 
 Every change appends an event to the outbox: `decision.created`, `.updated`,
-`.presented`, `.snoozed`, `.answered`, `.complemented`, `.cancelled`,
+`.presented`, `.snoozed`, `.answered`, `.complemented`, `.cancelled`, `.declined`,
 `.context_requested`, `.context_received`, `.context_returned` and
 `.skipped`. The
 payload carries `card_id`, `ref`, `owner {type, id, agent}`, `question`,
@@ -99,6 +100,19 @@ payload carries `card_id`, `ref`, `owner {type, id, agent}`, `question`,
 answered_by, created_at}`, `authorizes` and `context`. A context request
 is never a `decision.answered`: a connector that only follows
 `decision.answered` sees nothing new, and the card it asked stays open.
+
+`decision.declined` means the person deleted the card from the queue without
+answering ("Excluir card", in the app or the web), on a card of any owner. It
+adds `status: "declined"`, `reason` ("excluído pelo usuário no app" or "na
+web"), `channel`, `message` ("Card excluído pelo usuário: ele optou por não
+responder."), `authorizes_nothing: true` and `ask_again: false`. It is not an
+answer, not a cancellation by the owner, and authorizes nothing; the owner
+goes on without it and does not ask the same question again on its own. The
+card stays in the table (`status` `cancelled` with `declined` = 1) and is read
+and listed as `declined` (`?status=declined`); `cancelled` lists only the
+cards their owner withdrew. Only the person declines
+(`POST /api/decisions/{ref}/decline {version?}`); an owner withdraws its own
+card with `decisions.cancel`.
 
 A connector follows only its decisions with the event type prefix filter:
 
@@ -202,7 +216,12 @@ Agent sessions use the MCP tools `ask_decision`, `list_decisions`,
 `get_decision`, `update_decision` and `cancel_decision`. When a card owned by
 a session is answered, OpenPoet types one line with the answer into the
 session. Answering a card made from the session's pending question answers
-that question in the session.
+that question in the session. A declined card is typed in the same way, as
+`[OpenPoet decision D-N declined] Card excluído pelo usuário: ele optou por
+não responder.`, and a declined card made from the session's pending question
+answers that question with the same words. A session's pending question that
+takes no text (a plain menu) becomes a strict choice (`allow_custom_answer`
+false).
 
 The operator escalates a routine prompt that only the owner can answer:
 
@@ -234,7 +253,9 @@ adapts to it (`internal/deciqueue`, `internal/handlers/deciqueue_client.go`).
   sent). The relay sees only encrypted messages.
 - Sync: every connection sends each card and its changes (`card`,
   `card_gone`) and the queue, and applies the app's actions through the
-  decision service with channel `app`. Actions carry an `op_id`; the
+  decision service with channel `app`. `decline` ("Excluir card") closes the
+  card as `declined` and sends `card_gone` with reason `declined: …`; every
+  card carries `custom_answer` (OpenPoet's `allow_custom_answer`). Actions carry an `op_id`; the
   `dq_ops` ledger returns the first result to a retry instead of acting twice.
 - Artifacts: a card about an artifact carries a `protected` link. The app
   asks for it with `open_link` and gets `/o/<ticket>`: the artifact,

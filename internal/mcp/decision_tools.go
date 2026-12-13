@@ -79,6 +79,9 @@ func executeDecisionTool(client *APIClient, name string, params map[string]inter
 				payload[key] = value
 			}
 		}
+		if allow, ok := params["allow_custom_answer"].(bool); ok {
+			payload["allow_custom_answer"] = allow
+		}
 		if recommended := params["recommended"]; recommended != nil {
 			payload["recommended"] = fmt.Sprint(recommended)
 		}
@@ -249,6 +252,9 @@ func formatDecisionCard(card decisionCardToolView) string {
 	}
 	if card.Status == "cancelled" {
 		fmt.Fprintf(&sb, "Withdrawn: %s\n", card.CancelReason)
+	}
+	if card.Status == "declined" {
+		sb.WriteString("Declined: Card excluído pelo usuário: ele optou por não responder. Not an answer, authorizes nothing; do not ask the same question again on your own.\n")
 	}
 	if request := card.ContextRequest; request != nil {
 		fmt.Fprintf(&sb, "Context request #%d (%s): %q", request.Count, request.RequestedAt, request.Text)

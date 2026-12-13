@@ -118,6 +118,7 @@ var migrations = []Migration{
 	{Version: 98, Description: "browser profiles shared by every project on the same host (browser_profiles.shared), and a per-project default profile also served as the plain playwright MCP server (project_browser_settings)", Up: migrateV98},
 	{Version: 99, Description: "browser profiles in extension mode name the browser profile directory the extension lives in (browser_profiles.profile_dir_name), since a browser can hold the extension in several profiles", Up: migrateV99},
 	{Version: 100, Description: "where a decision card comes from: the display name of each agent of an automation client (decision_agent_names, editable) and a copy of each card's origin (decision_card_origins: the client's own origin line, and the project, session, task and artifact seen last, kept when the session is gone)", Up: migrateV100},
+	{Version: 101, Description: "decision queue: a card the person deleted without answering (decision_cards.declined: a cancelled card the person declined, shown as status declined) and whether a card takes the person's own text instead of an option (decision_cards.allow_custom_answer, default 1)", Up: migrateV101},
 }
 
 // RunMigrations applies all pending migrations to the database.
@@ -3008,6 +3009,24 @@ func migrateV100(tx *sqlx.Tx) error {
 	for _, statement := range statements {
 		if _, err := tx.Exec(statement); err != nil {
 			return fmt.Errorf("migrateV100 failed: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV101 adds two columns to decision_cards. declined marks a card the
+// person deleted without answering: it stays status 'cancelled' in the table
+// (the CHECK on status would need a rebuild, and dropping the table cascades
+// to the answers) and is shown as status declined. allow_custom_answer is 0
+// only for a strict choice; every existing card takes free text. The card
+// queries name their columns, so an older binary keeps working.
+func migrateV101(tx *sqlx.Tx) error {
+	for _, statement := range []string{
+		`ALTER TABLE decision_cards ADD COLUMN declined INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE decision_cards ADD COLUMN allow_custom_answer INTEGER NOT NULL DEFAULT 1`,
+	} {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("migrateV101 failed: %w", err)
 		}
 	}
 	return nil

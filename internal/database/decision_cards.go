@@ -75,6 +75,11 @@ type DecisionCard struct {
 	SkippedAt sql.NullTime `db:"skipped_at"`
 	SkipHold  int          `db:"skip_hold"`
 	Important bool         `db:"important"`
+	// Declined marks a cancelled card the person deleted without answering.
+	Declined bool `db:"declined"`
+	// AllowCustomAnswer: the person may answer with their own text instead
+	// of an option (false only for a strict choice).
+	AllowCustomAnswer bool `db:"allow_custom_answer"`
 }
 
 // AwaitingContext reports whether the card waits for the context the person
@@ -117,7 +122,7 @@ const decisionCardColumns = `id, number, owner_type, owner_id, owner_agent, proj
 	presented_at, presented_via, cancel_reason, version, created_by, created_at, updated_at, closed_at,
 	context_request, context_request_from_audio, context_request_channel, context_requested_by, context_requested_at,
 	context_request_count, context_delivery, context_received_at, context_return_by, context_reply, context_returned_at,
-	context_return_reason, context_requestable, skip_count, skipped_at, skip_hold, important`
+	context_return_reason, context_requestable, skip_count, skipped_at, skip_hold, important, declined, allow_custom_answer`
 
 // DecisionQueueOrder is the queue order: urgency, then due date (earliest
 // first, none last), then the effort of answering (quick first), then the
@@ -208,7 +213,7 @@ func (t *DecisionTx) InsertCard(ctx context.Context, card *DecisionCard) error {
 		:presented_at, :presented_via, :cancel_reason, :version, :created_by, :created_at, :updated_at, :closed_at,
 		:context_request, :context_request_from_audio, :context_request_channel, :context_requested_by, :context_requested_at,
 		:context_request_count, :context_delivery, :context_received_at, :context_return_by, :context_reply, :context_returned_at,
-		:context_return_reason, :context_requestable, :skip_count, :skipped_at, :skip_hold, :important)`, card)
+		:context_return_reason, :context_requestable, :skip_count, :skipped_at, :skip_hold, :important, :declined, :allow_custom_answer)`, card)
 	return err
 }
 
@@ -229,7 +234,8 @@ func (t *DecisionTx) UpdateCard(ctx context.Context, card *DecisionCard, previou
 		context_return_by = :context_return_by, context_reply = :context_reply,
 		context_returned_at = :context_returned_at, context_return_reason = :context_return_reason,
 		context_requestable = :context_requestable, skip_count = :skip_count, skipped_at = :skipped_at,
-		skip_hold = :skip_hold, important = :important
+		skip_hold = :skip_hold, important = :important, declined = :declined,
+		allow_custom_answer = :allow_custom_answer
 		WHERE id = :id AND version = :previous_version`, struct {
 		*DecisionCard
 		PreviousVersion int64 `db:"previous_version"`
@@ -257,6 +263,13 @@ func (t *DecisionTx) GetCardByNumber(ctx context.Context, number int64) (*Decisi
 func (t *DecisionTx) GetOpenCardByDedupe(ctx context.Context, ownerType, ownerID, dedupeKey string) (*DecisionCard, error) {
 	return getDecisionCard(ctx, t.tx, `owner_type = ? AND owner_id = ? AND dedupe_key = ?
 		AND status IN ('queued', 'on_desk', 'snoozed')`, ownerType, ownerID, dedupeKey)
+}
+
+// GetDeclinedCardByDedupe returns a card of an owner with a dedupe key that
+// the person deleted without answering.
+func (t *DecisionTx) GetDeclinedCardByDedupe(ctx context.Context, ownerType, ownerID, dedupeKey string) (*DecisionCard, error) {
+	return getDecisionCard(ctx, t.tx, `owner_type = ? AND owner_id = ? AND dedupe_key = ?
+		AND status = 'cancelled' AND declined = 1`, ownerType, ownerID, dedupeKey)
 }
 
 func (t *DecisionTx) DeskCard(ctx context.Context) (*DecisionCard, error) {
@@ -449,12 +462,21 @@ func listDecisionCards(ctx context.Context, q sqlx.QueryerContext, filter Decisi
 	clauses := []string{"1 = 1"}
 	args := []any{}
 	if len(filter.Statuses) > 0 {
-		marks := make([]string, len(filter.Statuses))
-		for i, status := range filter.Statuses {
-			marks[i] = "?"
-			args = append(args, status)
+		// declined is a cancelled card the person deleted; cancelled alone
+		// is a card its owner withdrew.
+		var parts []string
+		for _, status := range filter.Statuses {
+			switch status {
+			case "declined":
+				parts = append(parts, "(status = 'cancelled' AND declined = 1)")
+			case "cancelled":
+				parts = append(parts, "(status = 'cancelled' AND declined = 0)")
+			default:
+				parts = append(parts, "status = ?")
+				args = append(args, status)
+			}
 		}
-		clauses = append(clauses, "status IN ("+strings.Join(marks, ", ")+")")
+		clauses = append(clauses, "("+strings.Join(parts, " OR ")+")")
 	}
 	for _, field := range []struct{ column, value string }{
 		{"owner_type", filter.OwnerType}, {"owner_id", filter.OwnerID}, {"owner_agent", filter.OwnerAgent},

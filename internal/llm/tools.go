@@ -537,7 +537,9 @@ func AllToolDefs() []ToolDef {
 				"The answer comes back to this session as a message starting with \"[OpenPoet decision D-N answered]\" while it runs; if this session was stopped, read it with get_decision. " +
 				"The answer authorizes only what the card asked (say it in authorizes), nothing more. Use urgency now only when the deadline is within 24 hours or work is blocked (blocked). " +
 				"Calling it again with the same dedupe_key while the card is open does not create a second card: it updates urgency, deadline, context or blocked. " +
-				"The person may ask for more context instead of deciding: a message starting with \"[OpenPoet decision D-N needs context]\". That is NOT an answer and authorizes nothing: acknowledge it with update_decision received=true (otherwise the card comes back in 30 minutes), then bring what is missing with update_decision (context, link, artifact_id, context_reply), which sends the card back to the queue.",
+				"The person may ask for more context instead of deciding: a message starting with \"[OpenPoet decision D-N needs context]\". That is NOT an answer and authorizes nothing: acknowledge it with update_decision received=true (otherwise the card comes back in 30 minutes), then bring what is missing with update_decision (context, link, artifact_id, context_reply), which sends the card back to the queue. " +
+				"Every card lets the person answer in their own words instead of an option (the answer then has text and no option): set allow_custom_answer=false only for a strict choice. " +
+				"The person may also delete the card without answering: a message starting with \"[OpenPoet decision D-N declined]\" (\"Card excluído pelo usuário: ele optou por não responder.\"). It is NOT an answer, NOT your cancellation, and authorizes nothing: go on without it and do not ask the same question again on your own (the same dedupe_key is refused).",
 			InputSchema: ToolDefinitionInput{
 				Type: "object",
 				Properties: map[string]ToolPropertySchema{
@@ -552,16 +554,17 @@ func AllToolDefs() []ToolDef {
 						},
 						Required: []string{"label"},
 					}},
-					"recommended": {Type: "string", Description: "The option you recommend: its position 1..n"},
-					"urgency":     {Type: "string", Description: "now (deadline within 24h or blocked work; takes the desk), today, week or whenever", Enum: []string{"now", "today", "week", "whenever"}},
-					"effort":      {Type: "string", Description: "Effort of answering: quick, medium or long", Enum: []string{"quick", "medium", "long"}},
-					"deadline":    {Type: "string", Description: "ISO 8601 date-time with time zone, e.g. 2026-12-10T18:00:00-03:00"},
-					"blocked":     {Type: "string", Description: "What is blocked until the answer"},
-					"authorizes":  {Type: "string", Description: "What the answer authorizes, and nothing beyond it"},
-					"link":        {Type: "string", Description: "Document to read (http(s) URL or /app/ path); required for read unless artifact_id is set"},
-					"artifact_id": {Type: "string", Description: "OpenPoet artifact to read instead of a link"},
-					"front":       {Type: "string", Description: "Front or subject the card belongs to (defaults to nothing; the project is taken from this session)"},
-					"dedupe_key":  {Type: "string", Description: "Stable key of this question, so asking again updates the open card"},
+					"recommended":         {Type: "string", Description: "The option you recommend: its position 1..n"},
+					"urgency":             {Type: "string", Description: "now (deadline within 24h or blocked work; takes the desk), today, week or whenever", Enum: []string{"now", "today", "week", "whenever"}},
+					"effort":              {Type: "string", Description: "Effort of answering: quick, medium or long", Enum: []string{"quick", "medium", "long"}},
+					"deadline":            {Type: "string", Description: "ISO 8601 date-time with time zone, e.g. 2026-12-10T18:00:00-03:00"},
+					"blocked":             {Type: "string", Description: "What is blocked until the answer"},
+					"authorizes":          {Type: "string", Description: "What the answer authorizes, and nothing beyond it"},
+					"link":                {Type: "string", Description: "Document to read (http(s) URL or /app/ path); required for read unless artifact_id is set"},
+					"artifact_id":         {Type: "string", Description: "OpenPoet artifact to read instead of a link"},
+					"front":               {Type: "string", Description: "Front or subject the card belongs to (defaults to nothing; the project is taken from this session)"},
+					"dedupe_key":          {Type: "string", Description: "Stable key of this question, so asking again updates the open card"},
+					"allow_custom_answer": {Type: "boolean", Description: "Default true: the person may answer with their own text instead of an option. false only for a strict choice"},
 				},
 				Required: []string{"question", "context", "kind", "urgency", "effort"},
 			},
@@ -573,7 +576,7 @@ func AllToolDefs() []ToolDef {
 			InputSchema: ToolDefinitionInput{
 				Type: "object",
 				Properties: map[string]ToolPropertySchema{
-					"status": {Type: "string", Description: "open (default), queued, on_desk, snoozed, answered, cancelled; comma-separated for several"},
+					"status": {Type: "string", Description: "open (default), queued, on_desk, snoozed, answered, cancelled, declined (deleted by the person without answering); comma-separated for several"},
 				},
 			},
 			Context: ToolContextSession,

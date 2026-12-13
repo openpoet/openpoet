@@ -160,9 +160,10 @@ func validateUIActionManifest(t *testing.T, manifest uiActionManifest) (map[stri
 	// approving the code the DeciQueue app shows; 9 with connecting to and
 	// disconnecting from the DeciQueue app by the link it shows (contract v1);
 	// 6 once the three dq/1 routes were retired; 7 with naming the agents
-	// that ask on decision cards.
-	if implemented != 153 || internal != 7 {
-		t.Errorf("manifest convergence = %d implemented/%d internal, want 153/7", implemented, internal)
+	// that ask on decision cards; 8 with the person deleting a card from the
+	// queue without answering (decline: only the person, never a client).
+	if implemented != 153 || internal != 8 {
+		t.Errorf("manifest convergence = %d implemented/%d internal, want 153/8", implemented, internal)
 	}
 	allowlist := make(map[string]struct{}, len(manifest.Allowlist))
 	for _, item := range manifest.Allowlist {

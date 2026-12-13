@@ -91,6 +91,8 @@ type decisionCreateRequest struct {
 	ProjectID   int64                             `json:"project_id,omitempty"`
 	OriginRef   string                            `json:"origin_ref,omitempty"`
 	DedupeKey   string                            `json:"dedupe_key,omitempty"`
+	// AllowCustomAnswer is true when absent: only false makes a strict choice.
+	AllowCustomAnswer *bool `json:"allow_custom_answer,omitempty"`
 }
 
 // rawText reads a JSON string or number as text ("2" or 2).
@@ -153,7 +155,7 @@ func (a *API) CreateDecision(w http.ResponseWriter, r *http.Request) {
 		Kind: input.Kind, Options: input.Options, Recommended: rawText(input.Recommended), Link: input.Link,
 		ArtifactID: input.ArtifactID, ReadMinutes: input.ReadMinutes, Urgency: input.Urgency, Effort: input.Effort,
 		DueAt: deadline, Blocks: input.Blocked, Authorizes: input.Authorizes, OriginRef: input.OriginRef,
-		DedupeKey: input.DedupeKey, Source: source, Authorization: authorization,
+		DedupeKey: input.DedupeKey, Source: source, AllowCustomAnswer: input.AllowCustomAnswer, Authorization: authorization,
 	})
 	if err != nil {
 		respondApplicationError(w, err)
@@ -167,7 +169,7 @@ func (a *API) CreateDecision(w http.ResponseWriter, r *http.Request) {
 }
 
 // ListDecisions handles GET /api/decisions. A session sees its own cards;
-// the user sees every card. ?status=open|queued|on_desk|snoozed|answered|cancelled
+// the user sees every card. ?status=open|queued|on_desk|snoozed|answered|cancelled|declined
 // (repeatable or comma-separated), ?effort=quick, ?limit=N.
 func (a *API) ListDecisions(w http.ResponseWriter, r *http.Request) {
 	service, ok := a.decisionService(w)
@@ -279,6 +281,33 @@ func (a *API) CancelDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	card, err := service.Cancel(platformUIContext(r), application.CancelDecisionCommand{
 		Ref: application.ParseDecisionRef(chi.URLParam(r, "ref")), Reason: input.Reason, Authorization: platformUIAuthorization(r),
+	})
+	if err != nil {
+		respondApplicationError(w, err)
+		return
+	}
+	respondJSON(w, http.StatusOK, card)
+}
+
+// DeclineDecision handles POST /api/decisions/{ref}/decline {version?}: the
+// person deletes a card from the queue without answering it.
+func (a *API) DeclineDecision(w http.ResponseWriter, r *http.Request) {
+	service, ok := a.decisionService(w)
+	if !ok {
+		return
+	}
+	var input struct {
+		Version *int64 `json:"version,omitempty"`
+	}
+	if !decodeDecisionRequest(w, r, &input) {
+		return
+	}
+	authorization := platformUIAuthorization(r)
+	if !requireDecisionHuman(w, authorization) {
+		return
+	}
+	card, err := service.Decline(platformUIContext(r), application.DeclineDecisionCommand{
+		Ref: application.ParseDecisionRef(chi.URLParam(r, "ref")), ExpectedVersion: input.Version, Channel: "web", Authorization: authorization,
 	})
 	if err != nil {
 		respondApplicationError(w, err)

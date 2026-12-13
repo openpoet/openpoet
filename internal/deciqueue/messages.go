@@ -63,31 +63,34 @@ type CardAnswer struct {
 
 // Card is contract §4.2.
 type Card struct {
-	ID                string          `json:"id"`
-	Ref               string          `json:"ref"`
-	Owner             string          `json:"owner,omitempty"`
-	Front             string          `json:"front,omitempty"`
-	Question          string          `json:"question"`
-	Context           string          `json:"context,omitempty"`
-	Kind              string          `json:"kind"`
-	Options           []CardOption    `json:"options"`
-	Link              *CardLink       `json:"link,omitempty"`
-	Urgency           string          `json:"urgency"`
-	Effort            string          `json:"effort"`
-	DueAt             *time.Time      `json:"due_at,omitempty"`
-	Overdue           bool            `json:"overdue"`
-	Blocks            string          `json:"blocks,omitempty"`
-	Authorizes        string          `json:"authorizes,omitempty"`
-	Important         bool            `json:"important"`
-	Skipped           bool            `json:"skipped"`
-	Status            string          `json:"status"`
-	SnoozedUntil      *time.Time      `json:"snoozed_until,omitempty"`
-	CanRequestContext bool            `json:"can_request_context"`
-	ContextRequest    *ContextRequest `json:"context_request,omitempty"`
-	ComplementUntil   *time.Time      `json:"complement_until,omitempty"`
-	Answers           []CardAnswer    `json:"answers"`
-	Origin            *CardOrigin     `json:"origin,omitempty"`
-	Version           int64           `json:"version"`
+	ID                string       `json:"id"`
+	Ref               string       `json:"ref"`
+	Owner             string       `json:"owner,omitempty"`
+	Front             string       `json:"front,omitempty"`
+	Question          string       `json:"question"`
+	Context           string       `json:"context,omitempty"`
+	Kind              string       `json:"kind"`
+	Options           []CardOption `json:"options"`
+	Link              *CardLink    `json:"link,omitempty"`
+	Urgency           string       `json:"urgency"`
+	Effort            string       `json:"effort"`
+	DueAt             *time.Time   `json:"due_at,omitempty"`
+	Overdue           bool         `json:"overdue"`
+	Blocks            string       `json:"blocks,omitempty"`
+	Authorizes        string       `json:"authorizes,omitempty"`
+	Important         bool         `json:"important"`
+	Skipped           bool         `json:"skipped"`
+	Status            string       `json:"status"`
+	SnoozedUntil      *time.Time   `json:"snoozed_until,omitempty"`
+	CanRequestContext bool         `json:"can_request_context"`
+	// CustomAnswer: the person may answer with their own text instead of an
+	// option (absent means true in the contract; OpenPoet always sends it).
+	CustomAnswer    bool            `json:"custom_answer"`
+	ContextRequest  *ContextRequest `json:"context_request,omitempty"`
+	ComplementUntil *time.Time      `json:"complement_until,omitempty"`
+	Answers         []CardAnswer    `json:"answers"`
+	Origin          *CardOrigin     `json:"origin,omitempty"`
+	Version         int64           `json:"version"`
 }
 
 // CardOrigin is where a card comes from (§4.2), filled by the client from its

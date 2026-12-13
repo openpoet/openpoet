@@ -38,6 +38,16 @@ const (
 	DecisionEventContextReceived  = "decision.context_received"
 	DecisionEventContextReturned  = "decision.context_returned"
 	DecisionEventSkipped          = "decision.skipped"
+	// DecisionEventDeclined: the person deleted the card without answering.
+	// It is not an answer, not a withdrawal by the owner, and authorizes
+	// nothing.
+	DecisionEventDeclined = "decision.declined"
+
+	// DecisionStatusDeclined is the status shown for a declined card (stored
+	// as cancelled with declined = 1).
+	DecisionStatusDeclined = "declined"
+	// DecisionDeclinedMessage is what the owner is told.
+	DecisionDeclinedMessage = "Card excluído pelo usuário: ele optou por não responder."
 
 	decisionAggregateType = "decision_card"
 
@@ -211,40 +221,43 @@ type DecisionAnswerView struct {
 }
 
 type DecisionCardView struct {
-	ID           string               `json:"id"`
-	Number       int64                `json:"number"`
-	Ref          string               `json:"ref"`
-	Owner        DecisionOwner        `json:"owner"`
-	ProjectID    *int64               `json:"project_id,omitempty"`
-	Front        string               `json:"front"`
-	Question     string               `json:"question"`
-	Context      string               `json:"context"`
-	Kind         string               `json:"kind"`
-	Options      []DecisionOption     `json:"options"`
-	Recommended  string               `json:"recommended,omitempty"`
-	Link         string               `json:"link,omitempty"`
-	ArtifactID   string               `json:"artifact_id,omitempty"`
-	ReadMinutes  int                  `json:"read_minutes,omitempty"`
-	Urgency      string               `json:"urgency"`
-	Effort       string               `json:"effort"`
-	DueAt        *time.Time           `json:"due_at,omitempty"`
-	Overdue      bool                 `json:"overdue"`
-	Blocks       string               `json:"blocks,omitempty"`
-	Authorizes   string               `json:"authorizes,omitempty"`
-	OriginRef    string               `json:"origin_ref,omitempty"`
-	DedupeKey    string               `json:"dedupe_key,omitempty"`
-	Source       string               `json:"source,omitempty"`
-	Status       string               `json:"status"`
-	SnoozedUntil *time.Time           `json:"snoozed_until,omitempty"`
-	PresentedAt  *time.Time           `json:"presented_at,omitempty"`
-	PresentedVia string               `json:"presented_via,omitempty"`
-	CancelReason string               `json:"cancel_reason,omitempty"`
-	Version      int64                `json:"version"`
-	CreatedBy    string               `json:"created_by,omitempty"`
-	CreatedAt    time.Time            `json:"created_at"`
-	UpdatedAt    time.Time            `json:"updated_at"`
-	ClosedAt     *time.Time           `json:"closed_at,omitempty"`
-	Answers      []DecisionAnswerView `json:"answers,omitempty"`
+	ID           string           `json:"id"`
+	Number       int64            `json:"number"`
+	Ref          string           `json:"ref"`
+	Owner        DecisionOwner    `json:"owner"`
+	ProjectID    *int64           `json:"project_id,omitempty"`
+	Front        string           `json:"front"`
+	Question     string           `json:"question"`
+	Context      string           `json:"context"`
+	Kind         string           `json:"kind"`
+	Options      []DecisionOption `json:"options"`
+	Recommended  string           `json:"recommended,omitempty"`
+	Link         string           `json:"link,omitempty"`
+	ArtifactID   string           `json:"artifact_id,omitempty"`
+	ReadMinutes  int              `json:"read_minutes,omitempty"`
+	Urgency      string           `json:"urgency"`
+	Effort       string           `json:"effort"`
+	DueAt        *time.Time       `json:"due_at,omitempty"`
+	Overdue      bool             `json:"overdue"`
+	Blocks       string           `json:"blocks,omitempty"`
+	Authorizes   string           `json:"authorizes,omitempty"`
+	OriginRef    string           `json:"origin_ref,omitempty"`
+	DedupeKey    string           `json:"dedupe_key,omitempty"`
+	Source       string           `json:"source,omitempty"`
+	Status       string           `json:"status"`
+	SnoozedUntil *time.Time       `json:"snoozed_until,omitempty"`
+	PresentedAt  *time.Time       `json:"presented_at,omitempty"`
+	PresentedVia string           `json:"presented_via,omitempty"`
+	CancelReason string           `json:"cancel_reason,omitempty"`
+	// AllowCustomAnswer: the person may answer with their own text instead
+	// of an option. False only for a strict choice.
+	AllowCustomAnswer bool                 `json:"allow_custom_answer"`
+	Version           int64                `json:"version"`
+	CreatedBy         string               `json:"created_by,omitempty"`
+	CreatedAt         time.Time            `json:"created_at"`
+	UpdatedAt         time.Time            `json:"updated_at"`
+	ClosedAt          *time.Time           `json:"closed_at,omitempty"`
+	Answers           []DecisionAnswerView `json:"answers,omitempty"`
 	// Important is the person's star. SkipCount counts the skips; Skipped
 	// says the card was skipped in this round.
 	Important bool `json:"important"`
@@ -308,6 +321,10 @@ type CreateDecisionCommand struct {
 	// NoContextRequest hides "ask for more context" (a card whose owner
 	// cannot be asked, such as a session question that takes no text).
 	NoContextRequest bool
+	// AllowCustomAnswer, nil by default, lets the person answer with their
+	// own text instead of an option. Only an explicit false makes a strict
+	// choice (choice and yes_no cards; an open card is always text).
+	AllowCustomAnswer *bool
 	// AgentName is the name the client's platform gives the owning agent
 	// ("João"). It names the agent until a person edits the name in OpenPoet.
 	AgentName string
@@ -375,6 +392,16 @@ type UpdateDecisionCommand struct {
 	// Hold keeps a card that waits for context waiting: without it, a new
 	// context, link, artifact or reply sends the card back to the queue.
 	Hold          bool
+	Authorization ActionAuthorization
+}
+
+// DeclineDecisionCommand: the person deletes a card from the queue without
+// answering it.
+type DeclineDecisionCommand struct {
+	Ref             DecisionRef
+	ExpectedVersion *int64
+	// Channel is where the person deleted it (app, web).
+	Channel       string
 	Authorization ActionAuthorization
 }
 
@@ -490,6 +517,15 @@ func (s *DecisionService) Create(ctx context.Context, command CreateDecisionComm
 			existing, err := tx.GetOpenCardByDedupe(ctx, card.OwnerType, card.OwnerID, card.DedupeKey)
 			if err != nil {
 				return err
+			}
+			if existing == nil {
+				declined, err := tx.GetDeclinedCardByDedupe(ctx, card.OwnerType, card.OwnerID, card.DedupeKey)
+				if err != nil {
+					return err
+				}
+				if declined != nil {
+					return conflictError("decision_declined", fmt.Sprintf("the person deleted D-%d (same dedupe_key) and chose not to answer it: do not ask the same question again on your own", declined.Number))
+				}
 			}
 			if existing != nil {
 				updated, err := s.applyDedupeUpdate(ctx, tx, existing, card, command.Authorization, now, &changes)
@@ -870,6 +906,71 @@ func (s *DecisionService) cancel(ctx context.Context, command CancelDecisionComm
 	return view, nil
 }
 
+// Decline closes a card the person deleted from the queue without answering
+// it (a lost or meaningless card). Only the person can do it, on a card of
+// any owner. The card stays in the table (status cancelled, declined) and is
+// shown as status declined; the event decision.declined tells the owner the
+// person chose not to answer. It authorizes nothing, and Create refuses the
+// same owner and dedupe key afterwards.
+func (s *DecisionService) Decline(ctx context.Context, command DeclineDecisionCommand) (*DecisionCardView, error) {
+	if err := requireActionActor(command.Authorization); err != nil {
+		return nil, err
+	}
+	if command.Authorization.Actor.Type != "user" {
+		return nil, validationError("decision_human_only", "only the person can delete a card from the queue; the owner withdraws its own card with cancel")
+	}
+	channel, err := decisionChannel(command.Channel, command.Authorization)
+	if err != nil {
+		return nil, err
+	}
+	reason := "excluído pelo usuário no app"
+	if channel == "web" {
+		reason = "excluído pelo usuário na web"
+	}
+	var view *DecisionCardView
+	var changes []DecisionChange
+	err = s.store.WithDecisionTx(ctx, func(tx *database.DecisionTx) error {
+		changes = nil
+		now := database.DecisionTime(s.now())
+		card, err := loadDecisionCard(ctx, tx, command.Ref)
+		if err != nil {
+			return err
+		}
+		if err := requireDecisionOpen(card); err != nil {
+			return err
+		}
+		if command.ExpectedVersion != nil && *command.ExpectedVersion != card.Version {
+			return conflictError("decision_version_conflict", fmt.Sprintf("the card is at version %d", card.Version))
+		}
+		previous := card.Version
+		card.Status = "cancelled"
+		card.Declined = true
+		card.CancelReason = reason
+		card.ClosedAt = sql.NullTime{Time: now, Valid: true}
+		card.SnoozedUntil = sql.NullTime{}
+		card.Version++
+		card.UpdatedAt = now
+		if err := tx.UpdateCard(ctx, card, previous); err != nil {
+			return err
+		}
+		if err := s.appendEvent(ctx, tx, DecisionEventDeclined, card, command.Authorization, map[string]any{
+			"status": DecisionStatusDeclined, "reason": reason, "channel": channel, "message": DecisionDeclinedMessage,
+			"authorizes_nothing": true, "ask_again": false,
+		}); err != nil {
+			return err
+		}
+		v := decisionView(*card, nil, s.now())
+		view = &v
+		changes = append(changes, DecisionChange{Event: DecisionEventDeclined, Card: v, Authorization: command.Authorization})
+		return nil
+	})
+	if err != nil {
+		return nil, mapDecisionStoreError(err)
+	}
+	s.emit(ctx, changes)
+	return view, nil
+}
+
 // Get returns one card with its answers.
 func (s *DecisionService) Get(ctx context.Context, ref DecisionRef) (*DecisionCardView, error) {
 	if ref.empty() {
@@ -898,10 +999,10 @@ func (s *DecisionService) List(ctx context.Context, query DecisionListQuery) ([]
 		switch status = strings.TrimSpace(status); status {
 		case "open":
 			statuses = append(statuses, decisionOpenStatuses...)
-		case "queued", "on_desk", "snoozed", "answered", "cancelled":
+		case "queued", "on_desk", "snoozed", "answered", "cancelled", DecisionStatusDeclined:
 			statuses = append(statuses, status)
 		default:
-			return nil, validationError("decision_status_invalid", "status must be open, queued, on_desk, snoozed, answered or cancelled")
+			return nil, validationError("decision_status_invalid", "status must be open, queued, on_desk, snoozed, answered, cancelled or declined")
 		}
 	}
 	if len(statuses) == 0 {
@@ -1192,6 +1293,8 @@ func (s *DecisionService) Answer(ctx context.Context, command AnswerDecisionComm
 			optionID, label = option.ID, option.Label
 		} else if text == "" {
 			return validationError("decision_answer_empty", "choose an option or write an answer")
+		} else if !card.AllowCustomAnswer && len(decodeDecisionOptions(card.OptionsJSON)) > 0 {
+			return validationError("decision_custom_answer_refused", "this card is a strict choice: choose one of its options")
 		}
 		previous := card.Version
 		card.Status = "answered"
@@ -1431,6 +1534,7 @@ func (s *DecisionService) validateNewCard(command CreateDecisionCommand) (*datab
 		ArtifactID: artifactID, ReadMinutes: command.ReadMinutes, Urgency: urgency, Effort: effort, DueAt: due,
 		Blocks: blocks, Authorizes: authorizes, OriginRef: originRef, DedupeKey: dedupeKey, Source: source,
 		ContextRequestable: !command.NoContextRequest && owner.Type != DecisionOwnerUser,
+		AllowCustomAnswer:  command.AllowCustomAnswer == nil || *command.AllowCustomAnswer || kind == "open",
 	}
 	if command.ProjectID != nil && *command.ProjectID > 0 {
 		card.ProjectID = sql.NullInt64{Int64: *command.ProjectID, Valid: true}
@@ -1710,6 +1814,10 @@ func decisionView(card database.DecisionCard, answers []database.DecisionCardAns
 		view.Overdue = card.DueAt.Time.Before(now)
 	}
 	view.Important = card.Important
+	view.AllowCustomAnswer = card.AllowCustomAnswer || card.Kind == "open"
+	if card.Status == "cancelled" && card.Declined {
+		view.Status = DecisionStatusDeclined
+	}
 	view.SkipCount = card.SkipCount
 	view.Skipped = card.SkippedAt.Valid && card.Status == "queued"
 	open := card.Status == "queued" || card.Status == "on_desk" || card.Status == "snoozed"

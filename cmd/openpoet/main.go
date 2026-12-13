@@ -1120,6 +1120,7 @@ func main() {
 		r.Get("/decisions/{ref}", api.GetDecision)
 		r.Patch("/decisions/{ref}", api.UpdateDecision)
 		r.Post("/decisions/{ref}/cancel", api.CancelDecision)
+		r.Post("/decisions/{ref}/decline", api.DeclineDecision)
 		r.Post("/decisions/{ref}/open", api.OpenDecision)
 		r.Post("/decisions/{ref}/snooze", api.SnoozeDecision)
 		r.Post("/decisions/{ref}/answer", api.AnswerDecision)

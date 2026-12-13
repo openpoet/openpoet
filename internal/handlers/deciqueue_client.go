@@ -66,7 +66,7 @@ func dqErrorOf(err error) (int, string, string) {
 	return http.StatusInternalServerError, "internal", "internal error"
 }
 
-var deciqueueActions = []string{"answer", "complement", "request_context", "snooze", "skip", "mark", "open", "open_link", "presented"}
+var deciqueueActions = []string{"answer", "complement", "request_context", "snooze", "skip", "mark", "open", "open_link", "presented", "decline"}
 
 type deciqueueState struct {
 	mu    sync.Mutex
@@ -375,7 +375,8 @@ func (a *API) deciqueueCardOf(ctx context.Context, view application.DecisionCard
 		Urgency: view.Urgency, Effort: view.Effort, DueAt: view.DueAt, Overdue: view.Overdue,
 		Blocks: view.Blocks, Authorizes: view.Authorizes, Important: view.Important, Skipped: view.Skipped,
 		Status: deciqueueStatus(view), SnoozedUntil: view.SnoozedUntil, CanRequestContext: view.ContextRequestable,
-		Answers: make([]deciqueue.CardAnswer, 0, len(view.Answers)), Version: view.Version,
+		CustomAnswer: view.AllowCustomAnswer,
+		Answers:      make([]deciqueue.CardAnswer, 0, len(view.Answers)), Version: view.Version,
 	}
 	// Who asks, as a name: the agent, else the project. Never an id (the
 	// session's id used to show here).
@@ -608,6 +609,12 @@ func (s *deciqueueSync) apply(ctx context.Context, action deciqueue.Action) (dec
 		if err == nil && desk != nil {
 			view = desk.Card
 		}
+	case "decline":
+		// "Excluir card": out of the queue for good, without an answer.
+		if r, internal, stop := need(); stop {
+			return r, internal
+		}
+		view, err = service.Decline(ctx, application.DeclineDecisionCommand{Ref: ref, ExpectedVersion: action.Version, Channel: deciqueueChannel, Authorization: auth})
 	case "open_link":
 		if r, internal, stop := need(); stop {
 			return r, internal

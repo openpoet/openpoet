@@ -151,6 +151,13 @@ func (a *API) syncArtifactDecision(ctx context.Context, artifact application.Art
 		if err == nil && decisionArtifactAnsweredFor(answered, origin) {
 			continue
 		}
+		// The person deleted this question's card without answering: it is
+		// not asked again (decisions.create would refuse it anyway).
+		if declined, err := decisions.List(ctx, application.DecisionListQuery{
+			OwnerType: owner.Type, OwnerID: owner.ID, DedupeKey: key, Statuses: []string{application.DecisionStatusDeclined}, Limit: 1,
+		}); err == nil && len(declined) > 0 {
+			continue
+		}
 		command := decisionArtifactCard(artifact, q, projectName)
 		command.Owner, command.OriginRef, command.DedupeKey = owner, origin, key
 		command.Authorization = system

@@ -18,8 +18,8 @@ import (
 
 const (
 	decisionCardTargetDescription = `{} (the card is named in the payload: "ref" is its id or "D-N")`
-	decisionCardNotes             = "A card is {id, number, ref:\"D-N\", owner{type,id,agent}, front, question, context, kind, options[{id,label,consequence}], recommended, link, artifact_id, read_minutes, urgency, effort, due_at, overdue, blocks, authorizes, origin_ref, dedupe_key, source, status (queued|on_desk|snoozed|answered|cancelled), version, answers[...], important, skip_count, skipped, context_requestable, awaiting_context, context_request{text, from_audio, channel, requested_by, requested_at, count, delivery, received_at, return_by, reply, returned_at, return_reason}}. "
-	decisionEventsNotes           = "Changes are published as events decision.created|updated|presented|snoozed|answered|complemented|cancelled|context_requested|context_received|context_returned|skipped (aggregate decision_card); filter /events with ?filter=decision. and match payload.owner. Only decision.answered is an answer: decision.context_requested means the person did NOT decide and needs context (acknowledge with decisions.update received=true, then bring it with decisions.update context/link/artifact_id/context_reply)."
+	decisionCardNotes             = "A card is {id, number, ref:\"D-N\", owner{type,id,agent}, front, question, context, kind, options[{id,label,consequence}], recommended, link, artifact_id, read_minutes, urgency, effort, due_at, overdue, blocks, authorizes, origin_ref, dedupe_key, source, status (queued|on_desk|snoozed|answered|cancelled|declined), allow_custom_answer, version, answers[...], important, skip_count, skipped, context_requestable, awaiting_context, context_request{text, from_audio, channel, requested_by, requested_at, count, delivery, received_at, return_by, reply, returned_at, return_reason}}. "
+	decisionEventsNotes           = "Changes are published as events decision.created|updated|presented|snoozed|answered|complemented|cancelled|declined|context_requested|context_received|context_returned|skipped (aggregate decision_card); filter /events with ?filter=decision. and match payload.owner. Only decision.answered is an answer (an answer may carry text and no option_id: the person's own words, never option 1). decision.declined means the person deleted the card and chose not to answer (payload.message): it is not an answer, not your cancellation, authorizes nothing, and the same question must not be asked again automatically (the same dedupe_key is refused). decision.context_requested means the person did NOT decide and needs context (acknowledge with decisions.update received=true, then bring it with decisions.update context/link/artifact_id/context_reply)."
 	maxDecisionAutomationPayload  = 32 << 10
 )
 
@@ -51,26 +51,27 @@ type decisionOptionPayload struct {
 }
 
 type decisionCreatePayload struct {
-	Agent       string                  `json:"agent,omitempty" doc:"slug of the agent that owns the card (the client stays the owner)"`
-	AgentName   string                  `json:"agent_name,omitempty" doc:"the agent's display name from the client's platform (e.g. João, up to 60); names the agent on every card until a person edits it in OpenPoet"`
-	OriginLabel string                  `json:"origin_label,omitempty" doc:"an origin line the client's platform derives, such as its own task (up to 120); shown with the card's origin, never the asker's free text"`
-	Front       string                  `json:"front,omitempty" doc:"front / project the card belongs to (up to 80)"`
-	Question    string                  `json:"question" doc:"ONE short question (up to 200 characters)"`
-	Context     string                  `json:"context" doc:"self-contained context, 40 to 700 characters"`
-	Kind        string                  `json:"kind" doc:"choice|yes_no|open|read (or escolha|sim_nao|aberta|leitura)"`
-	Options     []decisionOptionPayload `json:"options,omitempty" doc:"2 to 5 options; required for choice, default Sim/Não for yes_no"`
-	Recommended flexibleText            `json:"recommended,omitempty" doc:"recommended option: its id or its position 1..n"`
-	Urgency     string                  `json:"urgency" doc:"now|today|week|whenever (or agora|hoje|semana|quando_der); now needs a deadline within 24h or blocked work, and takes the desk"`
-	Effort      string                  `json:"effort" doc:"effort of answering: quick|medium|long (or rapido|medio|longo)"`
-	Deadline    string                  `json:"deadline,omitempty" doc:"ISO 8601 date-time with time zone"`
-	Blocked     string                  `json:"blocked,omitempty" doc:"what is blocked until the answer (up to 300)"`
-	Authorizes  string                  `json:"authorizes,omitempty" doc:"what the answer authorizes, and nothing beyond it (up to 300)"`
-	Link        string                  `json:"link,omitempty" doc:"document to read: http(s) URL or /app/ path; required for read cards unless artifact_id is set"`
-	ArtifactID  string                  `json:"artifact_id,omitempty" doc:"OpenPoet artifact to read instead of a link"`
-	ReadMinutes int                     `json:"read_minutes,omitempty" doc:"estimated reading time in minutes (0-600)"`
-	ProjectID   int64                   `json:"project_id,omitempty" doc:"OpenPoet project the card is about"`
-	OriginRef   string                  `json:"origin_ref,omitempty" doc:"where the question comes from (e.g. task:12, session:abc, or a reference of the client)"`
-	DedupeKey   string                  `json:"dedupe_key,omitempty" doc:"an open card of this client with the same key is returned instead of a new one (new urgency, deadline, context or blocked are applied)"`
+	Agent             string                  `json:"agent,omitempty" doc:"slug of the agent that owns the card (the client stays the owner)"`
+	AgentName         string                  `json:"agent_name,omitempty" doc:"the agent's display name from the client's platform (e.g. João, up to 60); names the agent on every card until a person edits it in OpenPoet"`
+	OriginLabel       string                  `json:"origin_label,omitempty" doc:"an origin line the client's platform derives, such as its own task (up to 120); shown with the card's origin, never the asker's free text"`
+	Front             string                  `json:"front,omitempty" doc:"front / project the card belongs to (up to 80)"`
+	Question          string                  `json:"question" doc:"ONE short question (up to 200 characters)"`
+	Context           string                  `json:"context" doc:"self-contained context, 40 to 700 characters"`
+	Kind              string                  `json:"kind" doc:"choice|yes_no|open|read (or escolha|sim_nao|aberta|leitura)"`
+	Options           []decisionOptionPayload `json:"options,omitempty" doc:"2 to 5 options; required for choice, default Sim/Não for yes_no"`
+	Recommended       flexibleText            `json:"recommended,omitempty" doc:"recommended option: its id or its position 1..n"`
+	Urgency           string                  `json:"urgency" doc:"now|today|week|whenever (or agora|hoje|semana|quando_der); now needs a deadline within 24h or blocked work, and takes the desk"`
+	Effort            string                  `json:"effort" doc:"effort of answering: quick|medium|long (or rapido|medio|longo)"`
+	Deadline          string                  `json:"deadline,omitempty" doc:"ISO 8601 date-time with time zone"`
+	Blocked           string                  `json:"blocked,omitempty" doc:"what is blocked until the answer (up to 300)"`
+	Authorizes        string                  `json:"authorizes,omitempty" doc:"what the answer authorizes, and nothing beyond it (up to 300)"`
+	Link              string                  `json:"link,omitempty" doc:"document to read: http(s) URL or /app/ path; required for read cards unless artifact_id is set"`
+	ArtifactID        string                  `json:"artifact_id,omitempty" doc:"OpenPoet artifact to read instead of a link"`
+	ReadMinutes       int                     `json:"read_minutes,omitempty" doc:"estimated reading time in minutes (0-600)"`
+	ProjectID         int64                   `json:"project_id,omitempty" doc:"OpenPoet project the card is about"`
+	OriginRef         string                  `json:"origin_ref,omitempty" doc:"where the question comes from (e.g. task:12, session:abc, or a reference of the client)"`
+	DedupeKey         string                  `json:"dedupe_key,omitempty" doc:"an open card of this client with the same key is returned instead of a new one (new urgency, deadline, context or blocked are applied); a key whose card the person deleted (status declined) is refused with decision_declined"`
+	AllowCustomAnswer *bool                   `json:"allow_custom_answer,omitempty" doc:"default true: the person may answer with their own text instead of an option, on every kind; the answer then has text and no option_id. Send false only for a strict choice"`
 }
 
 type decisionRefPayload struct {
@@ -99,7 +100,7 @@ type decisionCancelPayload struct {
 type decisionListPayload struct {
 	Agent     string   `json:"agent,omitempty" doc:"only cards of this agent"`
 	AllOwners bool     `json:"all_owners,omitempty" doc:"list the cards of every owner (supervision); default: only this client's cards"`
-	Status    []string `json:"status,omitempty" doc:"open (default), queued, on_desk, snoozed, answered, cancelled"`
+	Status    []string `json:"status,omitempty" doc:"open (default), queued, on_desk, snoozed, answered, cancelled, declined"`
 	OriginRef string   `json:"origin_ref,omitempty" doc:"only cards with this origin_ref"`
 	DedupeKey string   `json:"dedupe_key,omitempty" doc:"only cards with this dedupe_key"`
 	Effort    string   `json:"effort,omitempty" doc:"only cards of this effort (quick for the 'rápidas' filter)"`
@@ -237,7 +238,7 @@ func (e *decisionCollaborationExecutor) Validate(_ context.Context, input Platfo
 				Kind: payload.Kind, Options: options, Recommended: string(payload.Recommended), Link: payload.Link,
 				ArtifactID: payload.ArtifactID, ReadMinutes: payload.ReadMinutes, Urgency: payload.Urgency, Effort: payload.Effort,
 				DueAt: deadline, Blocks: payload.Blocked, Authorizes: payload.Authorizes, OriginRef: payload.OriginRef,
-				DedupeKey: payload.DedupeKey, Source: "automation", AgentName: payload.AgentName, OriginLabel: payload.OriginLabel,
+				DedupeKey: payload.DedupeKey, Source: "automation", AgentName: payload.AgentName, OriginLabel: payload.OriginLabel, AllowCustomAnswer: payload.AllowCustomAnswer,
 				Authorization: authorization,
 			})
 		})

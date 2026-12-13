@@ -25,6 +25,7 @@ func deciqueueTestRouter(t *testing.T) (*API, http.Handler) {
 	router.Route("/api", func(r chi.Router) {
 		r.Post("/decisions", api.CreateDecision)
 		r.Post("/decisions/{ref}/cancel", api.CancelDecision)
+		r.Post("/decisions/{ref}/decline", api.DeclineDecision)
 		r.Get("/deciqueue/connections", api.ListDeciQueueConnections)
 		r.Post("/deciqueue/connections", api.ConnectDeciQueue)
 		r.Delete("/deciqueue/connections/{id}", api.DisconnectDeciQueue)

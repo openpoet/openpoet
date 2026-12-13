@@ -29,6 +29,7 @@ func decisionTestRouter(t *testing.T) (*API, http.Handler) {
 		r.Get("/decisions/{ref}", api.GetDecision)
 		r.Patch("/decisions/{ref}", api.UpdateDecision)
 		r.Post("/decisions/{ref}/cancel", api.CancelDecision)
+		r.Post("/decisions/{ref}/decline", api.DeclineDecision)
 		r.Post("/decisions/{ref}/open", api.OpenDecision)
 		r.Post("/decisions/{ref}/snooze", api.SnoozeDecision)
 		r.Post("/decisions/{ref}/answer", api.AnswerDecision)
@@ -113,6 +114,15 @@ func TestDecisionPromptCardFromSessionQuestion(t *testing.T) {
 	}
 	if !strings.Contains(command.Context, "rm -rf build") || len([]rune(command.Context)) < 40 || command.Authorizes != "only this call of Bash" {
 		t.Fatalf("context = %q authorizes=%q", command.Context, command.Authorizes)
+	}
+	// A menu that takes no text is a strict choice; one that takes text is not.
+	if command.AllowCustomAnswer == nil || *command.AllowCustomAnswer {
+		t.Fatalf("a menu without text offers a custom answer: %v", command.AllowCustomAnswer)
+	}
+	texted := *q
+	texted.AcceptsText = true
+	if command, _ := decisionPromptCard(session, "web", &texted); command.AllowCustomAnswer == nil || !*command.AllowCustomAnswer {
+		t.Fatalf("a question that takes text refuses a custom answer")
 	}
 	multi := &sessionprompt.Question{ID: "q-2", Questions: []sessionprompt.SubQuestion{{Text: "a"}, {Text: "b"}}}
 	if _, fits := decisionPromptCard(session, "web", multi); fits {

@@ -113,6 +113,10 @@ func (e *decisionEffects) DecisionChanged(ctx context.Context, change applicatio
 		go e.deliverContextRequest(context.WithoutCancel(ctx), change)
 		return
 	}
+	if change.Card.Owner.Type == application.DecisionOwnerSession && change.Event == application.DecisionEventDeclined {
+		go e.deliverDeclined(context.WithoutCancel(ctx), change)
+		return
+	}
 	if change.Card.Owner.Type != application.DecisionOwnerSession || change.Answer == nil {
 		return
 	}
@@ -224,6 +228,57 @@ func (e *decisionEffects) deliverContextRequest(ctx context.Context, change appl
 	}
 }
 
+// deliverDeclined tells the session that owns a card that the person deleted
+// it without answering. A card made from the session's pending question
+// answers that question with the same words, since the session is blocked
+// on it.
+func (e *decisionEffects) deliverDeclined(ctx context.Context, change application.DecisionChange) {
+	ctx, cancel := context.WithTimeout(ctx, decisionDeliveryWait)
+	defer cancel()
+	card := change.Card
+	if card.Source == decisionPromptSource && e.questions != nil {
+		_, err := e.questions.Answer(ctx, application.AnswerSessionQuestionCommand{
+			SessionID: card.Owner.ID, QuestionID: strings.TrimPrefix(card.DedupeKey, decisionPromptPrefix),
+			Answer: sessionprompt.Answer{Text: decisionDeclinedPromptText(card)}, Authorization: change.Authorization,
+		})
+		if err == nil {
+			return
+		}
+		log.Printf("[decisions] %s: answering the pending question of session %s with the deletion failed (%v); typing it instead", card.Ref, card.Owner.ID, err)
+	}
+	if e.sessions == nil {
+		return
+	}
+	err := e.sessions.SendInput(ctx, application.SendSessionInputCommand{
+		SessionID: card.Owner.ID, Text: decisionDeclinedMessage(card),
+		Authorization: application.ActionAuthorization{
+			Actor: application.Actor{Type: "system", ID: "decision-queue"}, Reason: "decision card " + card.Ref + " declined",
+		},
+		RejectIfAwaitingInput: true,
+	})
+	if err != nil {
+		log.Printf("[decisions] %s: the deletion did not reach session %s (get_decision shows it): %v", card.Ref, card.Owner.ID, err)
+	}
+}
+
+// decisionDeclinedMessage is the line typed into a session whose card the
+// person deleted. It is neither an answer nor a withdrawal.
+func decisionDeclinedMessage(card application.DecisionCardView) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "[OpenPoet decision %s declined] %s Question: %q.", card.Ref, application.DecisionDeclinedMessage, oneLine(card.Question))
+	sb.WriteString(" This is NOT an answer and authorizes nothing; it is not a cancellation by you either. Do not take any option as chosen, and do not ask the same question again on your own: go on without it, or tell the person in the chat why it matters.")
+	fmt.Fprintf(&sb, " (get_decision %s shows the card.)", card.Ref)
+	return truncateRunes(sb.String(), 8000)
+}
+
+// decisionDeclinedPromptText answers a session's pending question whose card
+// the person deleted.
+func decisionDeclinedPromptText(card application.DecisionCardView) string {
+	text := fmt.Sprintf("[OpenPoet decision %s declined] %s This is NOT my answer and authorizes nothing. Do not ask me the same question again on your own.",
+		card.Ref, application.DecisionDeclinedMessage)
+	return truncateRunes(text, 3900)
+}
+
 // decisionContextRequestMessage is the line typed into a session asked for
 // context. It says plainly that nothing was decided.
 func decisionContextRequestMessage(card application.DecisionCardView) string {
@@ -324,10 +379,14 @@ func decisionPromptCard(session *database.Session, projectName string, q *sessio
 	default:
 		return application.CreateDecisionCommand{}, false
 	}
+	// A menu that takes no text (workspace trust, a plain selection) is a
+	// strict choice: free text could not reach it.
+	customAnswer := q.AcceptsText
 	command := application.CreateDecisionCommand{
-		NoContextRequest: !decisionPromptTakesContextRequest(q),
-		Owner:            application.DecisionOwner{Type: application.DecisionOwnerSession, ID: session.ID},
-		Front:            projectName, Question: truncateRunes(text, 200), Kind: kind,
+		AllowCustomAnswer: &customAnswer,
+		NoContextRequest:  !decisionPromptTakesContextRequest(q),
+		Owner:             application.DecisionOwner{Type: application.DecisionOwnerSession, ID: session.ID},
+		Front:             projectName, Question: truncateRunes(text, 200), Kind: kind,
 		Urgency: "today", Effort: "quick", OriginRef: "session:" + session.ID,
 		DedupeKey: decisionPromptPrefix + q.ID, Source: decisionPromptSource,
 		Authorizes: "only this answer to the session's question",
@@ -506,6 +565,9 @@ func (a *API) ensureDecisionPromptCard(ctx context.Context, sessionID string, q 
 		return nil
 	}
 	result, err := decisions.Create(ctx, command)
+	if application.ErrorCode(err) == "decision_declined" {
+		return nil // the person deleted this question's card: it is not asked again
+	}
 	if err != nil {
 		log.Printf("[decisions] the pending question of session %s did not become a card: %v", sessionID, err)
 		return nil
