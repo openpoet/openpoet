@@ -21,42 +21,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sends a notification. `GET /events` takes the same `filter` prefix as
   `/events/await` and `/events/stream`. See `docs/automation/decision-queue.md`.
 
-- **Google Antigravity backend** (`antigravity`, the `agy` CLI), with two
-  runtimes chosen in `backend_config.runtime`:
-  - `cli` (default): the native `agy` terminal app. OpenPoet syncs
-    `AGENTS.md`, `.agents/skills`, `.agents/hooks.json` (a bridge that turns
-    agy hooks into OpenPoet events: turn start/stop, prompts, tools, the
-    conflict gate, the task context injected at SessionStart) and
-    `.agents/mcp_config.json` (launchers that read the session's MCP servers
-    from the environment through `openpoet mcp-exec`, so no secret is written
-    to the workspace). Model and effort change live through `/model` and
-    `/effort`; reopen resumes the agy conversation.
-  - `acp`: OpenPoet drives `agy acp` over the Agent Client Protocol (new
-    agent-agnostic client in `internal/acp`), locally or over SSH, with the
-    structured view, the slash palette, approvals and agy's questions and
-    forms in OpenPoet modals, live model/effort/mode, plans, usage, a stored
-    transcript, resume, cancel and an inactivity watchdog.
+- **Google Antigravity backend** (`antigravity`, the `agy` CLI). OpenPoet
+  drives `agy acp` over the Agent Client Protocol (new agent-agnostic client
+  in `internal/acp`), locally or over SSH, with the structured view, the slash
+  palette, approvals and agy's questions and forms in OpenPoet modals, live
+  model/effort/mode, plans, usage, a stored transcript (read by
+  `sessions.messages`), resume, cancel and an inactivity watchdog. OpenPoet
+  syncs `AGENTS.md`, `.agents/skills` and `.agents/mcp_config.json`
+  (launchers that read the session's MCP servers from the environment
+  through `openpoet mcp-exec`, so no secret is written to the workspace).
+  - ACP is the only runtime. The native `agy` terminal app is not supported:
+    its questions and Esc cancellations reach no hook, so OpenPoet could not
+    tell when it waits or stops. A project saved with `"runtime":"cli"` runs
+    over ACP, and a sync removes the `.agents/hooks.json` entries and hook
+    bridge that runtime used (the user's own hooks stay).
   - Model catalog: a bundled list (from T3 Code's model manifest) until the
     user presses ↻, which runs `agy models`. No page render or setting check
-    starts agy, since it signs in to the user's Google account. A settings
-    panel in the project form with a Terms of Service notice, session
-    defaults, and badges. Sign in once on the host with `agy`, or set
-    `GEMINI_API_KEY` in the service environment with `auth_method`
-    `gemini-api-key`.
-  - Terms of Service suspension (`TOS_VIOLATION`): over ACP the turn fails and
-    the session refuses further prompts; in the CLI runtime the screen raises
-    an attention event and automated input stops. Both show the appeal link.
-    The CLI runtime also raises an attention event for agy's first-run setup.
-    In full access, a permission request agy still sends over ACP gets the
-    widest option it offers.
-  - Checked against a real agy 1.5.30 on 2026-12-14. Over ACP, a model slug from
-    the picker (`gemini-4-hydrogen-low`) is applied as agy's base model plus
-    that effort, since ACP lists base models only. `sessions.messages` reads an ACP
-    session's stored transcript (it used to answer an empty list). A CLI
-    session reports its transcript as unavailable. An MCP approval is named
-    `mcp__<server>__<tool>`, not `Bash`. The CLI runtime raises an attention
-    event for agy's folder trust prompt and for each question agy asks in
-    the terminal.
+    starts agy, since it signs in to the user's Google account. A model slug
+    from the picker (`gemini-4-hydrogen-low`) is applied as agy's base model
+    plus that effort. A settings panel in the project form with a Terms of
+    Service notice, session defaults, and badges. Sign in once on the host
+    with `agy`, or set `GEMINI_API_KEY` in the service environment with
+    `auth_method` `gemini-api-key`.
+  - Terms of Service suspension (`TOS_VIOLATION`): the turn fails, a
+    transcript block shows the appeal link and the session refuses further
+    prompts. In full access, a permission request agy still sends gets the
+    widest option it offers. An MCP approval is named
+    `mcp__<server>__<tool>`.
+  - Checked against a real agy 1.5.30 on 2026-12-14.
 
 - **Markdown artifacts**: an artifact version can be markdown instead of HTML
   (`markdown` / `markdown_path` on `openpoet_create_artifact` and
