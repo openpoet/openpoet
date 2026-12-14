@@ -147,7 +147,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `session_question_not_a_card`, a decision card can no longer answer them
   (a card's text was delivered as a deny reason), and migration 103 cancels
   the open cards of that kind. A tool permission in a session an automation
-  client created no longer sends the person a push.
+  client created no longer sends the person a push, including Claude
+  Code's own "needs your permission" notification.
 
 - **The Docs tools are retired.** `openpoet_create_document` and
   `openpoet_read_document` (and their chat names) are no longer listed to

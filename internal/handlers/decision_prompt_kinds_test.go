@@ -195,3 +195,21 @@ func TestPermissionPushSkipsSessionsAnAutomationClientDrives(t *testing.T) {
 		t.Fatal("only an automation client's session skips the push")
 	}
 }
+
+func TestNotificationIsPermissionOnlyForThePermissionNotice(t *testing.T) {
+	for _, tc := range []struct {
+		event map[string]interface{}
+		want  bool
+	}{
+		{map[string]interface{}{"message": "Claude needs your permission to use Bash"}, true},
+		{map[string]interface{}{"notification_type": "permission_prompt", "message": "Claude needs your permission"}, true},
+		{map[string]interface{}{"notification_type": "idle_prompt", "message": "Claude is waiting for your input"}, false},
+		{map[string]interface{}{"message": "Claude is waiting for your input"}, false},
+		{map[string]interface{}{"notification_type": "elicitation_dialog", "message": "needs your permission"}, false},
+		{map[string]interface{}{}, false},
+	} {
+		if got := notificationIsPermission(tc.event); got != tc.want {
+			t.Errorf("notificationIsPermission(%v) = %v, want %v", tc.event, got, tc.want)
+		}
+	}
+}

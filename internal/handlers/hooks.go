@@ -1551,8 +1551,14 @@ func (h *HookHandler) applyHookEvent(sessionID, backend string, hookEvent map[st
 		log.Printf("[hooks] Skipping push for Stop event on session %s (user-initiated stop)", sessionID)
 	}
 
-	// For Notification events, also persist and push (rate-limited)
-	if eventName == "Notification" && h.notifService != nil && h.shouldSendPush(sessionID, false) {
+	// For Notification events, also persist and push (rate-limited). Claude
+	// Code's own permission notice ("Claude needs your permission") is the
+	// same tool permission as the PermissionRequest: in a session an
+	// automation client drives, its operator answers it and the person is
+	// not pushed.
+	if eventName == "Notification" && h.notifService != nil &&
+		!(notificationIsPermission(hookEvent) && h.sessionDrivenByAutomation(sessionID)) &&
+		h.shouldSendPush(sessionID, false) {
 		title := "Claude Code"
 		body := "Notification"
 		if msg, ok := hookEvent["message"].(string); ok {
@@ -1705,6 +1711,17 @@ func (h *HookHandler) shouldSendPush(sessionID string, isPermission bool) bool {
 	}
 	h.lastPushSent[sessionID] = time.Now()
 	return true
+}
+
+// notificationIsPermission reports whether a Notification hook event is the
+// agent asking for a tool permission (notification_type permission_prompt,
+// or its message on Claude Code versions that do not send the type).
+func notificationIsPermission(hookEvent map[string]interface{}) bool {
+	if kind, _ := hookEvent["notification_type"].(string); kind != "" {
+		return kind == "permission_prompt"
+	}
+	message, _ := hookEvent["message"].(string)
+	return strings.Contains(strings.ToLower(message), "needs your permission")
 }
 
 // sessionDrivenByAutomation reports whether an automation client created the
