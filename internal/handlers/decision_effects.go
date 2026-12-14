@@ -25,33 +25,25 @@ const (
 	// for one project. Both default to on.
 	decisionPromptsSetting = "decisions_session_prompts"
 	decisionDeliveryWait   = 30 * time.Second
-	// decisionPromptGraceSetting holds, in seconds, how long a routine prompt
-	// (workspace trust, a tool permission, a y/n confirmation, any other
-	// menu) may stay unanswered before it becomes a card. Those prompts are
-	// answered by the automation operator; a card is for what nobody
-	// answered. The default is decisionPromptGraceDefault.
+	// decisionPromptGraceSetting holds, in seconds, how long a question that
+	// ends a turn (decisions_turn_questions=enforce) may stay unanswered
+	// before it becomes a card. The default is decisionPromptGraceDefault.
 	decisionPromptGraceSetting = "decisions_prompt_grace_seconds"
 	decisionPromptGraceDefault = 60 * time.Second
 )
 
-// decisionPromptIsOwners reports whether a pending question is, by its
-// nature, the person's to answer: the agent's own question (AskUserQuestion)
-// and a plan to approve. Those become a card at once; every other prompt is
-// routine and becomes a card only when nobody answered it within the grace
-// period, or when the operator escalates it.
+// decisionPromptIsOwners reports whether a session's pending question may
+// become a card: only the person's own decisions, the agent's question
+// (AskUserQuestion) and a plan to approve. Tool and command permissions,
+// workspace trust, bypass-permissions and terminal dialogs are answered by
+// the operator that drives the session and never become a card, not even
+// after a wait or when the operator escalates them.
 func decisionPromptIsOwners(q *sessionprompt.Question) bool {
-	if q == nil {
-		return false
-	}
-	switch q.Kind {
-	case sessionprompt.KindAskUserQuestion, sessionprompt.KindPlanApproval:
-		return true
-	}
-	return false
+	return sessionprompt.IsOwnerDecision(q)
 }
 
-// decisionPromptGrace is how long a routine prompt waits for the operator
-// before it becomes a card.
+// decisionPromptGrace is how long a question that ended a turn waits for an
+// answer before it becomes a card.
 func (a *API) decisionPromptGrace(ctx context.Context) time.Duration {
 	if a.db == nil {
 		return decisionPromptGraceDefault
@@ -158,7 +150,7 @@ func (e *decisionEffects) deliverWithNote(ctx context.Context, change applicatio
 		// the option alone instead of refusing the whole answer.
 		_, err := e.questions.Answer(ctx, application.AnswerSessionQuestionCommand{
 			SessionID: card.Owner.ID, QuestionID: strings.TrimPrefix(card.DedupeKey, decisionPromptPrefix),
-			Answer: answer, Authorization: change.Authorization, TextIsComment: true,
+			Answer: answer, Authorization: change.Authorization, TextIsComment: true, FromDecisionCard: true,
 		})
 		if err == nil {
 			return
@@ -204,7 +196,7 @@ func (e *decisionEffects) deliverContextRequest(ctx context.Context, change appl
 		}
 		_, err = e.questions.Answer(ctx, application.AnswerSessionQuestionCommand{
 			SessionID: card.Owner.ID, QuestionID: strings.TrimPrefix(card.DedupeKey, decisionPromptPrefix),
-			Answer: sessionprompt.Answer{Text: decisionPromptContextText(card)}, Authorization: change.Authorization,
+			Answer: sessionprompt.Answer{Text: decisionPromptContextText(card)}, Authorization: change.Authorization, FromDecisionCard: true,
 		})
 	case e.sessions != nil:
 		err = e.sessions.SendInput(ctx, application.SendSessionInputCommand{
@@ -240,7 +232,7 @@ func (e *decisionEffects) deliverDeclined(ctx context.Context, change applicatio
 	if card.Source == decisionPromptSource && e.questions != nil {
 		_, err := e.questions.Answer(ctx, application.AnswerSessionQuestionCommand{
 			SessionID: card.Owner.ID, QuestionID: strings.TrimPrefix(card.DedupeKey, decisionPromptPrefix),
-			Answer: sessionprompt.Answer{Text: decisionDeclinedPromptText(card)}, Authorization: change.Authorization,
+			Answer: sessionprompt.Answer{Text: decisionDeclinedPromptText(card)}, Authorization: change.Authorization, FromDecisionCard: true,
 		})
 		if err == nil {
 			return
@@ -350,9 +342,13 @@ func truncateRunes(value string, limit int) string {
 }
 
 // decisionPromptCard turns a session's pending question into a card, or
-// returns false when it does not fit one (several questions at once, a
-// multi-select, more than five options or a single one).
+// returns false when it does not fit one: a question that is not the
+// person's decision (decisionPromptIsOwners), more than five options or a
+// single one.
 func decisionPromptCard(session *database.Session, projectName string, q *sessionprompt.Question) (application.CreateDecisionCommand, bool) {
+	if !decisionPromptIsOwners(q) {
+		return application.CreateDecisionCommand{}, false
+	}
 	text, options := q.Text, q.Options
 	grouped := ""
 	if len(q.Questions) > 1 || (len(q.Questions) == 1 && q.Questions[0].MultiSelect) {
@@ -470,13 +466,13 @@ func decisionPromptGroupedContext(q *sessionprompt.Question) string {
 // decisionPromptTakesContextRequest reports whether a pending question can
 // carry a context request: one that takes free text as the answer the agent
 // reads (an "Other" answer, a permission denied with a reason, plan
-// feedback). A y/n terminal prompt does not: its text would be typed blind.
+// feedback).
 func decisionPromptTakesContextRequest(q *sessionprompt.Question) bool {
 	if q == nil || !q.AcceptsText {
 		return false
 	}
 	switch q.Kind {
-	case sessionprompt.KindAskUserQuestion, sessionprompt.KindToolPermission, sessionprompt.KindPlanApproval:
+	case sessionprompt.KindAskUserQuestion, sessionprompt.KindPlanApproval:
 		return true
 	}
 	return false
@@ -493,14 +489,15 @@ func (a *API) syncDecisionPrompt(ctx context.Context, sessionID string, q *sessi
 // syncDecisionPromptState is syncDecisionPrompt for a session that may still
 // be running: then a card waiting for context the person asked for is kept,
 // and the session's next question brings that same card back. create false
-// only cancels the cards of questions that went away: a routine prompt waits
-// for the operator before it becomes a card (decisionPromptIsOwners).
+// only cancels the cards of questions that went away. A question that is not
+// the person's decision never becomes a card (decisionPromptIsOwners).
 func (a *API) syncDecisionPromptState(ctx context.Context, sessionID string, q *sessionprompt.Question, running, create bool) {
 	a.ensureDecisionPromptCard(ctx, sessionID, q, running, create, "")
 }
 
 // decisionPromptEscalator sends a session's pending question to the
-// decision queue at once, for sessions.escalate_prompt.
+// decision queue at once, for sessions.escalate_prompt. Only the person's
+// own decisions can be escalated (decisionPromptIsOwners).
 type decisionPromptEscalator struct{ api *API }
 
 func (e decisionPromptEscalator) EscalateQuestion(ctx context.Context, sessionID string, q *sessionprompt.Question, urgency string) (*application.DecisionCardView, error) {
@@ -528,6 +525,11 @@ func (a *API) ensureDecisionPromptCard(ctx context.Context, sessionID string, q 
 	decisions := services.Collaboration.Decisions
 	system := application.ActionAuthorization{Actor: application.Actor{Type: "system", ID: "session-question-monitor"}, Reason: "session question monitor"}
 	owner := application.DecisionOwner{Type: application.DecisionOwnerSession, ID: sessionID}
+	// A question that is not the person's decision keeps no card: any card
+	// of the session's earlier questions is cancelled and none is made.
+	if !decisionPromptIsOwners(q) {
+		q = nil
+	}
 	keep := ""
 	if q != nil {
 		keep = decisionPromptPrefix + q.ID

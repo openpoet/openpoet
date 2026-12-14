@@ -3,6 +3,7 @@ package automation
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"openpoet/internal/application"
@@ -154,7 +155,7 @@ func (e *escalatorForTest) EscalateQuestion(_ context.Context, sessionID string,
 func TestSessionsEscalatePromptSendsThePendingQuestionToTheDecisionQueue(t *testing.T) {
 	session := &database.Session{ID: "s1", ProjectID: 12, Status: "running"}
 	port := &questionPort{question: &sessionprompt.Question{
-		ID: "h_perm", Source: sessionprompt.SourceHook, Kind: sessionprompt.KindToolPermission, Text: "The agent wants to use Bash",
+		ID: "h_perm", Source: sessionprompt.SourceHook, Kind: sessionprompt.KindToolPermission, Text: "The agent wants to use Bash\ncommand: /bin/bash -lc 'git status -sb'", ToolName: "Bash",
 		AcceptsText: true, Options: []sessionprompt.Option{{Index: 1, Label: "Allow", GrantsPermission: true}, {Index: 3, Label: "Deny"}},
 	}}
 	queries := questionSessionQueries{session: session}
@@ -175,7 +176,21 @@ func TestSessionsEscalatePromptSendsThePendingQuestionToTheDecisionQueue(t *test
 	if escalator.calls != 0 {
 		t.Fatalf("refused commands escalated %d times", escalator.calls)
 	}
-	result, err := runSessionCommand(t, executor, "sessions.escalate_prompt", `{"id":"s1"}`, `{"question_id":"h_perm","urgency":"now"}`, nil)
+	// A tool permission (here a codex Bash approval) is the
+	// operator's to answer: it is never escalated to the decision queue.
+	if _, err := runSessionCommand(t, executor, "sessions.escalate_prompt", `{"id":"s1"}`, `{"question_id":"h_perm","urgency":"now"}`, nil); err == nil ||
+		!strings.Contains(err.Error(), "session_question_not_a_card") && !strings.Contains(err.Error(), "only ask_user_question") {
+		t.Fatalf("escalating a tool permission = %v", err)
+	}
+	if escalator.calls != 0 {
+		t.Fatalf("a tool permission was escalated %d times", escalator.calls)
+	}
+	// The agent's own question is escalated.
+	port.question = &sessionprompt.Question{
+		ID: "h_ask", Source: sessionprompt.SourceHook, Kind: sessionprompt.KindAskUserQuestion, Text: "Which database?",
+		AcceptsText: true, Options: []sessionprompt.Option{{Index: 1, Label: "Postgres"}, {Index: 2, Label: "SQLite"}},
+	}
+	result, err := runSessionCommand(t, executor, "sessions.escalate_prompt", `{"id":"s1"}`, `{"question_id":"h_ask","urgency":"now"}`, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

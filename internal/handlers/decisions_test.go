@@ -103,7 +103,13 @@ func TestDecisionRoutesForSessionsAndThePerson(t *testing.T) {
 
 func TestDecisionPromptCardFromSessionQuestion(t *testing.T) {
 	session := &database.Session{ID: "sess-q", ProjectID: 3, Name: "refactor"}
-	q := &sessionprompt.Question{ID: "q-1", Kind: "permission", Text: "Allow Bash?", ToolName: "Bash", ToolInput: "rm -rf build",
+	// A tool permission is the operator's to answer: it never fits a card.
+	permission := &sessionprompt.Question{ID: "q-0", Kind: sessionprompt.KindToolPermission, Text: "Allow Bash?", ToolName: "Bash", ToolInput: "rm -rf build",
+		Options: []sessionprompt.Option{{Index: 1, Label: "Yes"}, {Index: 2, Label: "No", Description: "deny"}}}
+	if _, fits := decisionPromptCard(session, "web", permission); fits {
+		t.Fatal("a tool permission became a card")
+	}
+	q := &sessionprompt.Question{ID: "q-1", Kind: sessionprompt.KindAskUserQuestion, Text: "Drop the build directory?", ToolName: "AskUserQuestion", ToolInput: "rm -rf build",
 		Options: []sessionprompt.Option{{Index: 1, Label: "Yes"}, {Index: 2, Label: "No", Description: "deny"}}}
 	command, fits := decisionPromptCard(session, "web", q)
 	if !fits || command.Kind != "choice" || command.DedupeKey != "prompt:q-1" || command.Source != decisionPromptSource {
@@ -112,7 +118,7 @@ func TestDecisionPromptCardFromSessionQuestion(t *testing.T) {
 	if len(command.Options) != 2 || command.Options[1].ID != "2" || command.Options[1].Consequence != "deny" {
 		t.Fatalf("options = %+v", command.Options)
 	}
-	if !strings.Contains(command.Context, "rm -rf build") || len([]rune(command.Context)) < 40 || command.Authorizes != "only this call of Bash" {
+	if !strings.Contains(command.Context, "rm -rf build") || len([]rune(command.Context)) < 40 || command.Authorizes != "only this call of AskUserQuestion" {
 		t.Fatalf("context = %q authorizes=%q", command.Context, command.Authorizes)
 	}
 	// A menu that takes no text is a strict choice; one that takes text is not.
@@ -124,12 +130,12 @@ func TestDecisionPromptCardFromSessionQuestion(t *testing.T) {
 	if command, _ := decisionPromptCard(session, "web", &texted); command.AllowCustomAnswer == nil || !*command.AllowCustomAnswer {
 		t.Fatalf("a question that takes text refuses a custom answer")
 	}
-	multi := &sessionprompt.Question{ID: "q-2", Questions: []sessionprompt.SubQuestion{{Text: "a"}, {Text: "b"}}}
+	multi := &sessionprompt.Question{ID: "q-2", Kind: sessionprompt.KindAskUserQuestion, Questions: []sessionprompt.SubQuestion{{Text: "a"}, {Text: "b"}}}
 	if _, fits := decisionPromptCard(session, "web", multi); fits {
 		t.Fatal("a multi-question prompt became a card")
 	}
 	long := strings.Repeat("a long question ", 20) + "the end?"
-	cut := &sessionprompt.Question{ID: "q-4", Text: long, ToolName: "AskUserQuestion",
+	cut := &sessionprompt.Question{ID: "q-4", Kind: sessionprompt.KindAskUserQuestion, Text: long, ToolName: "AskUserQuestion",
 		Options: []sessionprompt.Option{{Index: 1, Label: "Yes"}, {Index: 2, Label: "No"}}}
 	command, fits = decisionPromptCard(session, "web", cut)
 	if !fits || !strings.HasSuffix(command.Question, "…") || len([]rune(command.Question)) != 200 {
@@ -139,7 +145,7 @@ func TestDecisionPromptCardFromSessionQuestion(t *testing.T) {
 	if !strings.HasPrefix(command.Context, oneLine(long)+"\n\nSession ") {
 		t.Fatalf("long question context = %q", command.Context)
 	}
-	free := &sessionprompt.Question{ID: "q-3", Text: "What name?", AcceptsText: true}
+	free := &sessionprompt.Question{ID: "q-3", Kind: sessionprompt.KindAskUserQuestion, Text: "What name?", AcceptsText: true}
 	if command, fits := decisionPromptCard(session, "", free); !fits || command.Kind != "open" {
 		t.Fatalf("free-text prompt = %+v %v", command, fits)
 	}
@@ -267,11 +273,12 @@ func TestDecisionPromptTakesContextRequest(t *testing.T) {
 	if command, _ := decisionPromptCard(session, "web", ask); command.NoContextRequest {
 		t.Fatal("AskUserQuestion does not take a context request")
 	}
-	confirm := &sessionprompt.Question{ID: "q-2", Kind: sessionprompt.KindConfirm, Text: "Continue? (y/n)", AcceptsText: true}
-	if command, _ := decisionPromptCard(session, "web", confirm); !command.NoContextRequest {
-		t.Fatal("a y/n terminal prompt takes a context request")
+	plan := &sessionprompt.Question{ID: "q-2", Kind: sessionprompt.KindPlanApproval, Text: "The plan", AcceptsText: true,
+		Options: []sessionprompt.Option{{Index: 1, Label: "Approve"}, {Index: 2, Label: "Keep planning"}}}
+	if command, _ := decisionPromptCard(session, "web", plan); command.NoContextRequest {
+		t.Fatal("a plan approval does not take a context request")
 	}
-	noText := &sessionprompt.Question{ID: "q-3", Kind: sessionprompt.KindToolPermission, Text: "Allow?",
+	noText := &sessionprompt.Question{ID: "q-3", Kind: sessionprompt.KindAskUserQuestion, Text: "Which one?",
 		Options: []sessionprompt.Option{{Index: 1, Label: "Yes"}, {Index: 2, Label: "No"}}}
 	if command, _ := decisionPromptCard(session, "web", noText); !command.NoContextRequest {
 		t.Fatal("a question without text takes a context request")

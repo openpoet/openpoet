@@ -506,8 +506,9 @@ const sessionAnswerPromptNotes = "Answers the question in the session's awaiting
 	"Risk: options with grants_permission (allow a tool, accept bypass-permissions mode) or ends_session require a command reason; accepting bypass-permissions mode also requires a session created with dangerously_skip_permissions."
 
 const sessionEscalatePromptNotes = "Sends the question in the session's awaiting_input to the person's decision queue now, as a card (D-N) whose answer answers the question. " +
-	"Use it for a prompt that only the account owner can answer. Routine prompts (workspace trust, tool permissions, confirmations, menus) become a card by themselves only after they wait unanswered for the grace period (setting decisions_prompt_grace_seconds, 60 by default); " +
-	"the agent's own questions (ask_user_question) and plan approvals become a card at once. urgency is now, today (default), week or whenever. question_id must be the current one."
+	"Only the person's own decisions can be escalated: kind ask_user_question or plan_approval (those also become a card by themselves at once). " +
+	"Tool and command permissions, workspace trust, bypass_permissions, confirm, selection and any other kind never become a card and are refused with session_question_not_a_card: the operator answers them with sessions.answer_prompt. " +
+	"urgency is now, today (default), week or whenever. question_id must be the current one."
 
 type sessionEscalatePromptPayload struct {
 	QuestionID string `json:"question_id" doc:"awaiting_input.question_id from sessions.get or sessions.active"`

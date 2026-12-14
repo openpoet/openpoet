@@ -203,10 +203,10 @@ makes the cards itself where it can see the question:
 |---|---|---|
 | The agent asks with the MCP tool `ask_decision` | The session's card, as asked. | — |
 | `AskUserQuestion` or a plan approval (ExitPlanMode) | A card at once. Several questions or a multi-select become one open card that lists them; its text answers them all. | `decisions_session_prompts` |
-| A routine prompt: workspace trust, bypass-permissions, a tool permission, a y/n confirmation, any other menu | Nothing while the automation operator has time to answer it. A card only when it is still unanswered after the grace period, or when the operator escalates it with `sessions.escalate_prompt`. | `decisions_prompt_grace_seconds` (default 60) |
+| A routine prompt: a tool or command permission (any backend, Claude Code hooks, codex and ACP approvals included), workspace trust, bypass-permissions, a y/n confirmation, any other terminal menu, or a kind OpenPoet does not know | Never a card, however long it waits. The operator that drives the session answers it: it gets `platform.session.awaiting_input` and answers with `sessions.answer_prompt`. `sessions.escalate_prompt` refuses it (`session_question_not_a_card`), and no card can answer it (a card's text never reaches a tool as a deny reason). In a session an automation client created (`spawned_by` `automation_client:…`) a tool permission sends no push to the person either. | — |
 | An artifact the session publishes with declared questions (`openpoet-questions`) | ONE card per artifact (`dedupe_key` `artifact:<id>`, `origin_ref` `artifact:<id>@v<version>`, `artifact_id` set), in Portuguese: the question names the artifact and how many decisions wait; the context says what the artifact is (title and summary) and lists each pending question with its recommended option. Options: `artifact` "Vou responder no Artifact" (nothing is recorded; the card does not come back unless a question appears that the version it was made for did not declare) and `recommended` "Seguir com as recomendações" (the recommended card answer: the recommended option of every pending choice is recorded in the artifact as the person's answer, and the session's message lists them). When only free-text questions wait, the second option is `proceed` "Seguir sem essas respostas". The person's own text (`allow_custom_answer`, default) records nothing and reaches the session. A new question, an answer in the artifact or a new version rewrites the open card in place (same number; `decision.updated` with `question`, `options`, `recommended`, `origin_ref`); when nothing waits, the card is cancelled. A declined card is not made again for that artifact. Every open `single`/`multi` question must declare `recommended` (an option id, or a list for `multi`), or the publish is refused; `deferred`/`decided` and `text` questions are exempt. Legacy cards (one per question, `artifact:<id>:<question id>`) are merged into the artifact's card at start-up and before the desk shows one. Free-text questions count only when the page has no choice. No card is made, and an open one is cancelled, when the session that published the artifact is no longer open. | `decisions_artifact_questions` |
 | An artifact with a section that looks like decisions ("Decisões", "Open questions"...) but no declared question | No card: the publish result carries `undeclared_decisions` and the tools warn the agent. | — |
-| A turn that ends asking the person something in the chat, with no card in that turn | `observe` (default): logged only. `enforce`: an open card (`dedupe_key` `turn:<session>`) when nobody answered within the grace period; a new prompt in the session cancels it. Only the last paragraph counts, code and quotes are ignored, and a message that names a card (D-N) is not a question. | `decisions_turn_questions` (`observe`, `enforce`, `off`) |
+| A turn that ends asking the person something in the chat, with no card in that turn | `observe` (default): logged only. `enforce`: an open card (`dedupe_key` `turn:<session>`) when nobody answered within the grace period; a new prompt in the session cancels it. Only the last paragraph counts, code and quotes are ignored, and a message that names a card (D-N) is not a question. | `decisions_turn_questions` (`observe`, `enforce`, `off`); grace period `decisions_prompt_grace_seconds` (default 60) |
 
 Every setting also takes a per-project form, `<setting>:<project id>`, and
 `off` turns a source off. The decision tools are always allowed in a session,
@@ -223,11 +223,13 @@ answers that question with the same words. A session's pending question that
 takes no text (a plain menu) becomes a strict choice (`allow_custom_answer`
 false).
 
-The operator escalates a routine prompt that only the owner can answer:
+The operator can send the owner's own pending decision (`ask_user_question`
+or `plan_approval`) to the queue at once, with another urgency; any other
+kind is refused:
 
 ```json
 {"command_id": "…", "idempotency_key": "…", "capability": "sessions.escalate_prompt",
- "target": {"id": "<session id>"}, "payload": {"question_id": "t_…", "urgency": "now"}}
+ "target": {"id": "<session id>"}, "payload": {"question_id": "h_…", "urgency": "now"}}
 ```
 
 ## Notifications

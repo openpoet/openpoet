@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"sort"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 )
@@ -120,6 +121,7 @@ var migrations = []Migration{
 	{Version: 100, Description: "where a decision card comes from: the display name of each agent of an automation client (decision_agent_names, editable) and a copy of each card's origin (decision_card_origins: the client's own origin line, and the project, session, task and artifact seen last, kept when the session is gone)", Up: migrateV100},
 	{Version: 101, Description: "decision queue: a card the person deleted without answering (decision_cards.declined: a cancelled card the person declined, shown as status declined) and whether a card takes the person's own text instead of an option (decision_cards.allow_custom_answer, default 1)", Up: migrateV101},
 	{Version: 102, Description: "artifacts: the options a declared question recommends (artifact_questions.recommended_json), so one decision card per artifact can offer to follow the recommendations", Up: migrateV102},
+	{Version: 103, Description: "decision queue: cancel the open cards made from a session prompt that is not the person's decision (a tool or command permission, workspace trust, bypass-permissions, a terminal dialog); only AskUserQuestion and plan approvals stay cards", Up: migrateV103},
 }
 
 // RunMigrations applies all pending migrations to the database.
@@ -3046,6 +3048,28 @@ func migrateV102(tx *sqlx.Tx) error {
 	}
 	if _, err := tx.Exec(`ALTER TABLE artifact_questions ADD COLUMN recommended_json TEXT NOT NULL DEFAULT '[]'`); err != nil {
 		return fmt.Errorf("migrateV102 failed: %w", err)
+	}
+	return nil
+}
+
+// migrateV103 cancels the open decision cards made from session prompts that
+// are not the person's decision. Those prompts are the session operator's to
+// answer and no longer become cards. A card made from a parked hook keeps its
+// tool in authorizes ("only this call of <tool>"): only AskUserQuestion and
+// ExitPlanMode stay; a card made from a terminal dialog (prompt:t_) never was
+// the person's decision. Data only: the schema is unchanged.
+func migrateV103(tx *sqlx.Tx) error {
+	now := time.Now().UTC()
+	_, err := tx.Exec(`UPDATE decision_cards
+		SET status = 'cancelled',
+			cancel_reason = 'a session permission or terminal prompt is answered by the session operator, not by a decision card',
+			closed_at = ?, updated_at = ?, version = version + 1
+		WHERE source = 'session_prompt'
+			AND status IN ('queued', 'on_desk', 'snoozed')
+			AND NOT (dedupe_key LIKE 'prompt:h\_%' ESCAPE '\'
+				AND authorizes IN ('only this call of AskUserQuestion', 'only this call of ExitPlanMode'))`, now, now)
+	if err != nil {
+		return fmt.Errorf("migrateV103 failed: %w", err)
 	}
 	return nil
 }

@@ -341,55 +341,40 @@ func (a *API) waitForInitialPromptSlot(ctx context.Context, sessionID string, qu
 }
 
 // decisionPromptDue reports whether a pending question goes to the decision
-// queue now: the person's own question at once, a routine prompt once it has
-// waited grace since it appeared (first) without an answer.
-func decisionPromptDue(q *sessionprompt.Question, first, now time.Time, grace time.Duration) bool {
-	if q == nil {
-		return false
-	}
-	if decisionPromptIsOwners(q) {
-		return true
-	}
-	return !first.IsZero() && now.Sub(first) >= grace
+// queue: only the person's own decision (the agent's question, a plan to
+// approve), at once. Tool and command permissions, workspace trust,
+// bypass-permissions and terminal dialogs never do, however long they wait:
+// the operator that drives the session answers them (awaiting_input).
+func decisionPromptDue(q *sessionprompt.Question) bool {
+	return decisionPromptIsOwners(q)
 }
 
 // promptCardGate decides, tick by tick, when a session's pending question
-// goes to the decision queue: the person's own question when it appears, a
-// routine prompt only once it waited the grace period unanswered (the
-// operator answers those). It remembers the question of each session already
-// sent, so a question becomes a card once.
+// goes to the decision queue (decisionPromptDue). It remembers the question
+// of each session already sent, so a question becomes a card once.
 type promptCardGate struct {
-	since  map[string]time.Time
 	carded map[string]string
 }
 
 func newPromptCardGate() *promptCardGate {
-	return &promptCardGate{since: map[string]time.Time{}, carded: map[string]string{}}
+	return &promptCardGate{carded: map[string]string{}}
 }
 
 // changed records that the session's pending question changed (q is nil when
 // it has none) and reports whether the new one becomes a card now.
-func (g *promptCardGate) changed(sessionID string, q *sessionprompt.Question, now time.Time, grace time.Duration) bool {
+func (g *promptCardGate) changed(sessionID string, q *sessionprompt.Question) bool {
 	delete(g.carded, sessionID)
-	if q == nil {
-		delete(g.since, sessionID)
+	if !decisionPromptDue(q) {
 		return false
 	}
-	g.since[sessionID] = now
-	if decisionPromptDue(q, now, now, grace) {
-		g.carded[sessionID] = q.ID
-		return true
-	}
-	return false
+	g.carded[sessionID] = q.ID
+	return true
 }
 
 // waiting reports whether the question the session is still waiting on
-// becomes a card now (its grace period just passed).
-func (g *promptCardGate) waiting(sessionID string, q *sessionprompt.Question, now time.Time, grace time.Duration) bool {
-	if q == nil || g.carded[sessionID] == q.ID {
-		return false
-	}
-	if !decisionPromptDue(q, g.since[sessionID], now, grace) {
+// becomes a card now: only a person's decision not sent yet.
+func (g *promptCardGate) waiting(sessionID string, q *sessionprompt.Question) bool {
+	if q == nil || g.carded[sessionID] == q.ID || !decisionPromptDue(q) {
 		return false
 	}
 	g.carded[sessionID] = q.ID
@@ -397,7 +382,6 @@ func (g *promptCardGate) waiting(sessionID string, q *sessionprompt.Question, no
 }
 
 func (g *promptCardGate) forget(sessionID string) {
-	delete(g.since, sessionID)
 	delete(g.carded, sessionID)
 }
 
@@ -420,7 +404,6 @@ func (a *API) startSessionQuestionMonitor(questions platformSessionQuestions, ef
 			for range ticker.C {
 				ctx := context.Background()
 				running := make(map[string]bool)
-				grace := a.decisionPromptGrace(ctx)
 				for _, id := range a.sessionMgr.ListRunningSessions() {
 					running[id] = true
 					current := ""
@@ -430,7 +413,7 @@ func (a *API) startSessionQuestionMonitor(questions platformSessionQuestions, ef
 					}
 					previous := last[id]
 					if current == previous {
-						if gate.waiting(id, q, time.Now(), grace) && !a.decisionPromptEscalated(current) {
+						if gate.waiting(id, q) && !a.decisionPromptEscalated(current) {
 							a.syncDecisionPromptState(ctx, id, q, true, true)
 						}
 						continue
@@ -447,10 +430,9 @@ func (a *API) startSessionQuestionMonitor(questions platformSessionQuestions, ef
 					}
 					a.recovery().PersistAwaitingInput(id, current != "")
 					// The pending question is also a card in the decision
-					// queue: at once when it is the person's own question,
-					// after the grace period when it is a routine prompt the
-					// operator answers.
-					a.syncDecisionPromptState(ctx, id, q, true, gate.changed(id, q, time.Now(), grace))
+					// queue when it is the person's own decision; any other
+					// prompt is the operator's and never becomes a card.
+					a.syncDecisionPromptState(ctx, id, q, true, gate.changed(id, q))
 				}
 				for id := range last {
 					if !running[id] {

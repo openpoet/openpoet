@@ -138,6 +138,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Decision queue**: only the person's own decisions in a session become a
+  card: `AskUserQuestion` (codex `requestUserInput` included) and plan
+  approvals. Tool and command permissions (Claude Code hooks, codex and ACP
+  approvals), workspace trust, bypass-permissions and terminal dialogs no
+  longer become a card after the grace period: the session's operator
+  answers them. `sessions.escalate_prompt` refuses them with
+  `session_question_not_a_card`, a decision card can no longer answer them
+  (a card's text was delivered as a deny reason), and migration 103 cancels
+  the open cards of that kind. A tool permission in a session an automation
+  client created no longer sends the person a push.
+
 - **The Docs tools are retired.** `openpoet_create_document` and
   `openpoet_read_document` (and their chat names) are no longer listed to
   agents: `openpoet_create_artifact` with `markdown` publishes a short answer,

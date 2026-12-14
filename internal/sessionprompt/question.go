@@ -88,6 +88,25 @@ func (q *Question) OptionByIndex(index int) (Option, bool) {
 	return Option{}, false
 }
 
+// IsOwnerDecision reports whether a pending question is a product or scope
+// decision that belongs to the account owner: the agent's own question
+// (AskUserQuestion, codex requestUserInput) and a plan to approve. Only these
+// may become a card of the decision queue. Every other kind (a tool or
+// command permission, workspace trust, the bypass-permissions disclaimer, a
+// y/n confirmation, any terminal menu, a kind added later) is answered by the
+// operator that drives the session, which already gets awaiting_input, and
+// never reaches the queue.
+func IsOwnerDecision(q *Question) bool {
+	if q == nil {
+		return false
+	}
+	switch q.Kind {
+	case KindAskUserQuestion, KindPlanApproval:
+		return true
+	}
+	return false
+}
+
 // HashID derives a stable question id from its content, so the same dialog
 // keeps its id across repaints and a different dialog never reuses it.
 func HashID(prefix string, parts ...string) string {

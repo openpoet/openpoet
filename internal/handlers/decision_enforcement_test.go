@@ -30,48 +30,42 @@ func TestDecisionPromptIsOwnersOnlyForTheAgentsQuestionAndPlanApproval(t *testin
 	}
 }
 
-func TestPromptCardGateWaitsTheGracePeriodForRoutinePrompts(t *testing.T) {
-	grace := 60 * time.Second
-	start := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+func TestPromptCardGateSendsOnlyThePersonsDecisions(t *testing.T) {
 	gate := newPromptCardGate()
 
 	ask := &sessionprompt.Question{ID: "h_ask", Kind: sessionprompt.KindAskUserQuestion}
-	if !gate.changed("s1", ask, start, grace) {
+	if !gate.changed("s1", ask) {
 		t.Fatal("the agent's own question must become a card at once")
 	}
-	if gate.waiting("s1", ask, start.Add(2*time.Minute), grace) {
+	if gate.waiting("s1", ask) {
 		t.Fatal("a question already sent must not be sent again")
 	}
+	plan := &sessionprompt.Question{ID: "h_plan", Kind: sessionprompt.KindPlanApproval}
+	if !gate.changed("s1", plan) {
+		t.Fatal("a plan to approve must become a card at once")
+	}
 
-	trust := &sessionprompt.Question{ID: "t_trust", Kind: sessionprompt.KindWorkspaceTrust}
-	if gate.changed("s1", trust, start, grace) {
-		t.Fatal("a routine prompt must not become a card when it appears")
+	for _, kind := range []string{
+		sessionprompt.KindToolPermission, sessionprompt.KindWorkspaceTrust, sessionprompt.KindBypassPermissions,
+		sessionprompt.KindConfirm, sessionprompt.KindSelection, "something_new", "",
+	} {
+		q := &sessionprompt.Question{ID: "q_" + kind, Kind: kind}
+		if gate.changed("s1", q) {
+			t.Fatalf("a %q prompt must not become a card when it appears", kind)
+		}
+		// However long it waits unanswered, it never becomes a card.
+		for i := 0; i < 3; i++ {
+			if gate.waiting("s1", q) {
+				t.Fatalf("a %q prompt must never become a card while it waits", kind)
+			}
+		}
 	}
-	if gate.waiting("s1", trust, start.Add(59*time.Second), grace) {
-		t.Fatal("a routine prompt must wait the whole grace period")
-	}
-	// The operator answers within the grace period: the question goes away.
-	if gate.changed("s1", nil, start.Add(5*time.Second), grace) {
+	if gate.changed("s1", nil) || gate.waiting("s1", nil) {
 		t.Fatal("no question, no card")
 	}
-	if gate.waiting("s1", nil, start.Add(2*time.Minute), grace) {
-		t.Fatal("an answered prompt must never become a card")
-	}
-
-	perm := &sessionprompt.Question{ID: "h_perm", Kind: sessionprompt.KindToolPermission}
-	gate.changed("s1", perm, start, grace)
-	if !gate.waiting("s1", perm, start.Add(60*time.Second), grace) {
-		t.Fatal("a routine prompt nobody answered must become a card after the grace period")
-	}
-	if gate.waiting("s1", perm, start.Add(61*time.Second), grace) {
-		t.Fatal("once only")
-	}
 	gate.forget("s1")
-	if gate.waiting("s1", perm, start.Add(10*time.Minute), grace) {
-		t.Fatal("a forgotten session has no start time: nothing is due")
-	}
-	if !newPromptCardGate().changed("s2", perm, start, 0) {
-		t.Fatal("a grace period of 0 sends routine prompts at once")
+	if !gate.changed("s1", ask) {
+		t.Fatal("a forgotten session sends its question again")
 	}
 }
 
@@ -138,27 +132,29 @@ func sessionCards(t *testing.T, api *API, sessionID string, statuses ...string) 
 	return cards
 }
 
-func TestRoutinePromptBecomesACardOnlyWhenAskedTo(t *testing.T) {
+func TestOperatorPromptCannotBeEscalatedToACard(t *testing.T) {
 	api, _ := decisionEnforcementFixture(t)
 	ctx := context.Background()
 	trust := &sessionprompt.Question{ID: "t_trust", Source: sessionprompt.SourceTerminal, Kind: sessionprompt.KindWorkspaceTrust,
 		Text: "Is this a project you trust?", Options: []sessionprompt.Option{{Index: 1, Label: "No, exit"}, {Index: 2, Label: "Yes"}}}
-	api.syncDecisionPromptState(ctx, "sess-enf", trust, true, false)
-	if cards := sessionCards(t, api, "sess-enf"); len(cards) != 0 {
-		t.Fatalf("a routine prompt in its grace period made %d card(s)", len(cards))
-	}
-	// The operator escalates it: a card now, with the urgency it chose.
 	card, err := decisionPromptEscalator{api: api}.EscalateQuestion(ctx, "sess-enf", trust, "now")
-	if err != nil || card == nil {
-		t.Fatalf("escalate = %v, %v", card, err)
+	if err != nil || card != nil || api.decisionPromptEscalated("t_trust") {
+		t.Fatalf("escalating workspace trust = %+v, %v", card, err)
 	}
-	if card.Urgency != "now" || card.Source != decisionPromptSource || !api.decisionPromptEscalated("t_trust") {
-		t.Fatalf("escalated card = %+v", card)
+	if cards := sessionCards(t, api, "sess-enf"); len(cards) != 0 {
+		t.Fatalf("an escalated workspace trust made %d card(s)", len(cards))
+	}
+	// The agent's own question can be escalated with another urgency.
+	ask := &sessionprompt.Question{ID: "h_ask", Source: sessionprompt.SourceHook, Kind: sessionprompt.KindAskUserQuestion, AcceptsText: true,
+		Text: "Which database?", Options: []sessionprompt.Option{{Index: 1, Label: "Postgres"}, {Index: 2, Label: "SQLite"}}}
+	card, err = decisionPromptEscalator{api: api}.EscalateQuestion(ctx, "sess-enf", ask, "now")
+	if err != nil || card == nil || card.Urgency != "now" || card.Source != decisionPromptSource || !api.decisionPromptEscalated("h_ask") {
+		t.Fatalf("escalating the agent's question = %+v, %v", card, err)
 	}
 	// The question went away (answered): its card is cancelled.
 	api.syncDecisionPromptState(ctx, "sess-enf", nil, true, false)
-	if open := sessionCards(t, api, "sess-enf"); len(open) != 0 {
-		t.Fatalf("the card of an answered prompt stayed open: %+v", open)
+	if open := sessionCards(t, api, "sess-enf", "queued", "on_desk", "snoozed"); len(open) != 0 {
+		t.Fatalf("the card of an answered question stayed open: %+v", open)
 	}
 }
 

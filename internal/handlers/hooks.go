@@ -704,8 +704,10 @@ func (h *HookHandler) HandlePermission(w http.ResponseWriter, r *http.Request) {
 			},
 		})
 
-		// Send push notification for permission request
-		if h.notifService != nil && h.shouldSendPush(sessionID, true) {
+		// Send push notification for permission request. A session an
+		// automation client drives has an operator that answers its
+		// permissions (it gets awaiting_input): the person is not pushed.
+		if h.notifService != nil && !h.sessionDrivenByAutomation(sessionID) && h.shouldSendPush(sessionID, true) {
 			notifToolName := "Tool"
 			if tn, ok := hookEvent["tool_name"].(string); ok {
 				notifToolName = tn
@@ -1703,6 +1705,19 @@ func (h *HookHandler) shouldSendPush(sessionID string, isPermission bool) bool {
 	}
 	h.lastPushSent[sessionID] = time.Now()
 	return true
+}
+
+// sessionDrivenByAutomation reports whether an automation client created the
+// session (sessions.spawned_by), so its operator, not the person, answers the
+// session's tool permissions.
+func (h *HookHandler) sessionDrivenByAutomation(sessionID string) bool {
+	if h.api == nil || h.api.db == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	s, err := h.api.db.GetSession(ctx, sessionID)
+	return err == nil && s != nil && strings.HasPrefix(s.SpawnedBy, "automation_client:")
 }
 
 // MarkUserStopped marks a session as explicitly stopped by the user,

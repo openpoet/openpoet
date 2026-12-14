@@ -47,8 +47,8 @@ type SessionQuestionEscalator interface {
 	EscalateQuestion(ctx context.Context, sessionID string, question *sessionprompt.Question, urgency string) (*DecisionCardView, error)
 }
 
-// SetEscalator lets an actor send a routine prompt to the person's decision
-// queue without waiting for its grace period.
+// SetEscalator lets an actor send the person's own pending decision (the
+// agent's question, a plan to approve) to the decision queue.
 func (s *SessionQuestionService) SetEscalator(escalator SessionQuestionEscalator) {
 	s.escalator = escalator
 }
@@ -63,7 +63,9 @@ type EscalateSessionQuestionCommand struct {
 }
 
 // Escalate turns the session's pending question into a decision card now.
-// The question must still be the pending one; the card answers it.
+// The question must still be the pending one and the person's own decision
+// (sessionprompt.IsOwnerDecision); the card answers it. A tool permission,
+// workspace trust, bypass-permissions or terminal dialog is refused.
 func (s *SessionQuestionService) Escalate(ctx context.Context, command EscalateSessionQuestionCommand) (*DecisionCardView, error) {
 	if s == nil || s.port == nil || s.escalator == nil {
 		return nil, conflictError("session_question_escalation_unavailable", "escalating a session question is unavailable")
@@ -87,6 +89,10 @@ func (s *SessionQuestionService) Escalate(ctx context.Context, command EscalateS
 	}
 	if question == nil || question.ID != command.QuestionID {
 		return nil, conflictError("session_question_changed", "the session is no longer waiting on that question; re-read sessions.get")
+	}
+	if !sessionprompt.IsOwnerDecision(question) {
+		return nil, validationError("session_question_not_a_card",
+			"only ask_user_question and plan_approval become decision cards; a "+question.Kind+" prompt is the operator's to answer with sessions.answer_prompt")
 	}
 	card, err := s.escalator.EscalateQuestion(ctx, command.SessionID, question, command.Urgency)
 	if err != nil {
@@ -126,6 +132,12 @@ type AnswerSessionQuestionCommand struct {
 	// question accepts no text, the option is answered and the text dropped
 	// instead of the whole answer being refused.
 	TextIsComment bool
+	// FromDecisionCard marks an answer that comes from a decision card (its
+	// answer, a context request or its deletion). It may only answer the
+	// person's own decision (sessionprompt.IsOwnerDecision): a card's free
+	// text must never reach a tool permission as a deny reason, nor a card's
+	// option grant one.
+	FromDecisionCard bool
 }
 
 type AnswerSessionQuestionResult struct {
@@ -176,6 +188,10 @@ func (s *SessionQuestionService) Answer(ctx context.Context, command AnswerSessi
 	}
 	if question.ID != questionID {
 		return nil, conflictError("session_question_changed", "The pending question is now "+question.ID+"; re-read sessions.get and answer that one")
+	}
+	if command.FromDecisionCard && !sessionprompt.IsOwnerDecision(question) {
+		return nil, conflictError("session_question_not_a_card",
+			"a decision card cannot answer a "+question.Kind+" prompt; the session operator answers it with sessions.answer_prompt")
 	}
 	answer := command.Answer
 	if command.TextIsComment && answer.Option > 0 && !question.AcceptsText {
