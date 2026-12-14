@@ -338,7 +338,9 @@ func (h *StructuredViewHandler) resolveJSONLSourceContext(ctx context.Context, s
 		return nil, "not_found"
 	}
 
-	if sess.Backend == "copilot" || sess.Backend == "codex" || sess.Backend == "opencode" {
+	// Codex and Antigravity write no Claude-style JSONL; Antigravity's own
+	// conversation store is a private SQLite file.
+	if sess.Backend == "copilot" || sess.Backend == "codex" || sess.Backend == "opencode" || sess.Backend == "antigravity" {
 		return nil, "unsupported_backend"
 	}
 	providerSessionID := strings.TrimSpace(sess.ProviderSessionID)
@@ -379,7 +381,7 @@ func (h *StructuredViewHandler) resolveJSONLSourceContext(ctx context.Context, s
 func (h *StructuredViewHandler) ReadSessionTranscript(ctx context.Context, sessionID string) ([]*jsonlview.SessionEvent, string, error) {
 	source, reason := h.resolveJSONLSourceContext(ctx, sessionID)
 	if reason == "unsupported_backend" {
-		if sess, err := h.db.GetSession(ctx, sessionID); err == nil && sess.Backend == "codex" {
+		if sess, err := h.db.GetSession(ctx, sessionID); err == nil && (sess.Backend == "codex" || sess.Backend == "antigravity") {
 			return h.readCodexTranscript(ctx, sess)
 		}
 	}
