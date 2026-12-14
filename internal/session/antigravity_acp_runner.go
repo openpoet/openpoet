@@ -721,11 +721,16 @@ func (r *AntigravityACPRunner) applyConfiguredSettings(ctx context.Context) {
 		// A value agy refuses is skipped; the session runs agy's default.
 		r.writeWarning("Antigravity "+label+" not applied", err.Error())
 	}
+	effort := r.agy.ReasoningEffort
 	if r.agy.Model != "" {
-		try("model", r.setOption(ctx, "model", "", r.agy.Model))
+		slugEffort, err := r.setModel(ctx, r.agy.Model)
+		try("model", err)
+		if effort == "" {
+			effort = slugEffort
+		}
 	}
-	if r.agy.ReasoningEffort != "" {
-		try("effort", r.setOption(ctx, "", "thought_level", r.agy.ReasoningEffort))
+	if effort != "" {
+		try("effort", r.setOption(ctx, "", "thought_level", effort))
 	}
 	if r.agy.Mode != "" && r.agy.Mode != "default" {
 		try("mode", r.setMode(ctx, r.agy.Mode))
@@ -826,11 +831,58 @@ func (r *AntigravityACPRunner) setMode(ctx context.Context, mode string) error {
 // SetModel, SetEffort and SetMode change the running session (manager
 // SetSessionModel/SetSessionEffort and the structured view).
 func (r *AntigravityACPRunner) SetModel(ctx context.Context, model string) error {
-	if err := r.setOption(ctx, "model", "", model); err != nil {
+	slugEffort, err := r.setModel(ctx, model)
+	if err != nil {
 		return r.settingError("model", err)
+	}
+	if slugEffort != "" {
+		if err := r.setOption(ctx, "", "thought_level", slugEffort); err != nil {
+			return r.settingError("effort", err)
+		}
 	}
 	r.reportEffectiveSettings()
 	return nil
+}
+
+// agyEffortSuffixes are the effort levels agy appends to a model slug in
+// `agy models` (gemini-4-hydrogen-low, ...).
+var agyEffortSuffixes = []string{"xhigh", "medium", "high", "low", "max"}
+
+// splitAgyModelEffort splits a slug from `agy models` into the base model and
+// its effort suffix: "gemini-4-hydrogen-low" -> "gemini-4-hydrogen", "low".
+func splitAgyModelEffort(slug string) (base, effort string, ok bool) {
+	i := strings.LastIndex(slug, "-")
+	if i <= 0 || i == len(slug)-1 {
+		return "", "", false
+	}
+	suffix := strings.ToLower(slug[i+1:])
+	for _, e := range agyEffortSuffixes {
+		if suffix == e {
+			return slug[:i], e, true
+		}
+	}
+	return "", "", false
+}
+
+// setModel sets the model option. Over ACP agy lists base models
+// (gemini-4-hydrogen) with the effort as a separate thought_level option,
+// while `agy models` (the model picker) lists one slug per effort
+// (gemini-4-hydrogen-low). A slug agy does not offer is retried as its base
+// model; slugEffort is then the effort the slug named, for the caller to
+// apply.
+func (r *AntigravityACPRunner) setModel(ctx context.Context, want string) (slugEffort string, err error) {
+	err = r.setOption(ctx, "model", "", want)
+	if err == nil || !errors.Is(err, ErrInvalidSessionSetting) {
+		return "", err
+	}
+	base, effort, ok := splitAgyModelEffort(want)
+	if !ok {
+		return "", err
+	}
+	if baseErr := r.setOption(ctx, "model", "", base); baseErr != nil {
+		return "", err
+	}
+	return effort, nil
 }
 
 func (r *AntigravityACPRunner) SetEffort(ctx context.Context, effort string) error {

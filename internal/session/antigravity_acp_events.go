@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -152,6 +153,14 @@ func (r *AntigravityACPRunner) permissionTool(tc acp.ToolCall) (string, map[stri
 		input = map[string]interface{}{}
 	}
 	input["agy_kind"] = state.Kind
+	// agy 1.5.30 asks for an MCP tool as kind "execute" with an empty command
+	// and rawInput {ServerName, ToolName, Arguments}: name it as Claude Code
+	// does (mcp__server__tool) so a Bash rule never decides it.
+	server, _ := input["ServerName"].(string)
+	toolName, _ := input["ToolName"].(string)
+	if server, toolName = strings.TrimSpace(server), strings.TrimSpace(toolName); server != "" && toolName != "" {
+		return "mcp__" + r.configuredMCPName(server) + "__" + toolName, input
+	}
 	switch state.Kind {
 	case "execute":
 		input["command"] = state.Command
@@ -173,6 +182,33 @@ func (r *AntigravityACPRunner) permissionTool(tc acp.ToolCall) (string, map[stri
 		return state.Title, input
 	}
 	return "Antigravity tool", input
+}
+
+// agyMCPSuffix is what agy 1.5.30 appends to the name of an MCP server passed
+// in session/new ("openpoet" runs as "openpoet_1a2b3c4d").
+var agyMCPSuffix = regexp.MustCompile(`^(.+)_[0-9a-f]{8}$`)
+
+// configuredMCPName maps agy's name for a session MCP server back to the name
+// OpenPoet passed, so approvals and rules see mcp__openpoet__..., as with the
+// other agents. A name OpenPoet did not pass is kept as agy reports it.
+func (r *AntigravityACPRunner) configuredMCPName(server string) string {
+	m := agyMCPSuffix.FindStringSubmatch(server)
+	if m == nil || r.cfg == nil {
+		return server
+	}
+	var parsed struct {
+		MCPServers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if json.Unmarshal([]byte(r.cfg.MCPConfigJSON), &parsed) != nil {
+		return server
+	}
+	if _, ok := parsed.MCPServers[server]; ok {
+		return server
+	}
+	if _, ok := parsed.MCPServers[m[1]]; ok {
+		return m[1]
+	}
+	return server
 }
 
 // askInteraction asks one of agy's native single-choice questions.

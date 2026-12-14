@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"openpoet/internal/acp"
 	"openpoet/internal/agyterms"
 	"openpoet/internal/database"
 )
@@ -644,5 +645,85 @@ func TestAgyACPSuspendedAccountBlocksLaterPrompts(t *testing.T) {
 				t.Fatalf("terminal lacks the appeal link: %q", h.output())
 			}
 		})
+	}
+}
+
+// TestAgyACPModelSlugWithEffortSuffix: `agy models` (the picker) lists one
+// slug per effort (gemini-4-hydrogen-low) while ACP offers the base model and
+// a separate thought_level, as agy 1.5.25 does. The slug is applied as base
+// model + effort instead of being dropped.
+func TestAgyACPModelSlugWithEffortSuffix(t *testing.T) {
+	h := newAgyHarness(t, map[string]interface{}{"model": "gemini-3-flash-low"}, nil)
+	h.start()
+	set := map[string]string{}
+	for _, p := range h.sent("session/set_config_option") {
+		set[p["configId"].(string)] = p["value"].(string)
+	}
+	if set["model"] != "gemini-3-flash" || set["thinking"] != "Low" {
+		t.Fatalf("config options set = %v, want base model and the slug's effort", set)
+	}
+	if strings.Contains(h.output(), "not applied") {
+		t.Fatalf("slug reported as not applied: %q", h.output())
+	}
+
+	ctx := context.Background()
+	if err := h.runner.SetModel(ctx, "gemini-3-pro-high"); err != nil {
+		t.Fatal(err)
+	}
+	model, effort, _ := h.runner.currentSettings()
+	if model != "gemini-3-pro" || !strings.EqualFold(effort, "high") {
+		t.Fatalf("after SetModel: model=%q effort=%q", model, effort)
+	}
+	if err := h.runner.SetModel(ctx, "gemini-9-unknown-low"); err == nil || !strings.Contains(err.Error(), "gemini-9-unknown-low") {
+		t.Fatalf("unknown slug = %v, want the original slug in the error", err)
+	}
+}
+
+func TestSplitAgyModelEffort(t *testing.T) {
+	for _, c := range []struct{ in, base, effort string }{
+		{"gemini-4-hydrogen-low", "gemini-4-hydrogen", "low"},
+		{"gemini-4-hydrogen-XHigh", "gemini-4-hydrogen", "xhigh"},
+		{"gemini-3.8-flash-medium", "gemini-3.8-flash", "medium"},
+		{"gemini-3.8-flash", "", ""},
+		{"claude-opus-5-5", "", ""},
+		{"-low", "", ""},
+	} {
+		base, effort, _ := splitAgyModelEffort(c.in)
+		if base != c.base || effort != c.effort {
+			t.Errorf("split(%q) = %q %q, want %q %q", c.in, base, effort, c.base, c.effort)
+		}
+	}
+}
+
+// TestAgyPermissionToolNamesMCPTools: agy 1.5.30 asks approval for an MCP
+// tool as kind "execute" with rawInput {ServerName, ToolName, Arguments} (seen
+// live on 2026-12-14). It is named mcp__server__tool, never "Bash"; a real
+// command keeps the Bash name.
+func TestAgyPermissionToolNamesMCPTools(t *testing.T) {
+	h := newAgyHarness(t, nil, func(cfg *SessionConfig, _ map[string]string) {
+		cfg.MCPConfigJSON = `{"mcpServers":{"openpoet":{"command":"/opt/openpoet","args":["mcp-exec"]}}}`
+	})
+	h.start()
+	// agy names a session server "<name>_<8 hex>"; the configured name is used.
+	tool, input := h.runner.permissionTool(acp.ToolCall{
+		ToolCallID: "call_mcp", Title: "MCP Tool openpoet_list_decisions", Kind: "execute",
+		RawInput: json.RawMessage(`{"Arguments":{},"ServerName":"openpoet_1a2b3c4d","ToolName":"openpoet_list_decisions"}`),
+	})
+	if tool != "mcp__openpoet__openpoet_list_decisions" || input["ToolName"] != "openpoet_list_decisions" {
+		t.Fatalf("mcp approval = %q %v", tool, input)
+	}
+	// A server OpenPoet did not pass keeps agy's name.
+	if tool, _ := h.runner.permissionTool(acp.ToolCall{
+		ToolCallID: "call_other", Kind: "execute",
+		RawInput: json.RawMessage(`{"ServerName":"github_0123abcd","ToolName":"search"}`),
+	}); tool != "mcp__github_0123abcd__search" {
+		t.Fatalf("unknown server approval = %q", tool)
+	}
+	tool, input = h.runner.permissionTool(acp.ToolCall{
+		ToolCallID: "call_cmd", Title: "date", Kind: "execute",
+		RawInput: json.RawMessage(`{"CommandLine":"date","WaitMsBeforeAsync":5000}`),
+	})
+	if tool != "Bash" || input["agy_kind"] != "execute" {
+		t.Fatalf("command approval = %q %v", tool, input)
 	}
 }
