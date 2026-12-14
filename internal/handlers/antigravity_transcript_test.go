@@ -75,16 +75,25 @@ func TestAntigravityACPSessionMessagesReadPersistedTranscript(t *testing.T) {
 	}
 }
 
-// TestAntigravityCLISessionHasNoStructuredTranscript: the TUI runtime keeps
-// its conversation only in agy's private store, so sessions.messages says the
-// transcript is unavailable instead of answering with an empty list.
-func TestAntigravityCLISessionHasNoStructuredTranscript(t *testing.T) {
+// TestAntigravityOlderCLISessionReadsItsStoredTranscript: the agy TUI runtime
+// was removed; a session recorded with its antigravity/cli harness runs over
+// ACP when it is reopened, and its stored transcript is served like any other.
+func TestAntigravityOlderCLISessionReadsItsStoredTranscript(t *testing.T) {
 	db, sess := newAntigravityTranscriptTest(t, "antigravity/cli")
+	ctx := context.Background()
+	for i, row := range []database.CodexTranscriptEvent{
+		{EventID: 1, Kind: "user", Text: "oi"},
+		{EventID: 2, Kind: "assistant", Text: "olá"},
+	} {
+		row.SessionID, row.CreatedAt = sess.ID, time.Now().Add(time.Duration(i)*time.Second)
+		if err := db.InsertCodexTranscriptEvent(ctx, &row); err != nil {
+			t.Fatal(err)
+		}
+	}
 	h := NewStructuredViewHandler(db, nil, nil)
 	service := application.NewSessionMessageService(db, platformSessionEventReader{handler: h})
-	_, err := service.Read(context.Background(), application.SessionMessagesQuery{SessionID: sess.ID})
-	var appErr *application.Error
-	if !asApplicationError(err, &appErr) || appErr.Code != "session_transcript_unavailable" {
-		t.Fatalf("err = %v, want session_transcript_unavailable", err)
+	result, err := service.Read(ctx, application.SessionMessagesQuery{SessionID: sess.ID})
+	if err != nil || len(result.Messages) != 2 || result.Messages[1].Text != "olá" {
+		t.Fatalf("result = %+v err = %v", result, err)
 	}
 }

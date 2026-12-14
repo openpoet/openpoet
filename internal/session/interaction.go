@@ -45,8 +45,6 @@ type interactionRegistry struct {
 	firstSeen map[string]map[string]time.Time // sessionID -> questionID -> first detection
 	// permissionModes is each session's last observed permission mode.
 	permissionModes map[string]sessionprompt.PermissionModeState
-	// agyScreens is what each agy TUI session's screen has reported.
-	agyScreens map[string]*agyScreenFlags
 }
 
 const (
@@ -61,9 +59,6 @@ func (r *interactionRegistry) lazyInit() {
 		r.firstSeen = make(map[string]map[string]time.Time)
 		r.permissionModes = make(map[string]sessionprompt.PermissionModeState)
 	}
-	if r.agyScreens == nil {
-		r.agyScreens = make(map[string]*agyScreenFlags)
-	}
 }
 
 // resetScreen gives a (re)started session a fresh emulated terminal of the
@@ -75,7 +70,6 @@ func (m *Manager) resetScreen(sessionID string, rows, cols int) {
 	m.interaction.screens[sessionID] = sessionprompt.NewScreen(rows, cols)
 	delete(m.interaction.firstSeen, sessionID)
 	delete(m.interaction.permissionModes, sessionID)
-	delete(m.interaction.agyScreens, sessionID)
 }
 
 func (m *Manager) screen(sessionID string) *sessionprompt.Screen {
@@ -106,7 +100,6 @@ func (m *Manager) forgetInteraction(sessionID string) {
 	delete(m.interaction.startup, sessionID)
 	delete(m.interaction.firstSeen, sessionID)
 	delete(m.interaction.permissionModes, sessionID)
-	delete(m.interaction.agyScreens, sessionID)
 }
 
 // SetStartupState records the initial-prompt progress of a session.

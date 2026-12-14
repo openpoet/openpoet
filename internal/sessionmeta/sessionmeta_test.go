@@ -138,14 +138,15 @@ func TestSessionValuesLinesNeverSayDefault(t *testing.T) {
 
 func TestFromProjectConfigDescribesAntigravity(t *testing.T) {
 	meta := FromProjectConfig("antigravity", `{"model":"gemini-3-pro","reasoning_effort":"high","mode":"accept_edits","agent":"reviewer"}`)
-	if meta.Harness != "antigravity/cli" || meta.Model != "gemini-3-pro" || meta.Effort != "high" {
+	if meta.Harness != "antigravity/acp" || meta.Model != "gemini-3-pro" || meta.Effort != "high" {
 		t.Fatalf("meta = %+v", meta)
 	}
-	if meta.HarnessDetails != "runtime: cli | mode: accept-edits | agent: reviewer" {
+	if meta.HarnessDetails != "runtime: acp | mode: accept-edits | agent: reviewer" {
 		t.Fatalf("details = %q", meta.HarnessDetails)
 	}
-	if got := FromProjectConfig("antigravity", `{"runtime":"acp"}`).Harness; got != "antigravity/acp" {
-		t.Fatalf("acp harness = %q", got)
+	// The agy TUI is not supported: an older "cli" config runs over ACP.
+	if got := FromProjectConfig("antigravity", `{"runtime":"cli"}`).Harness; got != "antigravity/acp" {
+		t.Fatalf("cli config harness = %q", got)
 	}
 }
 

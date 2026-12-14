@@ -33,12 +33,14 @@ async function main() {
       const app = window.app;
       if (!app) return { ok: false, error: 'app missing' };
       app.showProjectModal({ name: 'agy-e2e', path: '/home/dev/app', type: 'local', backend: 'antigravity',
-        backend_config: JSON.stringify({ runtime: 'acp', mode: 'plan', auth_method: 'gemini-api-key', agent: 'reviewer' }) });
+        backend_config: JSON.stringify({ runtime: 'cli', mode: 'plan', auth_method: 'gemini-api-key', agent: 'reviewer' }) });
       await new Promise(resolve => setTimeout(resolve, 300));
       const formEl = document.getElementById('project-form');
       if (!formEl) return { ok: false, error: 'project form missing' };
       const panel = document.getElementById('antigravity-backend-config');
       const option = formEl.querySelector('[name="backend"] option[value="antigravity"]');
+      // ACP is the only runtime: no selector, and an older "cli" config saves as ACP.
+      const runtimeSelect = !!formEl.querySelector('[name="antigravity_runtime"]');
       const config = JSON.parse(app._buildProjectBackendConfig(new FormData(formEl)));
       const tos = document.getElementById('antigravity-tos-notice');
       const tosLinks = tos ? [...tos.querySelectorAll('a')].map(a => a.href) : [];
@@ -49,13 +51,14 @@ async function main() {
       const hiddenForCodex = panel.classList.contains('hidden');
       app.hideModal?.();
       const badge = app._renderProjectCard({ id: 1, name: 'p', path: '/home/dev/app', type: 'local', backend: 'antigravity', tags: [] });
-      return { ok: true, hasOption: !!option, panelShown: !!panel, config, hiddenForCodex, badge,
+      return { ok: true, hasOption: !!option, panelShown: !!panel, runtimeSelect, config, hiddenForCodex, badge,
         tosText: tos?.textContent || '', tosLinks, catalogBundled: !!catalog?.bundled, catalogSize: (catalog?.models || []).length,
         statusHint: app._catalogStatusHint(catalog) };
     });
     assert.equal(form.ok, true, form.error || 'form smoke failed');
     assert.equal(form.hasOption, true, 'backend select lacks Antigravity');
     assert.equal(form.panelShown, true, 'Antigravity settings panel missing');
+    assert.equal(form.runtimeSelect, false, 'the Antigravity form must not offer a runtime choice');
     assert.equal(form.config.runtime, 'acp');
     assert.equal(form.config.mode, 'plan');
     assert.equal(form.config.auth_method, 'gemini-api-key');
@@ -135,7 +138,7 @@ async function main() {
     });
     assert.equal(palette.ok, true, palette.error || 'palette smoke failed');
     assert.equal(palette.structured, true, 'an ACP session must use the structured runner path');
-    assert.equal(palette.cliStructured, false, 'the agy CLI runtime is a plain terminal');
+    assert.equal(palette.cliStructured, true, 'an older antigravity/cli session runs over ACP too');
     assert.equal(palette.opened, true);
     for (const label of ['/help', '/status', '/model', '/mode', '/stop', '/review', '/explain']) {
       assert.ok(palette.rootLabels.includes(label), `missing ${label} in ${palette.rootLabels}`);

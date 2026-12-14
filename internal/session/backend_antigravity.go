@@ -9,20 +9,17 @@ import (
 )
 
 // AntigravityBackend implements BackendStrategy for Google's Antigravity CLI
-// (`agy`). It has two runtimes, mirroring Codex's app-server/tui split:
-//
-//   - "cli" (default): the interactive `agy` TUI in a PTY. Integration comes
-//     from the workspace hooks file (.agents/hooks.json → `openpoet
-//     hook-bridge`) and from what the terminal shows.
-//   - "acp": OpenPoet drives `agy acp` over the Agent Client Protocol
-//     (JSON-RPC on stdio) with a structured runner. Approvals, questions,
-//     model/effort/mode changes, usage and the transcript come from the
-//     protocol.
+// (`agy`). It has one runtime, "acp": OpenPoet drives `agy acp` over the
+// Agent Client Protocol (JSON-RPC on stdio) with a structured runner.
+// Approvals, questions, model/effort/mode changes, usage and the transcript
+// come from the protocol. The interactive `agy` TUI is not supported: its
+// questions and Esc cancellations reach no hook, so OpenPoet could not tell
+// when it waits or stops. A project configured with "runtime":"cli" runs over
+// ACP.
 type AntigravityBackend struct{}
 
 const (
 	AntigravityRuntimeACP = "acp"
-	AntigravityRuntimeCLI = "cli"
 
 	// antigravityMCPConfigEnv mirrors mcp.MCPConfigEnvVar (the session
 	// package does not import mcp).
@@ -69,7 +66,7 @@ type AntigravityConfig struct {
 
 func parseAntigravityConfig(raw string) AntigravityConfig {
 	cfg := AntigravityConfig{
-		Runtime:         AntigravityRuntimeCLI,
+		Runtime:         AntigravityRuntimeACP,
 		EnableMCP:       true,
 		IsolateSessions: true,
 	}
@@ -86,15 +83,10 @@ func parseAntigravityConfig(raw string) AntigravityConfig {
 	return cfg
 }
 
-// NormalizeAntigravityRuntime maps a configured runtime to "acp" or "cli";
-// anything else is the CLI, the default.
-func NormalizeAntigravityRuntime(v string) string {
-	switch strings.TrimSpace(strings.ToLower(v)) {
-	case "acp", "agent-client-protocol":
-		return AntigravityRuntimeACP
-	default:
-		return AntigravityRuntimeCLI
-	}
+// NormalizeAntigravityRuntime maps any configured runtime to "acp", the only
+// one OpenPoet supports; a "cli" left in an older backend_config runs over ACP.
+func NormalizeAntigravityRuntime(string) string {
+	return AntigravityRuntimeACP
 }
 
 // NormalizeAntigravityMode maps a configured mode to one agy accepts. "" and
@@ -111,49 +103,17 @@ func NormalizeAntigravityMode(v string) string {
 	}
 }
 
-// useAntigravityACP reports whether a project runs Antigravity over ACP.
-func useAntigravityACP(backend, rawConfig string) bool {
-	return BackendType(strings.TrimSpace(backend)) == BackendAntigravity &&
-		parseAntigravityConfig(rawConfig).Runtime == AntigravityRuntimeACP
+// useAntigravityACP reports whether a project runs Antigravity, which always
+// runs over ACP.
+func useAntigravityACP(backend, _ string) bool {
+	return BackendType(strings.TrimSpace(backend)) == BackendAntigravity
 }
 
+// BuildCLIArgs returns the `agy acp` arguments. Model, effort and mode are
+// session config options in ACP, set after session/new, not flags; a reopen
+// resumes with session/load.
 func (b *AntigravityBackend) BuildCLIArgs(cfg *SessionConfig) []string {
 	ac := parseAntigravityConfig(cfg.BackendConfig)
-	if ac.Runtime == AntigravityRuntimeACP {
-		return b.buildACPArgs(cfg, ac)
-	}
-	var args []string
-	if ac.Model != "" {
-		args = append(args, "--model", ac.Model)
-	}
-	if ac.ReasoningEffort != "" {
-		args = append(args, "--effort", ac.ReasoningEffort)
-	}
-	if ac.Mode != "default" {
-		args = append(args, "--mode", ac.Mode)
-	}
-	if ac.Agent != "" {
-		args = append(args, "--agent", ac.Agent)
-	}
-	if ac.Sandbox {
-		args = append(args, "--sandbox")
-	}
-	if cfg.DangerouslySkipPermissions || ac.AutoApprove {
-		args = append(args, b.PermissionSkipFlag())
-	}
-	if cfg.IsReopen {
-		if id := strings.TrimSpace(cfg.ProviderSessionID); id != "" {
-			args = append(args, "--conversation", id)
-		} else {
-			args = append(args, "--continue")
-		}
-	}
-	return args
-}
-
-// buildACPArgs returns the `agy acp` arguments. Model, effort and mode are
-// session config options in ACP, set after session/new, not flags.
-func (b *AntigravityBackend) buildACPArgs(cfg *SessionConfig, ac AntigravityConfig) []string {
 	args := []string{"acp"}
 	if ac.Agent != "" {
 		args = append(args, "--agent", ac.Agent)
@@ -182,13 +142,6 @@ func (b *AntigravityBackend) BuildEnvVars(cfg *SessionConfig) map[string]string 
 	// session of the project, so it holds no per-session values).
 	if cfg.ServerAddr != "" {
 		env["OPENPOET_API_URL"] = "http://" + cfg.ServerAddr
-	}
-	// The workspace hooks reach OpenPoet only in the CLI runtime. Over ACP
-	// the runner reports turns, tools and approvals itself; agy may still run
-	// .agents/hooks.json, and without a hook URL the bridge answers neutrally
-	// instead of reporting every event twice.
-	if ac.Runtime == AntigravityRuntimeCLI {
-		env["OPENPOET_HOOK_URL"] = "http://" + cfg.ServerAddr
 	}
 	if ac.BinaryPath != "" {
 		env["OPENPOET_BACKEND_BINARY"] = expandCodexHome(ac.BinaryPath)
@@ -228,7 +181,7 @@ func sanitizeAntigravityPathPart(s string) string {
 }
 
 func (b *AntigravityBackend) StartupMessage(binaryPath, workDir string) string {
-	return fmt.Sprintf("\x1b[90mStarting Antigravity CLI from: %s\r\nWorking directory: %s\x1b[0m\r\n\r\n", binaryPath, workDir)
+	return fmt.Sprintf("\x1b[90mStarting Antigravity (ACP) from: %s\r\nWorking directory: %s\x1b[0m\r\n\r\n", binaryPath, workDir)
 }
 
 func (b *AntigravityBackend) NotFoundMessage() string {

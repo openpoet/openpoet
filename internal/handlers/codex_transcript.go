@@ -21,12 +21,11 @@ const codexTranscriptReadLimit = 2 * database.DefaultCodexTranscriptMaxEvents
 // readCodexTranscript builds a session's conversation from the transcript the
 // Codex app-server runner persists (codex_transcript_events). Codex writes no
 // Claude-style JSONL, so this table is its structured transcript. The
-// Antigravity ACP runner persists its transcript to the same table. The TUI
-// runtimes (codex/tui, antigravity/cli) record nothing there: reason is
-// unsupported_backend for them.
+// Antigravity ACP runner persists its transcript to the same table (an older
+// session recorded as antigravity/cli runs over ACP too). The Codex TUI
+// records nothing there: reason is unsupported_backend for it.
 func (h *StructuredViewHandler) readCodexTranscript(ctx context.Context, sess *database.Session) ([]*jsonlview.SessionEvent, string, error) {
-	switch strings.ToLower(strings.TrimSpace(sess.Harness)) {
-	case "codex/tui", "antigravity/cli":
+	if strings.EqualFold(strings.TrimSpace(sess.Harness), "codex/tui") {
 		return nil, "unsupported_backend", nil
 	}
 	rows, err := h.db.ListCodexTranscriptEvents(ctx, sess.ID, codexTranscriptReadLimit)

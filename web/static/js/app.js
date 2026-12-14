@@ -6889,7 +6889,6 @@ class OpenPoet {
     }
 
     _renderAntigravityBackendConfig(config = {}, visible = false) {
-        const runtime = String(config.runtime || '').toLowerCase() === 'acp' ? 'acp' : 'cli';
         const mode = config.mode || '';
         const authMethod = config.auth_method || '';
         const enableMCP = config.enable_mcp !== false;
@@ -6898,7 +6897,7 @@ class OpenPoet {
                 <div class="backend-config-header">
                     <div>
                         <div class="backend-config-title">Antigravity Settings</div>
-                        <div class="backend-config-subtitle">CLI runs the agy terminal app with OpenPoet hooks; ACP is driven by OpenPoet over the Agent Client Protocol (local projects). OpenPoet syncs AGENTS.md, .agents/skills, hooks and MCP config. Sign in once on the host with <code>agy</code>.</div>
+                        <div class="backend-config-subtitle">OpenPoet drives <code>agy acp</code> over the Agent Client Protocol: the OpenPoet terminal, modals for approvals and agy's questions, and a stored transcript. OpenPoet syncs AGENTS.md, .agents/skills and MCP config. Sign in once on the host with <code>agy</code>.</div>
                     </div>
                 </div>
                 <div class="backend-config-notice backend-config-notice-warn" id="antigravity-tos-notice" role="note">
@@ -6908,13 +6907,6 @@ class OpenPoet {
                     <a href="https://antigravity.google/terms" target="_blank" rel="noopener">Terms</a>
                 </div>
                 <div class="backend-config-grid">
-                    <div class="form-group">
-                        <label class="form-label">Runtime</label>
-                        <select class="form-select" name="antigravity_runtime">
-                            ${this._codexOption('cli', runtime, 'Native agy CLI (terminal)')}
-                            ${this._codexOption('acp', runtime, 'OpenPoet Terminal + Modals (ACP)')}
-                        </select>
-                    </div>
                     <div class="form-group">
                         <label class="form-label">agy Binary</label>
                         <input type="text" class="form-input" name="antigravity_binary_path" value="${this.escapeHtml(config.binary_path || '')}" placeholder="agy">
@@ -7529,7 +7521,8 @@ class OpenPoet {
 
         if (backend === 'antigravity') {
             const config = {
-                runtime: this._trimFormValue(formData, 'antigravity_runtime') || 'cli',
+                // ACP is the only Antigravity runtime (the agy TUI is not supported).
+                runtime: 'acp',
                 enable_mcp: formData.get('antigravity_enable_mcp') === 'on',
                 sandbox: formData.get('antigravity_sandbox') === 'on',
                 auto_approve: formData.get('antigravity_auto_approve') === 'on'

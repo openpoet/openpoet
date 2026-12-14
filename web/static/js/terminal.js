@@ -1477,9 +1477,11 @@ class TerminalManager {
         return runtime === 'app-server' || runtime === 'appserver';
     }
 
+    // Antigravity runs only over ACP; a session recorded with the removed
+    // antigravity/cli harness is restored over ACP as well.
     isAntigravityACPSession(sessionId) {
         const termData = this.terminals.get(sessionId);
-        return !!termData && termData.backend === 'antigravity' && /\/acp$/i.test(String(termData.harness || '').trim());
+        return !!termData && termData.backend === 'antigravity';
     }
 
     _handleCodexSlashInput(sessionId, data) {

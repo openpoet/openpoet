@@ -1365,8 +1365,8 @@ func (h *HookHandler) HandleEvent(w http.ResponseWriter, r *http.Request) {
 }
 
 // applyHookEvent applies one hook event in the Claude Code shape: it is the
-// body of HandleEvent, shared with backends whose bridge posts another shape
-// that the server translates first (Antigravity, HandleAntigravityHook).
+// body of HandleEvent, shared with callers that translate another shape
+// first.
 func (h *HookHandler) applyHookEvent(sessionID, backend string, hookEvent map[string]interface{}, emittedAt int64) {
 	if backend != "" {
 		hookEvent["backend"] = backend

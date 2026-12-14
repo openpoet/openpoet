@@ -189,14 +189,10 @@ func normalizeCodexRuntime(v string) string {
 }
 
 // normalizeAntigravityRuntime and normalizeAntigravityMode mirror the
-// session package's (kept local to avoid an import cycle).
-func normalizeAntigravityRuntime(v string) string {
-	switch strings.TrimSpace(strings.ToLower(v)) {
-	case "acp", "agent-client-protocol":
-		return "acp"
-	default:
-		return "cli"
-	}
+// session package's (kept local to avoid an import cycle). ACP is the only
+// Antigravity runtime: a "cli" left in an older config runs over ACP.
+func normalizeAntigravityRuntime(string) string {
+	return "acp"
 }
 
 func normalizeAntigravityMode(v string) string {
