@@ -49,6 +49,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     The CLI runtime also raises an attention event for agy's first-run setup.
     In full access, a permission request agy still sends over ACP gets the
     widest option it offers.
+  - Checked against a real agy 1.5.30 on 2026-12-14. Over ACP, a model slug from
+    the picker (`gemini-4-hydrogen-low`) is applied as agy's base model plus
+    that effort, since ACP lists base models only. `sessions.messages` reads an ACP
+    session's stored transcript (it used to answer an empty list). A CLI
+    session reports its transcript as unavailable. An MCP approval is named
+    `mcp__<server>__<tool>`, not `Bash`. The CLI runtime raises an attention
+    event for agy's folder trust prompt and for each question agy asks in
+    the terminal.
 
 - **Markdown artifacts**: an artifact version can be markdown instead of HTML
   (`markdown` / `markdown_path` on `openpoet_create_artifact` and
