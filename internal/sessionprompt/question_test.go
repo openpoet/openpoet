@@ -222,3 +222,69 @@ func TestDetectUnnumberedMenuUnderAQuestion(t *testing.T) {
 		t.Fatalf("question = %+v", q)
 	}
 }
+
+// The capture is Claude Code 2.1.347 at 160 columns showing an
+// AskUserQuestion whose question wraps over three lines. Claude draws the
+// question behind a "│" bar at the label column, right above "❯ 1.": those
+// lines are the question, and option 1 is the first numbered one.
+func TestDetectAskUserQuestionWithWrappedQuestionFromRealCapture(t *testing.T) {
+	raw, err := os.ReadFile("testdata/claude_ask_wrapped_question.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	screen := NewScreen(45, 160)
+	screen.Feed(raw)
+	q := detect(screen)
+	if q == nil {
+		lines, _ := screen.Lines()
+		t.Fatalf("dialog not detected; screen:\n%s", strings.Join(lines, "\n"))
+	}
+	want := []string{"Show the email (Recommended)", "/contact with email", "Wait for the release", "/contact anyway", "Type something else"}
+	if len(q.Options) != len(want) {
+		t.Fatalf("options = %+v, want %d", q.Options, len(want))
+	}
+	for n, label := range want {
+		if q.Options[n].Index != n+1 || q.Options[n].Label != label {
+			t.Fatalf("option %d = %+v, want %d %q", n, q.Options[n], n+1, label)
+		}
+	}
+	if q.Options[0].Description != "Only when the channel is offline, the notice shows the team email." {
+		t.Fatalf("description = %q", q.Options[0].Description)
+	}
+	if q.SelectedIndex != 1 {
+		t.Fatalf("selected = %d, want 1", q.SelectedIndex)
+	}
+	if !strings.HasPrefix(q.Text, "Ask · Fallback\n") ||
+		!strings.Contains(q.Text, "In production, with the chat widget offline") ||
+		!strings.HasSuffix(q.Text, "What should the button do when the chat is not available?") {
+		t.Fatalf("text = %q", q.Text)
+	}
+	// Answering option 1 must press Enter on the focused option, nothing else.
+	if keys := NavigationKeys(q.SelectedIndex, 1); len(keys) != 1 || string(keys[0]) != "\r" {
+		t.Fatalf("keys for option 1 = %q", keys)
+	}
+}
+
+// The same shape built by hand, with the cursor moved to option 3: unnumbered
+// lines at the label column above "1." never count as options.
+func TestDetectNumberedMenuDropsQuestionLinesAtLabelColumn(t *testing.T) {
+	q := detect(screenOf(24, 80,
+		"\x1b[3GAsk · Pick one\r\n\r\n",
+		"\x1b[3G│ Which of these should the release do when the service is\r\n",
+		"\x1b[3G│ not available?\r\n",
+		"\x1b[3G  1. Retry later\r\n",
+		"\x1b[3G  2. Fail fast\r\n",
+		"\x1b[3G❯ 3. Ask the user\r\n",
+		"\x1b[3G  4. Type something else\r\n\r\n",
+		"\x1b[3G↑/↓ to navigate · enter to select · esc to cancel",
+	))
+	if q == nil || len(q.Options) != 4 || q.SelectedIndex != 3 {
+		t.Fatalf("question = %+v", q)
+	}
+	if q.Options[0].Label != "Retry later" || q.Options[2].Label != "Ask the user" {
+		t.Fatalf("options = %+v", q.Options)
+	}
+	if !strings.Contains(q.Text, "not available?") {
+		t.Fatalf("text = %q", q.Text)
+	}
+}

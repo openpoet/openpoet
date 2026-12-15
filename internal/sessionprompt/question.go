@@ -191,10 +191,12 @@ func selectionAt(lines [][]rune, i int) *Question {
 		block = append(block, item)
 	}
 	var options []Option
+	var optionRows []int
 	selected := 0
 	for _, item := range block {
 		if item.option {
 			options = append(options, Option{Index: len(options) + 1, Label: item.label})
+			optionRows = append(optionRows, item.row)
 			if item.selected {
 				selected = len(options)
 			}
@@ -204,6 +206,19 @@ func selectionAt(lines [][]rune, i int) *Question {
 			last := &options[len(options)-1]
 			last.Description = strings.TrimSpace(last.Description + " " + item.label)
 		}
+	}
+	// Claude Code's AskUserQuestion draws the question behind a "│" quote bar
+	// at the label column, right above "❯ 1." with no blank line between
+	// them. Once boxSides blanks the bar, the wrapped question reads like
+	// options. A numbered menu starts at "1.", so the lines above it belong
+	// to the question: answering by index must not count them.
+	if start := numberedMenuStart(options); start > 0 && selected > start {
+		options = options[start:]
+		for n := range options {
+			options[n].Index = n + 1
+		}
+		selected -= start
+		top = optionRows[start]
 	}
 	if len(options) < 2 || len(options) > 20 {
 		return nil
@@ -257,6 +272,26 @@ func selectionAt(lines [][]rune, i int) *Question {
 	}
 	q.ID = HashID("t_", q.Kind, q.Text, strings.Join(labels, "\x01"))
 	return q
+}
+
+// numberedMenuStart returns the position of the "1." option that starts a
+// numbered run reaching the end of the menu (at least two options), when
+// unnumbered lines come before it; 0 when there is no such run.
+func numberedMenuStart(options []Option) int {
+	for start := 1; start+1 < len(options); start++ {
+		run := true
+		for n, option := range options[start:] {
+			match := numberedLabel.FindStringSubmatch(option.Label)
+			if match == nil || match[1] != strconv.Itoa(n+1) {
+				run = false
+				break
+			}
+		}
+		if run {
+			return start
+		}
+	}
+	return 0
 }
 
 // openPoetNotePrefix starts every note OpenPoet types into a session
