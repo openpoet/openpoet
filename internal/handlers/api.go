@@ -2059,7 +2059,7 @@ func (a *API) AutoRestoreSession(ctx context.Context, sess *database.Session) er
 		// The runner never came back: free any lane lease this session held
 		// so the workspace isn't stranded 'leased' by a dead session.
 		_ = a.db.ReleaseWorkspaceLeaseBySession(ctx, sessionID)
-		return fmt.Errorf("failed to restore session %s: %w", sessionID, err)
+		return &restoreReopenError{sessionID: sessionID, err: err}
 	}
 
 	return nil

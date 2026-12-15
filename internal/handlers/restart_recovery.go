@@ -47,7 +47,11 @@ type restartRecovery struct {
 	recordPath string
 	bootAt     time.Time
 
-	restore         func(ctx context.Context, sess *database.Session) error
+	restore func(ctx context.Context, sess *database.Session) error
+	// retryLater takes over a session whose restore failed in a way a later
+	// attempt can clear (a remote host not reachable yet); it reports whether
+	// it did. Optional.
+	retryLater      func(sess *database.Session, err error) bool
 	submit          func(ctx context.Context, sessionID, text string) error
 	isRunning       func(sessionID string) bool
 	turnState       func(sessionID string) (application.SessionTurnState, bool)
@@ -238,6 +242,9 @@ func (r *restartRecovery) RunBoot(ctx context.Context, sessions []database.Sessi
 			delete(r.pendingContinuation, sess.ID)
 			r.mu.Unlock()
 			_ = r.db.DeleteSessionRestartState(ctx, sess.ID)
+			if r.retryLater != nil && r.retryLater(&sess, err) {
+				log.Printf("[AutoRestore] Session %s will be retried in the background", sess.ID)
+			}
 			continue
 		}
 		log.Printf("[AutoRestore] Session %s restored successfully", sess.ID)

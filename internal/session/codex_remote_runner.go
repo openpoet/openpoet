@@ -100,6 +100,10 @@ func (r *RemoteCodexRunner) Start(ctx context.Context) error {
 	r.tunnelListener = remote.tunnelListener
 	rewriteCodexMCPConfigForRemote(r.inner.cfg, r.tunnelListener)
 
+	if r.inner.cfg != nil && r.inner.cfg.IsReopen && !r.isWindows {
+		r.stopStaleAppServers(client, r.inner.cfg.SessionID)
+	}
+
 	session, err := client.NewSession()
 	if err != nil {
 		r.cleanup()
@@ -170,6 +174,79 @@ func (r *RemoteCodexRunner) Start(ctx context.Context) error {
 	r.inner.writePrompt()
 	r.inner.setCodexPhase("idle", "Waiting for instructions")
 	return nil
+}
+
+// stopStaleAppServers ends the codex app-server a previous connection of
+// this session left on the host. When the SSH transport dies without a FIN
+// (the network path stalls), the remote sshd keeps that process alive until
+// TCP gives up (~15 min), and it holds the thread's writer lock: resuming
+// the thread meanwhile fails with "already has an active writer". Best
+// effort: a failure is logged and the resume goes on.
+func (r *RemoteCodexRunner) stopStaleAppServers(client *ssh.Client, sessionID string) {
+	if strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	session, err := client.NewSession()
+	if err != nil {
+		log.Printf("[remote-codex] stale app-server check skipped: %v", err)
+		return
+	}
+	defer session.Close()
+	done := make(chan struct{})
+	var out []byte
+	go func() {
+		out, err = session.CombinedOutput(buildStaleCodexAppServerSweep(sessionID))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		_ = session.Close()
+		log.Printf("[remote-codex] stale app-server check timed out for session %s", sessionID)
+		return
+	}
+	if text := strings.TrimSpace(string(out)); text != "" || err != nil {
+		log.Printf("[remote-codex] stale app-server check for session %s: %s (err=%v)", sessionID, text, err)
+	}
+}
+
+// buildStaleCodexAppServerSweep is the POSIX script that terminates every
+// codex app-server whose environment carries this session's
+// OPENPOET_SESSION_ID (TERM, then KILL after 10s; a zombie counts as
+// gone, its lock is already released). Only processes of the
+// SSH user are visible to it; hosts without /proc are left alone.
+func buildStaleCodexAppServerSweep(sessionID string) string {
+	script := `marker=` + shellQuote("OPENPOET_SESSION_ID="+sessionID) + `
+[ -d /proc ] || exit 0
+found=
+for d in /proc/[0-9]*; do
+  pid=${d#/proc/}
+  [ "$pid" = "$$" ] && continue
+  [ -r "$d/environ" ] || continue
+  tr '\000' '\n' 2>/dev/null < "$d/environ" | grep -qxF "$marker" || continue
+  case "$(tr '\000' ' ' 2>/dev/null < "$d/cmdline")" in
+    *codex*app-server*) found="$found $pid" ;;
+  esac
+done
+[ -n "$found" ] || exit 0
+echo "stopping stale codex app-server:$found"
+kill -TERM $found 2>/dev/null
+i=0
+while [ $i -lt 20 ]; do
+  alive=
+  for pid in $found; do
+    state=$(sed 's/.*) //' 2>/dev/null "/proc/$pid/stat" | cut -c1)
+    [ -n "$state" ] && [ "$state" != Z ] && alive="$alive $pid"
+  done
+  [ -z "$alive" ] && exit 0
+  sleep 0.5
+  i=$((i+1))
+done
+echo "killing:$alive"
+kill -KILL $alive 2>/dev/null
+exit 0
+`
+	return "sh -c " + shellQuote(script)
 }
 
 func (r *RemoteCodexRunner) remoteAppServerCommand(client *ssh.Client, command string) (string, error) {

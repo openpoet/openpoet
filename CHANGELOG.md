@@ -219,6 +219,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `read_document` are extended with the matching artifact tools on upgrade.
   Policies that allow everything are not changed.
 
+### Fixed
+
+- **Remote sessions survive SSH drops that last minutes**: a dropped
+  remote session (or one whose restore at boot fails to start its runner)
+  is reconnected with backoff for about 24 minutes (5s, 15s, 30s, 1m, 2m,
+  4m, 8m, 8m) instead of one attempt at +5s, and a session that drops again
+  after reconnecting is no longer ended at once. A session that drops 6
+  times in 30 minutes is ended as flapping. A user stop or a manual reopen
+  during the backoff ends the retries.
+- **Codex resume after a dropped SSH connection**: when the transport dies
+  without a FIN, the host's sshd keeps the old `codex app-server` alive until
+  TCP gives up (~15 min), still holding the thread's writer lock, so the
+  resume failed with "already has an active writer". Before resuming on a
+  POSIX host, OpenPoet now stops the app-server left by the same session
+  (matched by its `OPENPOET_SESSION_ID`).
+- **Terminal questions with a wrapped question text**: Claude Code draws an
+  AskUserQuestion's text behind a `│` bar at the options' column, right
+  above `❯ 1.`. Wrapped over several lines, it was read as extra options, so
+  `awaiting_input.options` started with the question lines and
+  `sessions.answer_prompt` with `option: 1` picked the wrong answer. The
+  options now start at the numbered `1.`, and the question lines go to
+  `text`.
+
 ### Security
 
 - An artifact's own script cannot answer for the reader. A choice proposed
