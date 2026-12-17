@@ -1596,26 +1596,8 @@ func formatSessionHistory(body []byte) (string, error) {
 }
 
 // FormatSessionMessages renders a GET /api/sessions/{id}/messages result as
-// compact text. The AI chat's session_messages tool shares it. A stale
-// transcript is announced under the header, before any message.
+// compact text. The AI chat's session_messages tool shares it.
 func FormatSessionMessages(body []byte) (string, error) {
-	text, err := formatSessionMessagesBody(body)
-	var stale struct {
-		Stale *struct {
-			Reason string `json:"reason"`
-		} `json:"stale"`
-	}
-	if err != nil || json.Unmarshal(body, &stale) != nil || stale.Stale == nil || stale.Stale.Reason == "" {
-		return text, err
-	}
-	warning := "\nSTALE TRANSCRIPT: " + stale.Stale.Reason
-	if i := strings.IndexByte(text, '\n'); i >= 0 {
-		return text[:i] + warning + text[i:], nil
-	}
-	return text + warning, nil
-}
-
-func formatSessionMessagesBody(body []byte) (string, error) {
 	type message struct {
 		ID         string `json:"id"`
 		Role       string `json:"role"`

@@ -151,8 +151,6 @@ func (a *API) ConfigurePlatformServices(services PlatformServices) error {
 	sessionQuestions.SetInputRecorder(services.HookHandler)
 	sessionQuestions.SetEscalator(decisionPromptEscalator{api: a})
 	sessionService.SetTurnReconciliation(platformSessionEventReader{handler: services.StructuredView}, sessionQuestions)
-	sessionMessages := application.NewSessionMessageService(services.DB, platformSessionEventReader{handler: services.StructuredView})
-	sessionMessages.SetLastInputs(services.HookHandler)
 	execution := automation.ExecutionPlatformServices{
 		Sessions:           sessionService,
 		SessionQuestions:   sessionQuestions,
@@ -167,7 +165,7 @@ func (a *API) ConfigurePlatformServices(services PlatformServices) error {
 		SessionQueries:     services.DB,
 		SessionRuntime:     services.SessionManager,
 		SessionEvents:      platformSessionEventReader{handler: services.StructuredView},
-		SessionMessages:    sessionMessages,
+		SessionMessages:    application.NewSessionMessageService(services.DB, platformSessionEventReader{handler: services.StructuredView}),
 		Files:              platformFileReader{handler: services.FileHandler},
 		Git:                platformGitReader{handler: services.GitHandler},
 		Tunnel:             platformTunnelReader{api: a},
