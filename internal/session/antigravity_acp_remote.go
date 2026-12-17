@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -16,11 +17,14 @@ import (
 // NewRemoteAntigravityACPRunner runs `agy acp` on a project's SSH host. The
 // protocol, approvals, questions and transcript are handled here exactly as
 // for a local session; only the process lives on the remote host. Hooks are
-// posted by the runner on this host, so no reverse tunnel is needed.
+// posted by the runner on this host, so they need no tunnel.
+//
+// OpenPoet's own MCP server is a binary on this host and agy acp takes stdio
+// servers only: it runs here and reaches agy through an SSH reverse tunnel
+// (mcpStdioRelay; the remote host needs bash).
 //
 // Limits over SSH: agy's file reads are not offered (the files are remote),
-// OpenPoet's own MCP server (a binary on this host) cannot be passed since
-// agy acp takes stdio servers only, and Windows hosts are not supported.
+// and Windows hosts are not supported.
 func NewRemoteAntigravityACPRunner(
 	project *database.Project,
 	envVars map[string]string,
@@ -69,14 +73,32 @@ func launchRemoteAgy(r *AntigravityACPRunner, project *database.Project, decrypt
 		_ = client.Close()
 		return nil, "", errors.New("the Antigravity ACP runtime does not support Windows SSH hosts; use the cli runtime")
 	}
+	var relay *mcpStdioRelay
+	if r.agy.EnableMCP && r.cfg != nil && r.cfg.ExecPath != "" && strings.TrimSpace(r.cfg.MCPConfigJSON) != "" {
+		relay, err = startMCPStdioRelay(client, r.sessionLabel())
+		if err != nil {
+			// sshd may refuse remote forwarding; mcpServers then skips
+			// OpenPoet's server with a warning.
+			log.Printf("[remote-agy] %s: no reverse tunnel for OpenPoet's MCP server: %v", r.sessionLabel(), err)
+		}
+	}
+	r.mu.Lock()
+	r.mcpRelay = relay
+	r.mu.Unlock()
 	session, err := client.NewSession()
 	if err != nil {
+		if relay != nil {
+			relay.Close()
+		}
 		_ = client.Close()
 		return nil, "", fmt.Errorf("failed to create SSH session: %w", err)
 	}
 	var once sync.Once
 	cleanup := func() {
 		once.Do(func() {
+			if relay != nil {
+				relay.Close()
+			}
 			_ = session.Close()
 			_ = client.Close()
 		})

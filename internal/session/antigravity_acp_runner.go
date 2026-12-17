@@ -51,9 +51,12 @@ type AntigravityACPRunner struct {
 
 	terminalMu sync.Mutex
 
-	mu                sync.Mutex
-	launch            agyLauncher
-	remote            bool
+	mu     sync.Mutex
+	launch agyLauncher
+	remote bool
+	// mcpRelay serves this host's stdio MCP servers (OpenPoet's own) to agy
+	// on an SSH host; nil for a local session or when the tunnel failed.
+	mcpRelay          *mcpStdioRelay
 	proc              *agyProcess
 	stdin             io.WriteCloser
 	conn              *acp.Conn
@@ -649,7 +652,8 @@ func agyAppendsSystemPrompt(caps acp.AgentCapabilities) bool {
 
 // mcpServers turns the session's MCP config into ACP stdio servers. agy's
 // ACP server takes stdio servers only (t3code: mcpCapabilities.http is not
-// honoured), so URL servers are skipped with a warning.
+// honoured), so URL servers are skipped with a warning. On an SSH host,
+// OpenPoet's own server runs here and reaches agy through mcpRelay.
 func (r *AntigravityACPRunner) mcpServers() []acp.MCPServerStdio {
 	servers := []acp.MCPServerStdio{}
 	if r.cfg == nil || !r.agy.EnableMCP || strings.TrimSpace(r.cfg.MCPConfigJSON) == "" {
@@ -681,9 +685,13 @@ func (r *AntigravityACPRunner) mcpServers() []acp.MCPServerStdio {
 			}
 			continue
 		}
-		if r.remote && r.cfg.ExecPath != "" && s.Command == r.cfg.ExecPath {
-			// OpenPoet's own MCP server is a binary on this host; agy acp
-			// takes stdio servers only, so it cannot reach it over SSH.
+		local := r.remote && r.cfg.ExecPath != "" && s.Command == r.cfg.ExecPath
+		r.mu.Lock()
+		relay := r.mcpRelay
+		r.mu.Unlock()
+		if local && relay == nil {
+			// OpenPoet's own MCP server is a binary on this host; without
+			// the reverse tunnel agy on the SSH host cannot start it.
 			skipped = append(skipped, name)
 			continue
 		}
@@ -700,7 +708,12 @@ func (r *AntigravityACPRunner) mcpServers() []acp.MCPServerStdio {
 		if args == nil {
 			args = []string{}
 		}
-		servers = append(servers, acp.MCPServerStdio{Name: name, Command: s.Command, Args: args, Env: env})
+		server := acp.MCPServerStdio{Name: name, Command: s.Command, Args: args, Env: env}
+		if local {
+			// agy starts a relay command that reaches it through the tunnel.
+			server = relay.add(server)
+		}
+		servers = append(servers, server)
 	}
 	if len(skipped) > 0 {
 		r.writeWarning("MCP servers agy acp cannot reach (HTTP, or local to OpenPoet on a remote project) were not passed", strings.Join(skipped, ", "))
