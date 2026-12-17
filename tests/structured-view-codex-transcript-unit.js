@@ -55,4 +55,25 @@ const agyView = { sessionId: 'agy-session' };
 const cmd = sv._codexTranscriptItemToEvent({ id: 9, kind: 'command', command: 'ls', text: 'a' }, agyView);
 assert.equal(cmd.message.model, 'antigravity');
 
+// Usage lives in the token bar. On a reload the runner state arrives before
+// the transcript snapshot; loading the snapshot must not zero the bar.
+const tokenCells = {};
+const fakeEl = () => ({ innerHTML: '', textContent: '', appendChild() {}, querySelector: () => null, querySelectorAll: () => [], classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, hidden: true });
+const barView = {
+  sessionId: 'agy-session',
+  codexState: { lastInputTokens: 12258, lastOutputTokens: 130 },
+  codexTranscript: { order: [], items: new Map() },
+  totalTokens: { input: 12258, output: 130, cache_read: 0, cache_create: 0 },
+  events: [], uuidTypeMap: new Map(), toolIdMap: new Map(), messageIdMap: new Map(), tokenAccountedIds: new Set(),
+  messagesEl: fakeEl(), modePillEl: null, modelInfoEl: null,
+  tokenBarEl: { querySelector: sel => (tokenCells[sel] = tokenCells[sel] || { textContent: '' }) },
+};
+sv.views.set('agy-session', barView);
+sv._scrollToBottom = () => {};
+sv._appendEventToDOM = () => {};
+sv.loadCodexTranscriptSnapshot('agy-session', { events: rows });
+assert.equal(barView.totalTokens.input, 12258, 'snapshot load zeroed the input tokens');
+assert.equal(barView.totalTokens.output, 130, 'snapshot load zeroed the output tokens');
+assert.equal(tokenCells['[data-token="input"]'].textContent, sv._formatNum(12258));
+
 console.log('PASS structured-view-codex-transcript-unit');

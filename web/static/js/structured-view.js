@@ -806,7 +806,15 @@ class StructuredViewManager {
         view.toolIdMap.clear();
         view.messageIdMap.clear();
         view.tokenAccountedIds.clear();
-        view.totalTokens = { input: 0, output: 0, cache_read: 0, cache_create: 0 };
+        // The token bar reflects the runner state, which may have arrived
+        // before this reset (the transcript snapshot loads after it on a
+        // reload): keep its counts instead of showing zero until the next turn.
+        view.totalTokens = {
+            input: Number(view.codexState?.lastInputTokens || 0),
+            output: Number(view.codexState?.lastOutputTokens || 0),
+            cache_read: 0,
+            cache_create: 0,
+        };
         view.codexTranscript = { order: [], items: new Map() };
         view.currentProgressWidget = null;
         view.messagesEl.innerHTML = `<div class="sv-empty">Waiting for ${this._structuredAgentName(view)} activity</div>`;
