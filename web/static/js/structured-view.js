@@ -844,7 +844,7 @@ class StructuredViewManager {
         }
         for (const id of view.codexTranscript.order) {
             const item = view.codexTranscript.items.get(id);
-            const normalized = this._codexTranscriptItemToEvent(item);
+            const normalized = this._codexTranscriptItemToEvent(item, view);
             if (normalized) this._appendEventToDOM(view, normalized, { updateStatus: false });
         }
         this._scrollToBottom(view);
@@ -859,7 +859,7 @@ class StructuredViewManager {
         view.loaded = true;
 
         const item = this._upsertCodexTranscriptItem(view, event);
-        const normalized = this._codexTranscriptItemToEvent(item);
+        const normalized = this._codexTranscriptItemToEvent(item, view);
         if (!normalized) return;
 
         this.appendEvent(sessionId, normalized);
@@ -892,7 +892,14 @@ class StructuredViewManager {
         return item;
     }
 
-    _codexTranscriptItemToEvent(item) {
+    _codexTranscriptItemToEvent(item, view) {
+        // A token usage row is metadata, not something the agent said: the
+        // runner also publishes it in its state (lastInputTokens /
+        // lastOutputTokens), which feeds the token bar in updateCodexState.
+        if (item.kind === 'tokens') return null;
+        // The card badge names the runner behind the view (Codex app-server or
+        // Antigravity over ACP), not always "codex".
+        const agentModel = this._structuredAgentName(view).toLowerCase();
         const timestamp = item.createdAt || new Date().toISOString();
         const uuid = `codex-${item.id}`;
         const messageId = `codex-msg-${item.id}`;
@@ -942,7 +949,7 @@ class StructuredViewManager {
                 timestamp,
                 message: {
                     role: 'assistant',
-                    model: 'codex',
+                    model: agentModel,
                     message_id: messageId,
                     stop_reason: stopReason,
                     content_blocks: blocks,
@@ -958,7 +965,7 @@ class StructuredViewManager {
             timestamp,
             message: {
                 role: 'assistant',
-                model: 'codex',
+                model: agentModel,
                 message_id: messageId,
                 stop_reason: stopReason,
                 content_blocks: [{
@@ -977,7 +984,6 @@ class StructuredViewManager {
             status: 'Status',
             warning: 'Warning',
             error: 'Error',
-            tokens: 'Tokens',
         }[kind] || '');
         return label ? `${label}: ` : '';
     }
