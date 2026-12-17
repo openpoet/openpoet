@@ -13,11 +13,6 @@ openpoet.key
 openpoet.key.*
 .openpoet.key.tmp-*
 *.db-journal
-# Monitoring state and the running marker written next to the database
-# (internal/monitoring/setup.go).
-*.db-monitor.json
-*.db-monitor.json.tmp
-*.db-running
 *.sqlite
 *.sqlite3
 

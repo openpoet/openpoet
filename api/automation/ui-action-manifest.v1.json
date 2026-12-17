@@ -227,7 +227,6 @@
     {"route":"/api/devbox/ports/{app}","method":"DELETE","reason":"session_only_devbox_port_publish"},
     {"route":"/api/debug/client-error","method":"POST","reason":"debug_telemetry"},
     {"route":"/api/debug/client-log","method":"POST","reason":"debug_telemetry"},
-    {"route":"/api/monitoring/test","method":"POST","reason":"alert_channel_test"},
     {"route":"/v1/metrics","method":"POST","reason":"otel_ingest"},
     {"route":"/v1/traces","method":"POST","reason":"otel_ingest"},
     {"route":"/v1/logs","method":"POST","reason":"otel_ingest"},
