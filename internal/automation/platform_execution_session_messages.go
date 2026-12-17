@@ -16,6 +16,7 @@ const sessionMessagesNotes = "Reads the session's conversation as clean text fro
 	"Codex sessions (app-server runtime) are read from the transcript OpenPoet records for them. " +
 	"Fails with session_transcript_unavailable for backends without a structured transcript (copilot, opencode, codex on the tui runtime). " +
 	"A session on a remote (SSH) project is read from its host: allow up to 20 s, after which it fails with session_transcript_timeout (host slow or unreachable; try later); an ended remote session is read once and then served from memory. " +
+	"stale (when present): the agent accepted an input (last_input_at, last_input_command_id) after the transcript's last entry (transcript_ends_at); the transcript file stopped being written, so later turns are missing from this read and their absence is no proof they did not run (session.turn_completed events carry each turn's last message). " +
 	"Each read needs its own fresh idempotency_key: resending a key replays its first answer, or idempotency_in_progress while that read still runs. " +
 	"Same service as the MCP tool openpoet_session_messages and GET /api/sessions/{id}/messages."
 

@@ -13,6 +13,7 @@ import (
 
 	"openpoet/internal/database"
 	"openpoet/internal/jsonlview"
+	"openpoet/internal/sessioninput"
 )
 
 // SessionTranscriptPort reads a session's structured transcript (the agent's
@@ -100,16 +101,50 @@ type SessionMessagesResult struct {
 	Message      *SessionMessageChunk `json:"message,omitempty"`
 	HasMore      bool                 `json:"has_more"`
 	NextBeforeID string               `json:"next_before_id,omitempty"`
+	// Stale is set when the agent accepted an input that the transcript does
+	// not reach: the agent's transcript file stopped being written (a full
+	// disk cuts it mid-record), so the turns after it are missing here.
+	Stale *SessionTranscriptStaleness `json:"stale,omitempty"`
 }
+
+// SessionTranscriptStaleness says how far the transcript lags the last input
+// the agent accepted. Missing turns may have run: session.turn_completed
+// events still carry their last message.
+type SessionTranscriptStaleness struct {
+	TranscriptEndsAt *time.Time `json:"transcript_ends_at,omitempty"`
+	LastInputAt      time.Time  `json:"last_input_at"`
+	LastInputCommand string     `json:"last_input_command_id,omitempty"`
+	Reason           string     `json:"reason"`
+}
+
+// SessionLastInputPort says when the session's agent last accepted a prompt
+// (the UserPromptSubmit hook), independent of the transcript file.
+type SessionLastInputPort interface {
+	LastSessionInput(sessionID string) (sessioninput.LastInput, bool)
+}
+
+// sessionTranscriptStaleGrace is how long after accepting a prompt the agent
+// may take before its transcript shows it.
+const sessionTranscriptStaleGrace = time.Minute
 
 // SessionMessageService reads a session's conversation as clean text.
 type SessionMessageService struct {
 	store       SessionMessageStore
 	transcripts SessionTranscriptPort
+	inputs      SessionLastInputPort
+	now         func() time.Time
 }
 
 func NewSessionMessageService(store SessionMessageStore, transcripts SessionTranscriptPort) *SessionMessageService {
-	return &SessionMessageService{store: store, transcripts: transcripts}
+	return &SessionMessageService{store: store, transcripts: transcripts, now: time.Now}
+}
+
+// SetLastInputs lets reads flag a transcript that lags the last input the
+// agent accepted.
+func (s *SessionMessageService) SetLastInputs(inputs SessionLastInputPort) {
+	if s != nil {
+		s.inputs = inputs
+	}
 }
 
 // Normalize applies defaults and rejects out-of-range fields.
@@ -186,14 +221,57 @@ func (s *SessionMessageService) Read(ctx context.Context, query SessionMessagesQ
 		return nil, &Error{Kind: ErrorConflict, Code: "session_transcript_unavailable", Message: "the session transcript could not be read", Cause: err}
 	}
 	messages := sessionTranscriptMessages(events)
+	var result *SessionMessagesResult
 	switch query.Mode() {
 	case "search":
-		return searchSessionMessages(item.ID, messages, query)
+		result, err = searchSessionMessages(item.ID, messages, query)
 	case "expand":
-		return expandSessionMessage(item.ID, messages, query)
+		result, err = expandSessionMessage(item.ID, messages, query)
 	default:
-		return listSessionMessages(item.ID, messages, query)
+		result, err = listSessionMessages(item.ID, messages, query)
 	}
+	if err != nil {
+		return nil, err
+	}
+	result.Stale = s.transcriptStaleness(item.ID, events)
+	return result, nil
+}
+
+// transcriptStaleness compares the transcript's last entry with the last
+// prompt the agent accepted. A transcript that ends before it is not the
+// whole conversation, and its silence is no proof the later turns did not run.
+func (s *SessionMessageService) transcriptStaleness(sessionID string, events []*jsonlview.SessionEvent) *SessionTranscriptStaleness {
+	if s.inputs == nil {
+		return nil
+	}
+	input, ok := s.inputs.LastSessionInput(sessionID)
+	if !ok || input.At.IsZero() {
+		return nil
+	}
+	now := time.Now
+	if s.now != nil {
+		now = s.now
+	}
+	if now().Sub(input.At) < sessionTranscriptStaleGrace {
+		return nil // the agent may still be writing it
+	}
+	var endsAt time.Time
+	for _, event := range events {
+		if event != nil && event.Timestamp.After(endsAt) {
+			endsAt = event.Timestamp
+		}
+	}
+	if !endsAt.IsZero() && !input.At.After(endsAt.Add(sessionTranscriptStaleGrace)) {
+		return nil
+	}
+	stale := &SessionTranscriptStaleness{LastInputAt: input.At, LastInputCommand: input.CommandID}
+	if endsAt.IsZero() {
+		stale.Reason = "the agent accepted an input at " + input.At.Format(time.RFC3339) + " but its transcript has no entries: the transcript file was not written (full disk or unreadable path). The conversation is not visible here; session.turn_completed events carry each turn's last message"
+		return stale
+	}
+	stale.TranscriptEndsAt = &endsAt
+	stale.Reason = "the agent accepted an input at " + input.At.Format(time.RFC3339) + " but its transcript ends at " + endsAt.Format(time.RFC3339) + ": the transcript file stopped being written (a full disk cuts it mid-record). Later turns are missing here and may have run; session.turn_completed events carry each turn's last message"
+	return stale
 }
 
 // sessionTranscriptMessage is one conversation message in clean text.
