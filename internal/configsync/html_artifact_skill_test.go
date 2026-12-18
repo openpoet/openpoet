@@ -140,6 +140,8 @@ func TestEnsureHTMLArtifactSkillUpdatesOnlyAnUneditedCopy(t *testing.T) {
 		2: "50443d4ee9bd35229bf8c417e7b19093f52f3e730c0a3d8b2deddd42b0fe1341",
 		3: "a894910e960c94469a52eb71433b739728dfbee6743219b8e45f6b6d8ac9ee6a",
 		4: "f115603c9d9d1ad14f8071099b9d4f824876753e9a67cfccfd9a5dc14f3b3f74",
+		5: "393b2de0d9b2e7f702a8c09af8b8c96172126bb206e68b5881eb89af0a311a57",
+		6: "3252db65364930fab227005aa2eb4f300368838a258c889bdbb0a619a700684f",
 	} {
 		if !htmlArtifactSkillSuperseded[hash] {
 			t.Fatalf("the revision %d text is not listed as superseded", revision)
@@ -256,5 +258,53 @@ func TestHTMLArtifactSkillTeachesQuestions(t *testing.T) {
 		if !found {
 			t.Fatalf("the example marks a question %q the block does not declare", id[1])
 		}
+	}
+}
+
+// A change to the guide's text has to come with a new revision: an
+// installation already at the current revision is never offered the text
+// again, so a text changed in place stays out of every agent's skill. That is
+// how the guide lost "recommended" between 94bc507 and revision 7.
+func TestHTMLArtifactSkillTextChangeBumpsTheRevision(t *testing.T) {
+	if got := htmlArtifactSkillHash(htmlArtifactSkillContent); got != htmlArtifactSkillRevisionHash {
+		t.Fatalf("the guide's text changed (SHA-256 %s) but htmlArtifactSkillRevisionHash still names revision %d (%s): bump htmlArtifactSkillRevision, list the old hash in htmlArtifactSkillSuperseded and set htmlArtifactSkillRevisionHash to the new one",
+			got, htmlArtifactSkillRevision, htmlArtifactSkillRevisionHash)
+	}
+}
+
+// An installation that recorded revision 6 with the revision 6 text, as the
+// one in production did, is brought to the current text on the next start.
+func TestEnsureHTMLArtifactSkillUpdatesAnInstallationAtRevision6(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.New(filepath.Join(t.TempDir(), "rev6.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	// Only the hash of the revision 6 text is kept; mark a stand-in text as it.
+	const revision6 = "The revision 6 guide, with questions that had no recommendation.\n"
+	htmlArtifactSkillSuperseded[htmlArtifactSkillHash(revision6)] = true
+	t.Cleanup(func() { delete(htmlArtifactSkillSuperseded, htmlArtifactSkillHash(revision6)) })
+	if err := db.CreateSkillWithVersion(ctx, &database.Skill{Name: HTMLArtifactSkillName, Content: revision6, Enabled: true, Category: "documentation"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting(ctx, htmlArtifactSkillSetting, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting(ctx, htmlArtifactSkillRevisionSetting, "6"); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureHTMLArtifactSkill(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	rows := htmlArtifactSkillRows(t, db)
+	if len(rows) != 1 || rows[0].Content != htmlArtifactSkillContent {
+		t.Fatalf("skill at revision 6 was not updated: %d rows", len(rows))
+	}
+	if !strings.Contains(rows[0].Content, `"recommended"`) {
+		t.Fatal("the updated guide does not teach the recommended option")
+	}
+	if revision, _ := db.GetSetting(ctx, htmlArtifactSkillRevisionSetting); revision != strconv.Itoa(htmlArtifactSkillRevision) {
+		t.Fatalf("recorded revision = %q, want %d", revision, htmlArtifactSkillRevision)
 	}
 }

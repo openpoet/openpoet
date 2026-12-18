@@ -23,11 +23,15 @@ const htmlArtifactSkillSetting = "builtin_skill_html_artifact_registered"
 
 // htmlArtifactSkillRevision is the revision of the built-in guide below, and
 // htmlArtifactSkillRevisionSetting records the last revision an installation
-// was offered. When the guide changes, bump the revision and add the SHA-256
-// of the text it replaces to htmlArtifactSkillSuperseded.
+// was offered. When the guide changes, bump the revision, add the SHA-256 of
+// the text it replaces to htmlArtifactSkillSuperseded and set
+// htmlArtifactSkillRevisionHash to the SHA-256 of the new text: a test fails
+// when the text changes and the revision does not, since an installation
+// already at this revision would never be offered the new text.
 const (
-	htmlArtifactSkillRevision        = 6
+	htmlArtifactSkillRevision        = 7
 	htmlArtifactSkillRevisionSetting = "builtin_skill_html_artifact_revision"
+	htmlArtifactSkillRevisionHash    = "41ec0839ea23d12ba42ed272782e14997523e51865ba16fd6ecb388a6b5566ff"
 )
 
 // htmlArtifactSkillSuperseded holds the SHA-256 of every earlier built-in text
@@ -40,6 +44,9 @@ var htmlArtifactSkillSuperseded = map[string]bool{
 	"a894910e960c94469a52eb71433b739728dfbee6743219b8e45f6b6d8ac9ee6a": true, // revision 3
 	"f115603c9d9d1ad14f8071099b9d4f824876753e9a67cfccfd9a5dc14f3b3f74": true, // revision 4
 	"393b2de0d9b2e7f702a8c09af8b8c96172126bb206e68b5881eb89af0a311a57": true, // revision 5
+	"3252db65364930fab227005aa2eb4f300368838a258c889bdbb0a619a700684f": true, // revision 6
+	// The text 94bc507 gave the guide without bumping the revision.
+	"63ea31773aee3dd03f0744534998d7f6c84e8dd9c5cb0fef8b362a350a0bfe87": true,
 }
 
 const htmlArtifactSkillContent = `Design and publish interactive HTML artifacts in OpenPoet for plans, reports and documentation.
