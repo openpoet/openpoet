@@ -351,6 +351,7 @@ func (m *Manager) StartSession(ctx context.Context, project *database.Project, e
 	}
 
 	m.hub.BroadcastSessionStatus(sessionID, "running")
+	go m.monitorStarted(sessionID)
 
 	// Monitor session completion
 	go m.monitorSession(sessionID, rs)
@@ -606,6 +607,7 @@ func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, 
 	}
 
 	m.hub.BroadcastSessionStatus(sessionID, "running")
+	go m.monitorStarted(sessionID)
 
 	// Monitor session completion
 	go m.monitorSession(sessionID, rs)
@@ -1740,9 +1742,11 @@ func (m *Manager) monitorSession(sessionID string, rs *runningSession) {
 	m.db.EndSession(ctx, sessionID, status)
 	if status == "error" {
 		reason := m.terminalErrorReason(sessionID, err)
-		if detailErr := m.db.SetSessionErrorDetails(ctx, sessionID, reason, m.errorOutputTail(sessionID, outputSnapshot)); detailErr != nil {
+		tail := m.errorOutputTail(sessionID, outputSnapshot)
+		if detailErr := m.db.SetSessionErrorDetails(ctx, sessionID, reason, tail); detailErr != nil {
 			log.Printf("Session %s: failed to record error details: %v", sessionID, detailErr)
 		}
+		m.monitorSessionError(sessionID, reason, tail)
 	}
 	m.hub.BroadcastSessionStatus(sessionID, status)
 
@@ -2107,6 +2111,7 @@ func (m *Manager) StartRemoteSession(ctx context.Context, project *database.Proj
 	session.Status = "running"
 	m.db.UpdateSessionStatus(ctx, sessionID, "running")
 	m.hub.BroadcastSessionStatus(sessionID, "running")
+	go m.monitorStarted(sessionID)
 	if backend.Type() == BackendCodex && !useCodexAppServer(project.Backend, project.BackendConfig) {
 		if discoverer, ok := runner.(CodexProviderSessionIDDiscoverer); ok {
 			go m.captureCodexProviderSessionIDFromDiscoverer(sessionID, project.Path, session.StartTime, discoverer)

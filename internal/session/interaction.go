@@ -273,5 +273,6 @@ func (m *Manager) failSession(ctx context.Context, sessionID string, cause error
 		_ = m.db.SetSessionErrorDetails(ctx, sessionID, sessionprompt.Truncate(cause.Error(), 2000), "")
 	}
 	m.forgetInteraction(sessionID)
+	m.monitorStartFailed(ctx, sessionID, cause)
 	return cause
 }

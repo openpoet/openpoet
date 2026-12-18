@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -32,6 +34,7 @@ import (
 	"openpoet/internal/handlers"
 	"openpoet/internal/llm"
 	"openpoet/internal/mcp"
+	"openpoet/internal/monitoring"
 	"openpoet/internal/notifications"
 	"openpoet/internal/providerbridge"
 	"openpoet/internal/security"
@@ -180,6 +183,27 @@ func main() {
 		cfg.OpenAIKey = *openaiKey
 	}
 
+	// Error monitoring: every log line also goes through the tap, which
+	// classifies it; alerts are published as platform.alert.* events on the
+	// automation feed (read by myLifeOS's alert central) once the database
+	// is open.
+	var monitorNotify atomic.Pointer[func(title, body string)]
+	hostname, _ := os.Hostname()
+	monitorInstance := fmt.Sprintf("%s:%d (openpoet %s)", hostname, cfg.Port, BuildVersion)
+	alertPublisher := &monitoring.OutboxPublisher{Instance: monitorInstance}
+	monitorRun := monitoring.Start(monitoring.Options{
+		DBPath:    cfg.DBPath,
+		Instance:  monitorInstance,
+		Publisher: alertPublisher,
+		Logf:      log.Printf,
+		Notify: func(title, body string) {
+			if f := monitorNotify.Load(); f != nil {
+				(*f)(title, body)
+			}
+		},
+	})
+	log.SetOutput(io.MultiWriter(os.Stderr, &monitoring.LogTap{Monitor: monitoring.Default}))
+
 	// Initialize database (with silent recovery on migration failure)
 	db, err := initDatabase(cfg.DBPath)
 	if err != nil {
@@ -196,6 +220,7 @@ func main() {
 		}
 	}
 	defer db.Close()
+	alertPublisher.SetDB(db)
 
 	// Collect active sessions for auto-restore after server is fully initialized
 	ctx := context.Background()
@@ -271,6 +296,15 @@ func main() {
 
 	// Initialize notification service
 	notifService := notifications.NewService(db, hub, webpush)
+	notifyAlert := func(title, body string) {
+		if err := notifService.Send(context.Background(), "", "error", title, body, ""); err != nil {
+			log.Printf("[monitoring] in-app notification failed: %v", err)
+		}
+	}
+	monitorNotify.Store(&notifyAlert)
+	monitoring.SetSessionScope(func(sessionID string) (monitoring.SessionScope, bool) {
+		return sessionMgr.MonitorScope(context.Background(), sessionID)
+	})
 
 	// Initialize hook handler (before API so it can be passed as dependency)
 	hookHandler := handlers.NewHookHandler(hub, notifService, sessionMgr)
@@ -658,6 +692,8 @@ func main() {
 	// Middleware
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
+	// Inside Recoverer: sees a handler panic first (and re-raises it).
+	r.Use((&monitoring.HTTPWatch{Monitor: monitoring.Default}).Middleware)
 	r.Use(middleware.Compress(5))
 	r.Use(automation.CapturePeerAddress)
 
@@ -804,6 +840,9 @@ func main() {
 			w.Header().Set("Cache-Control", "no-store")
 			json.NewEncoder(w).Encode(map[string]string{"version": BuildVersion})
 		})
+		// Error monitoring: incidents, and a test alert on the event feed.
+		r.Get("/monitoring/incidents", monitoring.IncidentsHandler)
+		r.Post("/monitoring/test", monitoring.TestHandler)
 
 		// Harness model catalogs (for model pickers)
 		r.Get("/models", api.ListHarnessModels)
@@ -1367,6 +1406,10 @@ func main() {
 	if err := server.Shutdown(ctx); err != nil {
 		log.Printf("Server shutdown error: %v", err)
 	}
+
+	// Last: a clean stop removes the running marker, so the next start does
+	// not report a crash.
+	monitorRun.Stop()
 
 	fmt.Println("OpenPoet stopped")
 }
