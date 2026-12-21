@@ -965,6 +965,18 @@ class StructuredViewManager {
             };
         }
 
+        // Notices come from the CLI or from OpenPoet, not from the agent.
+        if (item.kind === 'warning' || item.kind === 'error' || item.kind === 'status') {
+            return {
+                type: 'notice',
+                uuid,
+                timestamp,
+                level: item.kind,
+                title: item.title && item.title !== text ? item.title : '',
+                text,
+            };
+        }
+
         const blockType = item.kind === 'reasoning' ? 'thinking' : 'text';
         const prefix = this._codexKindPrefix(item.kind, item.title);
         return {
@@ -989,9 +1001,6 @@ class StructuredViewManager {
         if (kind === 'reasoning') return '';
         const label = title || ({
             plan: 'Plan',
-            status: 'Status',
-            warning: 'Warning',
-            error: 'Error',
         }[kind] || '');
         return label ? `${label}: ` : '';
     }
@@ -1262,9 +1271,32 @@ class StructuredViewManager {
                 return this._renderUserMessage(view, event);
             case 'assistant':
                 return this._renderAssistantMessage(view, event);
+            case 'notice':
+                return this._renderNotice(view, event);
             default:
                 return null;
         }
+    }
+
+    /**
+     * A technical notice (warning, error, status) of a structured runner. Not a
+     * chat message: no Assistant role, no model badge. A repeated event id
+     * updates the notice already on screen.
+     */
+    _renderNotice(view, event) {
+        const label = event.title || ({ warning: 'Warning', error: 'Error' }[event.level] || 'Status');
+        const div = document.createElement('div');
+        div.className = `sv-message sv-message--notice sv-message--notice-${event.level}`;
+        div.dataset.noticeId = event.uuid;
+        div.innerHTML = `<span class="sv-notice-label">${this._escapeHtml(label)}</span>
+            <span class="sv-notice-text">${this._escapeHtml(event.text)}</span>
+            <span class="sv-timestamp">${this._formatTime(event.timestamp)}</span>`;
+        const shown = Array.from(view.messagesEl.children).find(el => el.dataset?.noticeId === event.uuid);
+        if (shown) {
+            shown.replaceWith(div);
+            return null;
+        }
+        return div;
     }
 
     _renderUserMessage(view, event) {

@@ -55,6 +55,16 @@ const agyView = { sessionId: 'agy-session' };
 const cmd = sv._codexTranscriptItemToEvent({ id: 9, kind: 'command', command: 'ls', text: 'a' }, agyView);
 assert.equal(cmd.message.model, 'antigravity');
 
+// A CLI notice is not something the agent said: no assistant role, no badge.
+for (const kind of ['warning', 'error', 'status']) {
+  const notice = sv._codexTranscriptItemToEvent({ id: 10, kind, title: 'Codex warning', text: 'Model metadata not found' }, agyView);
+  assert.equal(notice.type, 'notice', `${kind} must not be an assistant message`);
+  assert.equal(notice.level, kind);
+  assert.equal(notice.title, 'Codex warning');
+  assert.equal(notice.text, 'Model metadata not found');
+  assert.equal(notice.message, undefined);
+}
+
 // Usage lives in the token bar. On a reload the runner state arrives before
 // the transcript snapshot; loading the snapshot must not zero the bar.
 const tokenCells = {};

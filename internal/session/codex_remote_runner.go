@@ -167,6 +167,7 @@ func (r *RemoteCodexRunner) Start(ctx context.Context) error {
 		_ = r.Stop()
 		return err
 	}
+	r.inner.warnUnsupportedCodexModel(initCtx)
 
 	r.inner.mu.Lock()
 	r.inner.initialized = true

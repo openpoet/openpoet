@@ -12,6 +12,18 @@ questions, and MCP elicitations through OpenPoet's app modals.
 - For remote projects, install and authenticate the Codex CLI on the remote SSH host.
 - Keep `codex` on `PATH`, or set a project-specific Codex binary path in the project backend settings.
 
+OpenPoet does not install or update the Codex CLI: each host runs the version
+installed there. A CLI older than the chosen model still accepts it, but runs it
+with generic settings (another tool set, no model-specific options). Models are
+validated against the CLI on the OpenPoet host, so a remote host can lag behind;
+the session asks its own CLI (`model/list`) at start and shows a "Codex CLI out
+of date" notice with the installed version when the model is unknown to it.
+
+To update a host that has open sessions, install the new version in a separate
+npm prefix and repoint the `codex` link. Do not run `npm install -g` over the
+version in use: running app-servers call back into those files. Open sessions
+keep the old version until they are reopened.
+
 ## Project Settings
 
 Select `OpenAI Codex` as the project backend to show Codex-specific settings:
@@ -53,6 +65,8 @@ Current Codex support includes:
 - Failed turns, retryable stream errors, config warnings, deprecation notices,
   guardian warnings, and MCP server startup failures surfaced in the terminal
   and in the structured transcript.
+- Warnings, errors and status rows render as notices in the structured view, not
+  as assistant messages.
 - Live rendering of `fileChange`, `mcpToolCall`, `dynamicToolCall`,
   `functionCallOutput`, `webSearch`, `subAgentActivity`, and `contextCompaction`
   items, plus the matching agent phases (`running_tool`, `searching`,

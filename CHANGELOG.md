@@ -221,6 +221,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Codex model support**: a session whose Codex CLI does not know the chosen
+  model now says so at start, with the CLI version and what to do. Remote
+  projects were only validated against the CLI on the OpenPoet host. Codex and
+  Antigravity warnings, errors and status rows no longer show as assistant
+  messages in the structured view.
 - **Remote sessions survive SSH drops that last minutes**: a dropped
   remote session (or one whose restore at boot fails to start its runner)
   is reconnected with backoff for about 24 minutes (5s, 15s, 30s, 1m, 2m,

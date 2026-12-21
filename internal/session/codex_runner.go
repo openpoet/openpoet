@@ -85,6 +85,7 @@ type CodexRunner struct {
 	lastErrorMessage     string
 	modelDefaults        codexModelDefaults
 	modelDefaultsByID    map[string]codexModelDefaults
+	cliVersion           string // reported by the app-server on initialize
 	turnTranscriptSeq    int
 	turnPrompt           string // last user input not yet reported by a turn start
 	turnHooksOnce        sync.Once
@@ -292,6 +293,7 @@ func (r *CodexRunner) Start(ctx context.Context) error {
 		_ = r.Stop()
 		return err
 	}
+	r.warnUnsupportedCodexModel(initCtx)
 
 	r.mu.Lock()
 	r.initialized = true
@@ -682,7 +684,7 @@ func expandCodexHome(v string) string {
 }
 
 func (r *CodexRunner) initialize(ctx context.Context) error {
-	_, err := r.request(ctx, "initialize", map[string]interface{}{
+	result, err := r.request(ctx, "initialize", map[string]interface{}{
 		"clientInfo": map[string]interface{}{
 			"name":    "openpoet",
 			"title":   "OpenPoet",
@@ -695,6 +697,9 @@ func (r *CodexRunner) initialize(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("initialize codex app-server: %w", err)
 	}
+	r.mu.Lock()
+	r.cliVersion = codexVersionFromInitialize(result)
+	r.mu.Unlock()
 	return r.notify("initialized", map[string]interface{}{})
 }
 

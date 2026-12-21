@@ -199,6 +199,30 @@
     border: none;
 }
 
+/* Technical notice from the CLI or OpenPoet, not something the agent said */
+.sv-message--notice {
+    align-self: stretch;
+    padding: 4px 10px;
+    border-left: 3px solid var(--color-border);
+    border-radius: 0;
+    font-size: 12px;
+    color: var(--color-text-muted);
+    overflow-wrap: anywhere;
+}
+
+.sv-message--notice-warning {
+    border-left-color: var(--color-warning);
+}
+
+.sv-message--notice-error {
+    border-left-color: var(--color-danger);
+}
+
+.sv-notice-label {
+    font-weight: 600;
+    margin-right: 6px;
+}
+
 .sv-message--progress {
     font-size: 12px;
     color: var(--color-text-muted);
