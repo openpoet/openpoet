@@ -24,6 +24,10 @@ type DB struct {
 	// write handle then.
 	readDB *sqlx.DB
 
+	// Wait logging of each handle (conn_wait.go); nil on a DB built by hand.
+	writePool *connPool
+	readPool  *connPool
+
 	outboxOnce sync.Once
 	outboxNtf  *OutboxNotifier
 }
@@ -69,14 +73,14 @@ func New(path string) (*DB, error) {
 	// _txlock=immediate so every transaction takes the write lock at BEGIN —
 	// this kills the read→write upgrade-deadlock class (BlackboardPut,
 	// AckEventOutbox) at the root instead of relying on pool serialization.
-	db, err := sqlx.Connect("sqlite", path+"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_txlock=immediate")
+	db, writePool, err := connectTracked(path+"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_txlock=immediate", "write", true)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to database: %w", err)
 	}
 
 	db.SetMaxOpenConns(1) // single writer; reads go through the read pool
 
-	d := &DB{DB: db}
+	d := &DB{DB: db, writePool: writePool}
 	if err := d.migrate(); err != nil {
 		return nil, fmt.Errorf("failed to run migrations: %w", err)
 	}
@@ -84,13 +88,13 @@ func New(path string) (*DB, error) {
 	// Read pool (Phase 7.4): WAL readers never block the writer nor each other.
 	// The _pragma DSN params are re-applied by modernc on every pooled
 	// connection. Deliberately no _txlock: read transactions stay DEFERRED.
-	readDB, err := sqlx.Connect("sqlite", path+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)&_pragma=query_only(1)")
+	readDB, readPool, err := connectTracked(path+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)&_pragma=query_only(1)", "read", false)
 	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("failed to open read pool: %w", err)
 	}
 	readDB.SetMaxOpenConns(4)
-	d.readDB = readDB
+	d.readDB, d.readPool = readDB, readPool
 
 	return d, nil
 }
@@ -136,6 +140,15 @@ func (d *DB) GetProject(ctx context.Context, id int64) (*Project, error) {
 	return &p, err
 }
 
+// ReadProject is GetProject on the read pool, for request paths that only
+// display the project and must not wait for writers.
+func (d *DB) ReadProject(ctx context.Context, id int64) (*Project, error) {
+	var p Project
+	err := d.readGet(ctx, &p, "SELECT * FROM projects WHERE id = ?", id)
+	p.HasCredential = p.SSHCredentialEncrypted.Valid && p.SSHCredentialEncrypted.String != ""
+	return &p, err
+}
+
 func (d *DB) GetProjectByName(ctx context.Context, name string) (*Project, error) {
 	var p Project
 	err := d.GetContext(ctx, &p, "SELECT * FROM projects WHERE name = ?", name)
@@ -145,7 +158,7 @@ func (d *DB) GetProjectByName(ctx context.Context, name string) (*Project, error
 
 func (d *DB) ListProjects(ctx context.Context) ([]Project, error) {
 	var projects []Project
-	err := d.SelectContext(ctx, &projects, `
+	err := d.readSelect(ctx, &projects, `
 		SELECT p.* FROM projects p
 		LEFT JOIN (
 			SELECT project_id, MAX(COALESCE(last_activity_at, start_time)) AS latest_activity
@@ -341,7 +354,7 @@ func (d *DB) ListAllProjectTagDetails(ctx context.Context) ([]struct {
 		Color        string `db:"color"`
 		Coordination int    `db:"coordination"`
 	}
-	err := d.SelectContext(ctx, &tags,
+	err := d.readSelect(ctx, &tags,
 		`SELECT pt.project_id, t.id as tag_id, t.name, t.color, t.coordination FROM project_tags pt
 		 JOIN tags t ON pt.tag_id = t.id ORDER BY t.name`)
 	return tags, err
@@ -477,7 +490,7 @@ func (d *DB) ListSessionsByProject(ctx context.Context, projectID int64) ([]Sess
 
 func (d *DB) ListActiveSessions(ctx context.Context) ([]Session, error) {
 	var sessions []Session
-	err := d.SelectContext(ctx, &sessions, "SELECT * FROM sessions WHERE status IN ('starting', 'running') ORDER BY start_time DESC")
+	err := d.readSelect(ctx, &sessions, "SELECT * FROM sessions WHERE status IN ('starting', 'running') ORDER BY start_time DESC")
 	return sessions, err
 }
 
@@ -1656,6 +1669,14 @@ func (d *DB) CreateTask(ctx context.Context, t *ProjectTask) error {
 func (d *DB) GetTask(ctx context.Context, id int64) (*ProjectTask, error) {
 	var t ProjectTask
 	err := d.GetContext(ctx, &t, "SELECT * FROM project_tasks WHERE id = ?", id)
+	return &t, err
+}
+
+// ReadTask is GetTask on the read pool, for request paths that only display
+// the task and must not wait for writers.
+func (d *DB) ReadTask(ctx context.Context, id int64) (*ProjectTask, error) {
+	var t ProjectTask
+	err := d.readGet(ctx, &t, "SELECT * FROM project_tasks WHERE id = ?", id)
 	return &t, err
 }
 

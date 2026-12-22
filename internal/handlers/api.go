@@ -1232,7 +1232,7 @@ func (a *API) GetActiveSessionDetails(w http.ResponseWriter, r *http.Request) {
 	projects := make(map[int64]*database.Project)
 	for _, s := range sessions {
 		if _, ok := projects[s.ProjectID]; !ok {
-			if p, err := a.db.GetProject(r.Context(), s.ProjectID); err == nil {
+			if p, err := a.db.ReadProject(r.Context(), s.ProjectID); err == nil {
 				projects[s.ProjectID] = p
 			}
 		}
@@ -1261,7 +1261,7 @@ func (a *API) GetActiveSessionDetails(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if s.TaskID.Valid {
-			if task, err := a.db.GetTask(r.Context(), s.TaskID.Int64); err == nil {
+			if task, err := a.db.ReadTask(r.Context(), s.TaskID.Int64); err == nil {
 				d.TaskTitle = task.Title
 			}
 		}
