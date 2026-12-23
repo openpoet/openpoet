@@ -35,10 +35,10 @@ func TestRESTRefusesDecisionsWithoutQuestions(t *testing.T) {
 	path := "/api/artifacts/" + created["id"].(string)
 	edits := []map[string]any{{"old": "<p>x</p>", "new": openDecisionsBody}}
 	refused(http.MethodPut, path, map[string]any{"html": page})
-	refused(http.MethodPatch, path, map[string]any{"base_version": 1, "edits": edits})
+	refused(http.MethodPost, path+"/patch", map[string]any{"base_version": 1, "edits": edits})
 
 	settled := "The owner made both on December 12, in a meeting"
-	if recorder, reply := artifactRequest(t, router, http.MethodPatch, path, map[string]any{"base_version": 1, "edits": edits, "decisions_settled": settled}, session); recorder.Code != http.StatusOK {
+	if recorder, reply := artifactRequest(t, router, http.MethodPost, path+"/patch", map[string]any{"base_version": 1, "edits": edits, "decisions_settled": settled}, session); recorder.Code != http.StatusOK {
 		t.Fatalf("patch with decisions_settled = %d %v", recorder.Code, reply)
 	}
 	recorder, _ = artifactRequest(t, router, http.MethodGet, path, nil, session)
