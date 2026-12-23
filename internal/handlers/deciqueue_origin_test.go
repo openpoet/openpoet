@@ -99,7 +99,13 @@ func TestDeciQueueCardOrigin(t *testing.T) {
 	plain := origin(create(application.DecisionOwner{Type: application.DecisionOwnerSession, ID: "sess-plain"}, func(c *application.CreateDecisionCommand) {
 		c.Kind, c.ArtifactID, c.ReadMinutes = "read", "a1b2c3d4", 3
 	}))
-	if o := plain.Origin; o.Kind != "session" || o.Project != "Site" || o.Session != "Sessão de 12/12, 15:36" || o.Artifact != "Plano de publicação" || plain.Owner != "Site" {
+	// The last day the clock said 15:36:51 before the card, whatever today is.
+	last := time.Now()
+	if at := time.Date(last.Year(), last.Month(), last.Day(), 15, 36, 51, 0, time.Local); at.After(last) {
+		last = last.AddDate(0, 0, -1)
+	}
+	wantSession := "Sessão de " + last.Format("02/01") + ", 15:36"
+	if o := plain.Origin; o.Kind != "session" || o.Project != "Site" || o.Session != wantSession || o.Artifact != "Plano de publicação" || plain.Owner != "Site" {
 		t.Fatalf("session origin = %+v owner %q", plain.Origin, plain.Owner)
 	}
 
