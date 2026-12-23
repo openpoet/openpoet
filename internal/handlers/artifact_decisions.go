@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"openpoet/internal/application"
+	"openpoet/internal/database"
 )
 
 const (
@@ -36,6 +37,7 @@ const (
 	// the person.
 	decisionArtifactNothingWaits = "no question of the artifact waits for an answer any more"
 	decisionArtifactMerged       = "merged into the single card of the artifact"
+	decisionArtifactMoved        = "another session published the current version of the artifact"
 	decisionSessionClosed        = "the session that asked is no longer open"
 
 	// The answers of an artifact's card.
@@ -102,17 +104,25 @@ func decisionArtifactOldOrigin(artifactID string, pending []application.Artifact
 }
 
 // syncArtifactDecision keeps the decision queue in step with the questions
-// an artifact asks. While some wait for the person, the session that
-// published the artifact owns ONE open card for it; a new question, an
-// answer or a new version rewrites that card in place (same number). When
-// none waits, or the session ended, the card is cancelled. Legacy cards of
-// the artifact (one per question) are merged into it. The card is not made
-// again after the person declined it, nor after they said they would answer
-// in the artifact, unless a question appears that the artifact did not ask
-// then. An artifact published outside a session has no owner a card could
+// an artifact asks. While some wait for the person, ONE open card exists for
+// the artifact, owned by the session that published its current version (see
+// decisionArtifactSession); a new question, an answer or a new version
+// rewrites that card in place (same number). When none waits, or no session
+// that published the artifact is open, the card is cancelled. A card left
+// under another session, and the legacy cards (one per question), are merged
+// into it.
+//
+// The questions of a card the person deleted are never asked again; a
+// question that card did not have makes a new card with only the new ones.
+// After "Vou responder no Artifact" the card also waits for a question the
+// artifact did not ask then. A card its session or an agent cancelled blocks
+// nothing. An artifact published outside a session has no owner a card could
 // report back to, and gets none.
+//
+// A version published before the server learned these rules gets no new card
+// (see decisionArtifactRecent): the card it has is only kept up to date.
 func (a *API) syncArtifactDecision(ctx context.Context, artifact application.ArtifactView) {
-	if a == nil || artifact.ID == "" || artifact.SessionID == "" || artifact.Review != nil {
+	if a == nil || artifact.ID == "" || artifact.Review != nil {
 		return
 	}
 	services, ok := a.platformApplicationServices()
@@ -121,44 +131,68 @@ func (a *API) syncArtifactDecision(ctx context.Context, artifact application.Art
 	}
 	decisions, artifacts := services.Collaboration.Decisions, services.Collaboration.Artifacts
 	system := application.ActionAuthorization{Actor: application.Actor{Type: "system", ID: "artifact-question-monitor"}, Reason: "artifact question monitor"}
-	owner := application.DecisionOwner{Type: application.DecisionOwnerSession, ID: artifact.SessionID}
 	key := decisionArtifactKey(artifact.ID)
 
+	// The notifier may pass a partial view (annotations changed) or one that
+	// a newer version overtook: the stored artifact is the one that counts.
+	stored, err := artifacts.Get(ctx, artifact.ID)
+	if err != nil {
+		if !application.ErrorIsKind(err, application.ErrorNotFound) {
+			log.Printf("[decisions] reading artifact %s failed: %v", artifact.ID, err)
+		}
+		return
+	}
+	artifact = stored
+	if artifact.Review != nil {
+		return
+	}
 	pending, err := artifacts.PendingDecisionQuestions(ctx, artifact.ID)
 	if err != nil {
 		log.Printf("[decisions] reading the questions of artifact %s failed: %v", artifact.ID, err)
 		return
 	}
-	// The answer goes to the session that published the artifact; a session
-	// that ended cannot act on it, so its artifact asks nobody.
-	sessionOpen := len(pending) == 0 || a.decisionSessionOpen(ctx, artifact.SessionID)
-
-	open, err := decisions.List(ctx, application.DecisionListQuery{OwnerType: owner.Type, OwnerID: owner.ID, Statuses: []string{"open"}})
+	declined, err := a.declinedArtifactQuestions(ctx, artifact.ID)
 	if err != nil {
-		log.Printf("[decisions] listing the cards of session %s failed: %v", artifact.SessionID, err)
+		log.Printf("[decisions] reading the deleted cards of artifact %s failed: %v", artifact.ID, err)
 		return
 	}
+	pending = decisionArtifactWithout(pending, declined)
+	open, err := decisions.List(ctx, application.DecisionListQuery{ArtifactID: artifact.ID, Statuses: []string{"open"}})
+	if err != nil {
+		log.Printf("[decisions] listing the cards of artifact %s failed: %v", artifact.ID, err)
+		return
+	}
+	// The answer goes to a session that published the artifact; one that
+	// ended cannot act on it, so an artifact with none open asks nobody.
+	session, recent := "", a.decisionArtifactRecent(ctx, artifact)
+	if len(pending) > 0 {
+		session = a.decisionArtifactSession(ctx, artifact, recent)
+	}
+	owner := application.DecisionOwner{Type: application.DecisionOwnerSession, ID: session}
+	merged := false
 	for _, card := range open {
-		if card.Source != decisionArtifactSource || card.ArtifactID != artifact.ID {
+		if card.Source != decisionArtifactSource || card.Owner.Type != application.DecisionOwnerSession {
 			continue
 		}
 		reason := ""
 		switch {
 		case card.DedupeKey != key:
-			reason = decisionArtifactMerged
-		case !sessionOpen:
-			reason = decisionSessionClosed
+			reason, merged = decisionArtifactMerged, true
 		case len(pending) == 0:
 			reason = decisionArtifactNothingWaits
+		case session == "":
+			reason = decisionSessionClosed
+		case card.Owner.ID != session:
+			reason = decisionArtifactMoved
 		}
 		if reason == "" {
 			continue
 		}
-		if err := decisions.CancelOpenByKey(ctx, owner, card.DedupeKey, reason, system); err != nil {
+		if err := decisions.CancelOpenByKey(ctx, card.Owner, card.DedupeKey, reason, system); err != nil {
 			log.Printf("[decisions] cancelling %s of artifact %s failed: %v", card.Ref, artifact.ID, err)
 		}
 	}
-	if !sessionOpen || len(pending) == 0 {
+	if len(pending) == 0 || session == "" {
 		return
 	}
 	var projectID int64
@@ -168,20 +202,8 @@ func (a *API) syncArtifactDecision(ctx context.Context, artifact application.Art
 	if a.db != nil && !a.decisionArtifactsEnabled(ctx, projectID) {
 		return
 	}
-	declared, err := artifacts.Questions(ctx, artifact.ID, 0)
-	if err != nil {
-		log.Printf("[decisions] reading the questions of artifact %s failed: %v", artifact.ID, err)
-		return
-	}
-	if title := strings.TrimSpace(artifact.Title); title == "" || artifact.Summary == "" {
-		// The notifier may pass a partial view (annotations changed): the
-		// card names the artifact by its stored title and summary.
-		if stored, err := artifacts.Get(ctx, artifact.ID); err == nil {
-			artifact.Title, artifact.Summary = stored.Title, stored.Summary
-		}
-	}
 	command := decisionArtifactCard(artifact, pending, a.projectName(ctx, projectID))
-	origin := decisionArtifactOrigin(artifact.ID, declared.Version)
+	origin := decisionArtifactOrigin(artifact.ID, artifact.CurrentVersion)
 
 	refreshed, err := decisions.RefreshOpenByKey(ctx, owner, key, application.RefreshDecisionCommand{
 		Question: &command.Question, Context: &command.Context, Options: command.Options,
@@ -194,49 +216,93 @@ func (a *API) syncArtifactDecision(ctx context.Context, artifact application.Art
 	if refreshed {
 		return
 	}
-	// The person deleted the artifact's card: it does not come back
-	// (decisions.create would refuse it anyway).
-	if declined, err := decisions.List(ctx, application.DecisionListQuery{
-		OwnerType: owner.Type, OwnerID: owner.ID, DedupeKey: key, Statuses: []string{application.DecisionStatusDeclined}, Limit: 1,
-	}); err == nil && len(declined) > 0 {
+	if !recent && !merged {
 		return
 	}
-	if a.decisionArtifactAlreadyAsked(ctx, owner, artifact.ID, pending) {
+	if a.decisionArtifactAlreadyAsked(ctx, artifact.ID, pending) {
 		return
 	}
 	command.Owner, command.OriginRef, command.DedupeKey = owner, origin, key
+	// The questions of a deleted card are out of pending already.
+	command.AfterDecline = true
 	command.Authorization = system
 	if artifact.ProjectID != nil {
 		pid := *artifact.ProjectID
 		command.ProjectID = &pid
 	}
-	if _, err := decisions.Create(ctx, command); err != nil && application.ErrorCode(err) != "decision_declined" {
+	if _, err := decisions.Create(ctx, command); err != nil {
 		log.Printf("[decisions] the questions of artifact %s did not become a card: %v", artifact.ID, err)
 	}
 }
 
-// decisionArtifactAlreadyAsked reports whether the person already answered
-// a card of this artifact that asked every question still waiting: the
-// artifact's card (any answer, "Vou responder no Artifact" included) covers
-// the questions declared in the version it was made for; a legacy card per
-// question covers its question; a card made before December 12 covers the
-// same set of questions. Asking again would repeat what the person already
-// handled; a question none of them covered makes a new card.
-func (a *API) decisionArtifactAlreadyAsked(ctx context.Context, owner application.DecisionOwner, artifactID string, pending []application.ArtifactQuestionView) bool {
-	services, ok := a.platformApplicationServices()
-	if !ok {
-		return false
+// decisionArtifactSession returns the session that gets the answers of an
+// artifact: the one that published the current version or, when it is
+// closed, the last one before it that is still open ("" when none is). The
+// session that created the artifact may have ended long before another one
+// took the document over. For a version that is not recent it is the
+// session that created the artifact, which owns the card made then.
+func (a *API) decisionArtifactSession(ctx context.Context, artifact application.ArtifactView, recent bool) string {
+	checked := map[string]bool{"": true}
+	candidates := make([]string, 0, len(artifact.Versions)+1)
+	if recent {
+		for _, version := range artifact.Versions { // newest first
+			candidates = append(candidates, version.SessionID)
+		}
 	}
-	answered, err := services.Collaboration.Decisions.List(ctx, application.DecisionListQuery{
-		OwnerType: owner.Type, OwnerID: owner.ID, Statuses: []string{"answered"},
-	})
+	for _, sessionID := range append(candidates, artifact.SessionID) {
+		if checked[sessionID] {
+			continue
+		}
+		checked[sessionID] = true
+		if a.decisionSessionOpen(ctx, sessionID) {
+			return sessionID
+		}
+	}
+	return ""
+}
+
+// decisionArtifactRecent reports whether the current version was published
+// after the server began to card every published question. The questions of
+// an older version were handled some other way by now: an annotation on it or
+// a restart must not fill the queue with them.
+func (a *API) decisionArtifactRecent(ctx context.Context, artifact application.ArtifactView) bool {
+	if a.db == nil || len(artifact.Versions) == 0 {
+		return true
+	}
+	value, err := a.db.GetSetting(ctx, database.SettingArtifactCardsSince)
 	if err != nil {
 		return false
 	}
+	since, err := time.Parse(time.RFC3339, strings.TrimSpace(value))
+	return err != nil || !artifact.Versions[0].CreatedAt.Before(since)
+}
+
+// declinedArtifactQuestions returns the ids of the questions of an artifact
+// whose card the person deleted: they chose not to answer them there, so no
+// card asks them again. They can still be answered in the artifact.
+func (a *API) declinedArtifactQuestions(ctx context.Context, artifactID string) (map[string]bool, error) {
+	services, ok := a.platformApplicationServices()
+	if !ok || services.Collaboration.Decisions == nil {
+		return nil, nil
+	}
+	cards, err := services.Collaboration.Decisions.List(ctx, application.DecisionListQuery{ArtifactID: artifactID, Statuses: []string{application.DecisionStatusDeclined}})
+	if err != nil {
+		return nil, err
+	}
+	return a.decisionArtifactCardQuestions(ctx, artifactID, cards), nil
+}
+
+// decisionArtifactCardQuestions returns the ids of the questions the cards
+// of an artifact asked: the artifact's card covers those declared in the
+// version it was last made for, a legacy card its own question.
+func (a *API) decisionArtifactCardQuestions(ctx context.Context, artifactID string, cards []application.DecisionCardView) map[string]bool {
 	covered := map[string]bool{}
-	versions := map[int]bool{}
-	oldOrigin := decisionArtifactOldOrigin(artifactID, pending)
-	for _, card := range answered {
+	services, ok := a.platformApplicationServices()
+	if !ok || services.Collaboration.Artifacts == nil {
+		return covered
+	}
+	read := map[int]bool{}
+	for _, card := range cards {
 		if card.Source != decisionArtifactSource || card.ArtifactID != artifactID {
 			continue
 		}
@@ -244,33 +310,58 @@ func (a *API) decisionArtifactAlreadyAsked(ctx context.Context, owner applicatio
 			covered[questionID] = true
 			continue
 		}
-		if card.DedupeKey != decisionArtifactKey(artifactID) {
+		version, ok := decisionArtifactOriginVersion(artifactID, card.OriginRef)
+		if !ok || card.DedupeKey != decisionArtifactKey(artifactID) || read[version] {
 			continue
 		}
-		if version, ok := decisionArtifactOriginVersion(artifactID, card.OriginRef); ok {
-			versions[version] = true
-		} else if card.OriginRef == oldOrigin {
-			return true
-		}
-	}
-	for version := range versions {
+		read[version] = true
 		questions, err := services.Collaboration.Artifacts.Questions(ctx, artifactID, version)
 		if err != nil {
+			log.Printf("[decisions] reading the questions of artifact %s version %d failed: %v", artifactID, version, err)
 			continue
 		}
 		for _, q := range questions.Questions {
 			covered[q.ID] = true
 		}
 	}
-	if len(covered) == 0 {
-		return false
+	return covered
+}
+
+// decisionArtifactWithout drops the questions with the given ids.
+func decisionArtifactWithout(questions []application.ArtifactQuestionView, ids map[string]bool) []application.ArtifactQuestionView {
+	if len(ids) == 0 {
+		return questions
 	}
-	for _, q := range pending {
-		if !covered[q.ID] {
-			return false
+	var kept []application.ArtifactQuestionView
+	for _, q := range questions {
+		if !ids[q.ID] {
+			kept = append(kept, q)
 		}
 	}
-	return true
+	return kept
+}
+
+// decisionArtifactAlreadyAsked reports whether the person already answered
+// a card of this artifact that asked every question still waiting (any
+// answer, "Vou responder no Artifact" included; a card made before December
+// 12 covers the same set of questions). Asking again would repeat what the
+// person already handled; a question none of them covered makes a new card.
+func (a *API) decisionArtifactAlreadyAsked(ctx context.Context, artifactID string, pending []application.ArtifactQuestionView) bool {
+	services, ok := a.platformApplicationServices()
+	if !ok {
+		return false
+	}
+	answered, err := services.Collaboration.Decisions.List(ctx, application.DecisionListQuery{ArtifactID: artifactID, Statuses: []string{"answered"}})
+	if err != nil {
+		return false
+	}
+	oldOrigin := decisionArtifactOldOrigin(artifactID, pending)
+	for _, card := range answered {
+		if card.Source == decisionArtifactSource && card.DedupeKey == decisionArtifactKey(artifactID) && card.OriginRef == oldOrigin {
+			return true
+		}
+	}
+	return len(decisionArtifactWithout(pending, a.decisionArtifactCardQuestions(ctx, artifactID, answered))) == 0
 }
 
 // decisionArtifactCard builds the card of an artifact's pending questions:
@@ -381,15 +472,19 @@ func (a *API) decisionCardStale(ctx context.Context, card application.DecisionCa
 	if a == nil || card.Owner.Type != application.DecisionOwnerSession {
 		return ""
 	}
-	if !a.decisionSessionOpen(ctx, card.Owner.ID) {
-		return decisionSessionClosed
-	}
-	if card.Source != decisionArtifactSource || card.ArtifactID == "" {
-		return ""
-	}
+	ownerOpen := a.decisionSessionOpen(ctx, card.Owner.ID)
 	services, ok := a.platformApplicationServices()
-	if !ok || services.Collaboration.Artifacts == nil {
+	if card.Source != decisionArtifactSource || card.ArtifactID == "" || !ok || services.Collaboration.Artifacts == nil {
+		if !ownerOpen {
+			return decisionSessionClosed
+		}
 		return ""
+	}
+	if !ownerOpen {
+		// Another session that published the artifact may still be open:
+		// the sync moves the card to it.
+		a.syncArtifactDecision(ctx, application.ArtifactView{ID: card.ArtifactID})
+		return decisionSessionClosed
 	}
 	pending, err := services.Collaboration.Artifacts.PendingDecisionQuestions(ctx, card.ArtifactID)
 	if application.ErrorIsKind(err, application.ErrorNotFound) || (err == nil && len(pending) == 0) {
@@ -487,6 +582,13 @@ func (e *decisionEffects) recordArtifactAnswer(ctx context.Context, change appli
 		return where + " The recommendations could not be recorded in the artifact: follow the recommended option of each pending question."
 	}
 	pending, err := e.artifacts.PendingDecisionQuestions(ctx, card.ArtifactID)
+	if err == nil && e.declinedQuestions != nil {
+		// The card did not show the questions of a card the person deleted:
+		// following the recommendations answers only what it showed.
+		var declined map[string]bool
+		declined, err = e.declinedQuestions(ctx, card.ArtifactID)
+		pending = decisionArtifactWithout(pending, declined)
+	}
 	if err != nil {
 		log.Printf("[decisions] %s: reading the questions of artifact %s failed: %v", card.Ref, card.ArtifactID, err)
 		return where + " The recommendations could not be recorded in the artifact: follow the recommended option of each pending question."

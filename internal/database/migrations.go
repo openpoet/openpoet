@@ -3075,9 +3075,15 @@ func migrateV103(tx *sqlx.Tx) error {
 	return nil
 }
 
+// SettingArtifactCardsSince is the setting with the time from which a
+// published artifact version can get a new decision card.
+const SettingArtifactCardsSince = "decisions_artifact_cards_since"
+
 // migrateV104 adds the record of the versions published with text that reads as
 // open decisions, because the publisher stated they were already made. It is a
-// table of its own, so a binary rolled back is not affected by it.
+// table of its own, so a binary rolled back is not affected by it. It also
+// records when this version of the server started: the versions of artifacts
+// published before then get no new decision card.
 func migrateV104(tx *sqlx.Tx) error {
 	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS artifact_decision_exemptions (
 		artifact_id TEXT NOT NULL,
@@ -3088,6 +3094,9 @@ func migrateV104(tx *sqlx.Tx) error {
 		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 		PRIMARY KEY (artifact_id, version)
 	)`); err != nil {
+		return fmt.Errorf("migrateV104 failed: %w", err)
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO settings (key, value) VALUES (?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`, SettingArtifactCardsSince); err != nil {
 		return fmt.Errorf("migrateV104 failed: %w", err)
 	}
 	return nil

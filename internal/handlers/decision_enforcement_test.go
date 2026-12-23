@@ -442,24 +442,170 @@ func TestAnsweringInTheArtifactTakesTheCardOutUntilANewQuestion(t *testing.T) {
 	}
 }
 
-func TestDeclinedArtifactCardDoesNotComeBack(t *testing.T) {
+func declineCard(t *testing.T, api *API, card application.DecisionCardView) {
+	t.Helper()
+	services, _ := api.platformApplicationServices()
+	if _, err := services.Collaboration.Decisions.Decline(context.Background(), application.DeclineDecisionCommand{Ref: application.DecisionRef{ID: card.ID}, Channel: "web", Authorization: artifactPerson}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeclinedArtifactQuestionDoesNotComeBack(t *testing.T) {
 	api, project := decisionEnforcementFixture(t)
 	ctx := context.Background()
 	services, _ := api.platformApplicationServices()
 	artifact := publishArtifact(t, api, project.ID, "Rollout plan", artifactPage(artifactQ1))
 	api.syncArtifactDecision(ctx, artifact)
 	card := openArtifactCard(t, api)
-	if _, err := services.Collaboration.Decisions.Decline(ctx, application.DeclineDecisionCommand{Ref: application.DecisionRef{ID: card.ID}, Channel: "web", Authorization: artifactPerson}); err != nil {
+	declineCard(t, api, card)
+
+	// The same question, in the same version or a new one, stays out.
+	api.syncArtifactDecision(ctx, artifact)
+	artifact = republishArtifact(t, api, artifact, strings.Replace(artifactPage(artifactQ1), "<body>", "<body><p>More text.</p>", 1))
+	api.syncArtifactDecision(ctx, artifact)
+	if open := sessionCards(t, api, "sess-enf", "queued", "on_desk", "snoozed"); artifact.CurrentVersion != 2 || len(open) != 0 {
+		t.Fatalf("v%d: a declined question came back: %+v", artifact.CurrentVersion, open)
+	}
+
+	// A new question makes a card, without the declined one.
+	artifact = republishArtifact(t, api, artifact, artifactPage(artifactQ1+","+artifactQ2))
+	api.syncArtifactDecision(ctx, artifact)
+	back := openArtifactCard(t, api)
+	if back.ID == card.ID || back.Question != "«Rollout plan»: 1 decisão esperando você" ||
+		!strings.Contains(back.Context, "Which region?") || strings.Contains(back.Context, "Ship it today?") {
+		t.Fatalf("card after a new question = %+v", back)
+	}
+	// Syncing again keeps it as it is.
+	api.syncArtifactDecision(ctx, artifact)
+	if again := openArtifactCard(t, api); again.ID != back.ID || again.Version != back.Version {
+		t.Fatalf("a second sync changed the card: %+v", again)
+	}
+
+	// Following the recommendations answers only what the card showed.
+	if _, err := services.Collaboration.Decisions.Answer(ctx, application.AnswerDecisionCommand{Ref: application.DecisionRef{ID: back.ID},
+		OptionID: decisionArtifactOptionFollow, Channel: "web", Authorization: artifactPerson}); err != nil {
+		t.Fatal(err)
+	}
+	effects := &decisionEffects{artifacts: services.Collaboration.Artifacts, declinedQuestions: api.declinedArtifactQuestions}
+	effects.recordArtifactAnswer(ctx, application.DecisionChange{Card: back, Answer: &application.DecisionAnswerView{OptionID: decisionArtifactOptionFollow}, Authorization: artifactPerson})
+	answers, err := services.Collaboration.Artifacts.ListAnnotations(ctx, artifact.ID, "all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answers) != 1 || answers[0].QuestionID != "Q2" {
+		t.Fatalf("answers = %+v", answers)
+	}
+
+	// Declining the second card too leaves nothing to ask.
+	artifact = republishArtifact(t, api, artifact, artifactPage(artifactQ1+","+artifactQ2+","+artifactQ3))
+	api.syncArtifactDecision(ctx, artifact)
+	declineCard(t, api, openArtifactCard(t, api))
+	api.syncArtifactDecision(ctx, artifact)
+	if open := sessionCards(t, api, "sess-enf", "queued", "on_desk", "snoozed"); len(open) != 0 {
+		t.Fatalf("declined questions came back: %+v", open)
+	}
+}
+
+func TestCancelledArtifactCardDoesNotBlockANewOne(t *testing.T) {
+	api, project := decisionEnforcementFixture(t)
+	ctx := context.Background()
+	services, _ := api.platformApplicationServices()
+	artifact := publishArtifact(t, api, project.ID, "Rollout plan", artifactPage(artifactQ1))
+	api.syncArtifactDecision(ctx, artifact)
+	card := openArtifactCard(t, api)
+	if err := services.Collaboration.Decisions.CancelOpenByKey(ctx, card.Owner, card.DedupeKey, "duplicate", artifactSessionActor); err != nil {
+		t.Fatal(err)
+	}
+	artifact = republishArtifact(t, api, artifact, artifactPage(artifactQ2))
+	api.syncArtifactDecision(ctx, artifact)
+	if back := openArtifactCard(t, api); back.ID == card.ID || !strings.Contains(back.Context, "Which region?") {
+		t.Fatalf("card after a cancelled one = %+v", back)
+	}
+}
+
+// A document created by a session that ended and taken over by another one:
+// the card belongs to the session that published the questions.
+func TestArtifactCardBelongsToTheSessionThatPublishedTheVersion(t *testing.T) {
+	api, project := decisionEnforcementFixture(t)
+	ctx := context.Background()
+	services, _ := api.platformApplicationServices()
+	if err := api.db.CreateSession(ctx, &database.Session{ID: "sess-next", ProjectID: project.ID, Status: "running", Name: "next", StartTime: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	next := application.ActionAuthorization{Actor: application.Actor{Type: "session", ID: "sess-next"}}
+	artifact := publishArtifact(t, api, project.ID, "Rollout plan", artifactPage(artifactQ1))
+	api.syncArtifactDecision(ctx, artifact)
+	first := openArtifactCard(t, api)
+
+	// Taken over while the creator still runs: one card, for the new owner.
+	published, err := services.Collaboration.Artifacts.Update(ctx, application.UpdateArtifactCommand{ArtifactID: artifact.ID,
+		Content: artifactPage(artifactQ1 + "," + artifactQ2), SessionID: "sess-next", Authorization: next})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.syncArtifactDecision(ctx, published.Artifact)
+	if open := sessionCards(t, api, "sess-enf", "queued", "on_desk"); len(open) != 0 {
+		t.Fatalf("the former owner kept a card: %+v", open)
+	}
+	open := sessionCards(t, api, "sess-next", "queued", "on_desk")
+	if len(open) != 1 || open[0].ID == first.ID || open[0].Question != "«Rollout plan»: 2 decisões esperando você" {
+		t.Fatalf("cards of the new owner = %+v", open)
+	}
+
+	// The creator ended: a new version still gets its card.
+	if err := api.db.UpdateSessionStatus(ctx, "sess-enf", "stopped"); err != nil {
+		t.Fatal(err)
+	}
+	if err := services.Collaboration.Decisions.CancelOpenByKey(ctx, open[0].Owner, open[0].DedupeKey, "duplicate", next); err != nil {
+		t.Fatal(err)
+	}
+	if published, err = services.Collaboration.Artifacts.Update(ctx, application.UpdateArtifactCommand{ArtifactID: artifact.ID,
+		Content: artifactPage(artifactQ3), SessionID: "sess-next", Authorization: next}); err != nil {
+		t.Fatal(err)
+	}
+	api.syncArtifactDecision(ctx, published.Artifact)
+	if open := sessionCards(t, api, "sess-next", "queued", "on_desk"); len(open) != 1 {
+		t.Fatalf("cards after the creator ended = %+v", open)
+	}
+
+	// The publisher ended too, and nobody else is open: no card stays.
+	if err := api.db.UpdateSessionStatus(ctx, "sess-next", "stopped"); err != nil {
+		t.Fatal(err)
+	}
+	api.syncArtifactDecision(ctx, published.Artifact)
+	if open := sessionCards(t, api, "", "queued", "on_desk"); len(open) != 0 {
+		t.Fatalf("cards with every session closed = %+v", open)
+	}
+}
+
+// The versions published before the server learned the rules get no card
+// after the fact; the next version published does.
+func TestVersionsPublishedBeforeGetNoCardAfterTheFact(t *testing.T) {
+	api, project := decisionEnforcementFixture(t)
+	ctx := context.Background()
+	artifact := publishArtifact(t, api, project.ID, "Rollout plan", artifactPage(artifactQ1))
+	if err := api.db.SetSetting(ctx, database.SettingArtifactCardsSince, time.Now().UTC().Add(time.Minute).Format(time.RFC3339)); err != nil {
 		t.Fatal(err)
 	}
 	api.syncArtifactDecision(ctx, artifact)
+	if all := sessionCards(t, api, "", "queued", "on_desk", "cancelled"); len(all) != 0 {
+		t.Fatalf("an old version got a card: %+v", all)
+	}
+	if err := api.db.SetSetting(ctx, database.SettingArtifactCardsSince, time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
 	artifact = republishArtifact(t, api, artifact, artifactPage(artifactQ1+","+artifactQ2))
 	api.syncArtifactDecision(ctx, artifact)
-	if open := sessionCards(t, api, "sess-enf", "queued", "on_desk", "snoozed"); len(open) != 0 {
-		t.Fatalf("a declined artifact card came back: %+v", open)
+	card := openArtifactCard(t, api)
+
+	// A card an old version already has is kept up to date.
+	if err := api.db.SetSetting(ctx, database.SettingArtifactCardsSince, time.Now().UTC().Add(time.Minute).Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
 	}
-	if declined := sessionCards(t, api, "sess-enf", application.DecisionStatusDeclined); len(declined) != 1 || declined[0].ID != card.ID {
-		t.Fatalf("declined = %+v", declined)
+	answerInArtifact(t, api, artifact.ID, "Q1", "y")
+	api.syncArtifactDecision(ctx, artifact)
+	if kept := openArtifactCard(t, api); kept.ID != card.ID || kept.Question != "«Rollout plan»: 1 decisão esperando você" {
+		t.Fatalf("card of an old version = %+v", kept)
 	}
 }
 

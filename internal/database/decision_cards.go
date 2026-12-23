@@ -110,6 +110,7 @@ type DecisionCardFilter struct {
 	OwnerAgent string
 	OriginRef  string
 	DedupeKey  string
+	ArtifactID string
 	Effort     string
 	Limit      int
 }
@@ -481,7 +482,7 @@ func listDecisionCards(ctx context.Context, q sqlx.QueryerContext, filter Decisi
 	}
 	for _, field := range []struct{ column, value string }{
 		{"owner_type", filter.OwnerType}, {"owner_id", filter.OwnerID}, {"owner_agent", filter.OwnerAgent},
-		{"origin_ref", filter.OriginRef}, {"dedupe_key", filter.DedupeKey}, {"effort", filter.Effort},
+		{"origin_ref", filter.OriginRef}, {"dedupe_key", filter.DedupeKey}, {"effort", filter.Effort}, {"artifact_id", filter.ArtifactID},
 	} {
 		if field.value != "" {
 			clauses = append(clauses, field.column+" = ?")

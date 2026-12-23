@@ -82,6 +82,9 @@ type decisionEffects struct {
 	sessions  decisionSessionInput
 	questions decisionQuestionAnswerer
 	artifacts decisionArtifactAnswerer
+	// declinedQuestions, when set, lists the questions of an artifact whose
+	// card the person deleted.
+	declinedQuestions func(ctx context.Context, artifactID string) (map[string]bool, error)
 	// notify, when set, receives every change (urgent-card notifications).
 	notify func(context.Context, application.DecisionChange)
 	// recordDelivery, when set, records how a context request reached the

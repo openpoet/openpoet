@@ -331,6 +331,12 @@ type CreateDecisionCommand struct {
 	// OriginLabel is an origin line the client's platform derives (e.g. its
 	// own task), shown with the card's origin. Never the asker's free text.
 	OriginLabel string
+	// AfterDecline makes the card although the person deleted one with the
+	// same dedupe key. It is for the server's own card of an artifact, whose
+	// key stays the same while its questions change: the caller has already
+	// left out the questions of the deleted card. Honored only for the
+	// system actor; no API exposes it.
+	AfterDecline bool
 	// Authorization is the acting principal.
 	Authorization ActionAuthorization
 }
@@ -420,6 +426,7 @@ type DecisionListQuery struct {
 	OwnerAgent string
 	OriginRef  string
 	DedupeKey  string
+	ArtifactID string
 	Effort     string
 	Limit      int
 }
@@ -518,7 +525,7 @@ func (s *DecisionService) Create(ctx context.Context, command CreateDecisionComm
 			if err != nil {
 				return err
 			}
-			if existing == nil {
+			if existing == nil && !(command.AfterDecline && command.Authorization.Actor.Type == "system") {
 				declined, err := tx.GetDeclinedCardByDedupe(ctx, card.OwnerType, card.OwnerID, card.DedupeKey)
 				if err != nil {
 					return err
@@ -1030,7 +1037,7 @@ func (s *DecisionService) List(ctx context.Context, query DecisionListQuery) ([]
 	}
 	cards, err := s.store.ListDecisionCards(ctx, database.DecisionCardFilter{
 		Statuses: statuses, OwnerType: query.OwnerType, OwnerID: query.OwnerID, OwnerAgent: query.OwnerAgent,
-		OriginRef: query.OriginRef, DedupeKey: query.DedupeKey, Effort: effort, Limit: query.Limit,
+		OriginRef: query.OriginRef, DedupeKey: query.DedupeKey, ArtifactID: query.ArtifactID, Effort: effort, Limit: query.Limit,
 	})
 	if err != nil {
 		return nil, err

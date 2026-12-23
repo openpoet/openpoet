@@ -683,7 +683,7 @@ func (n platformArtifactNotifier) ArtifactPublished(_ context.Context, artifact 
 // syncDecision brings the decision queue in step with the questions the
 // artifact asks, off the request that published or answered it.
 func (n platformArtifactNotifier) syncDecision(artifact application.ArtifactView) {
-	if n.api == nil || artifact.SessionID == "" {
+	if n.api == nil {
 		return
 	}
 	go n.api.syncArtifactDecision(context.Background(), artifact)
