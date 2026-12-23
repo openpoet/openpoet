@@ -498,7 +498,7 @@ func FormatArtifactPublished(body []byte, toolPrefix string) string {
 		"To change it, call %spatch_artifact (a few replacements) or %supdate_artifact (%s) with artifact_id %s and base_version %d. Internal link: %s%s%s",
 		result.ID, result.Version, artifactIntegrity(result), artifactSourceNote(result.SourcePath), artifactContentNoun(result.Format),
 		toolPrefix, toolPrefix, page, result.ID, result.Version, result.Link,
-		ShareableLinkNote(result.URL, toolPrefix), artifactQuestionsNote(result.Questions, toolPrefix)+artifactDecisionsNote(result.UndeclaredDecisions, toolPrefix)+artifactRedactionNote(result))
+		ShareableLinkNote(result.URL, toolPrefix), artifactQuestionsNote(result.Questions, toolPrefix)+artifactDecisionsNote(result.UndeclaredDecisions)+artifactRedactionNote(result))
 }
 
 // formatArtifactDryRun describes what a publish would have done.
@@ -519,7 +519,7 @@ func formatArtifactDryRun(result artifactPublishToolResult, toolPrefix string) s
 		masking = artifactRedactionNote(result)
 	}
 	return fmt.Sprintf("Dry run, nothing was published. The document is accepted: %s, stored as %s, sha256 %s.%s%s%s",
-		outcome, formatArtifactSize(result.SizeBytes), result.SHA256, patched, artifactQuestionsNote(result.Questions, toolPrefix)+artifactDecisionsNote(result.UndeclaredDecisions, toolPrefix), masking)
+		outcome, formatArtifactSize(result.SizeBytes), result.SHA256, patched, artifactQuestionsNote(result.Questions, toolPrefix)+artifactDecisionsNote(result.UndeclaredDecisions), masking)
 }
 
 // artifactIntegrity states the exact size and hash of the stored HTML of a
@@ -559,13 +559,13 @@ func artifactQuestionsNote(questions int, toolPrefix string) string {
 // artifactDecisionsNote warns the publisher that a section looks like
 // decisions for the person but the version declares no question, so nothing
 // reaches the decision queue.
-func artifactDecisionsNote(heading, toolPrefix string) string {
+func artifactDecisionsNote(heading string) string {
 	if heading == "" {
 		return ""
 	}
-	return fmt.Sprintf(" WARNING: the section %q looks like decisions for the user, but this version declares no question, so they reach nobody: "+
-		"the user decides only through the decision queue. Declare them as questions, each with the option you recommend (openpoet-questions block: the artifact gets one decision card for all its open questions), "+
-		"or ask with %sask_decision. If the section only reports decisions already made, ignore this.", oneLine(heading, 160), toolPrefix)
+	return fmt.Sprintf(" WARNING: the section %q looks like decisions for the user, but this version declares no question, so if they are still open they reach nobody: "+
+		"the user decides only through the decision queue. Declare them as questions, each with the option you recommend (openpoet-questions block: the artifact gets one decision card for all its open questions). "+
+		"If the section only reports decisions already made, ignore this.", oneLine(heading, 160))
 }
 
 // ShareableLinkNote tells the agent which link may leave the app. The internal
@@ -600,7 +600,7 @@ func FormatArtifactUpdated(body []byte, openAnnotations int, toolPrefix string) 
 	}
 	message := fmt.Sprintf("Artifact %s is now at version %d (%s).%s%s The user's open viewer is offered the new version.%s%s%s",
 		result.ID, result.Version, artifactIntegrity(result), patched, artifactSourceNote(result.SourcePath),
-		artifactQuestionsNote(result.Questions, toolPrefix)+artifactDecisionsNote(result.UndeclaredDecisions, toolPrefix), artifactRedactionNote(result), links)
+		artifactQuestionsNote(result.Questions, toolPrefix)+artifactDecisionsNote(result.UndeclaredDecisions), artifactRedactionNote(result), links)
 	if openAnnotations > 0 {
 		message += fmt.Sprintf(" %d annotation(s) are still open: resolve the ones this version addresses with %sresolve_artifact_annotation.", openAnnotations, toolPrefix)
 	}

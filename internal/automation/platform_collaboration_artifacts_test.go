@@ -67,6 +67,17 @@ func TestArtifactCapabilitiesPublishVersionAndReadThroughTheSharedService(t *tes
 	if _, err = dispatch("artifacts.create", `{}`, `{"html":"# markdown only"}`); dispatchCode(err) != "invalid_artifact_html" {
 		t.Fatalf("markdown err = %v", err)
 	}
+	// Decisions left as text are refused on every write, unless they were made.
+	open := `"<html><body><h2>Decisões em aberto</h2><ul><li>Região?</li><li>Janela?</li></ul></body></html>"`
+	if _, err = dispatch("artifacts.create", `{}`, `{"html":`+open+`}`); dispatchCode(err) != "undeclared_decisions" {
+		t.Fatalf("create with open decisions err = %v", err)
+	}
+	if _, err = dispatch("artifacts.update", target, `{"html":`+open+`}`); dispatchCode(err) != "undeclared_decisions" {
+		t.Fatalf("update with open decisions err = %v", err)
+	}
+	if _, err = dispatch("artifacts.patch", target, `{"base_version":2,"edits":[{"old":"<h1>v2</h1>","new":"<h2>Decisões em aberto</h2><ul><li>Região?</li><li>Janela?</li></ul>"}]}`); dispatchCode(err) != "undeclared_decisions" {
+		t.Fatalf("patch with open decisions err = %v", err)
+	}
 	// Unknown payload fields are rejected at the capability boundary.
 	var dispatchErr *PlatformDispatchError
 	if _, err = dispatch("artifacts.create", `{}`, `{"html":"<p>x</p>","content":"x"}`); !errors.As(err, &dispatchErr) || dispatchErr.Code != "platform_payload_invalid" {
@@ -173,5 +184,8 @@ func TestArtifactCapabilitiesPublishVersionAndReadThroughTheSharedService(t *tes
 	})
 	if dispatchCode(err) != "platform_insufficient_scope" {
 		t.Fatalf("read-only actor create err = %v", err)
+	}
+	if _, err = dispatch("artifacts.create", `{}`, `{"html":`+open+`,"decisions_settled":"The owner made both on December 12"}`); err != nil {
+		t.Fatalf("create with decisions_settled err = %v", err)
 	}
 }

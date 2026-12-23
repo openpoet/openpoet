@@ -449,6 +449,30 @@ answer back as structured data instead of a free note.
   the publish (`invalid_artifact_questions`) with a message that says what is
   wrong. The publish result reports how many questions were declared.
 
+**Decisions left as text are refused.** A decision that is only text cannot be
+answered and gets no decision card, so create, update and patch (dry run
+included; REST, MCP, chat and automation alike) refuse a version that leaves
+more decisions open than it declares questions: `undeclared_decisions`, with
+the decisions that lack a question and a block to paste. What the check reads:
+
+- A heading about decisions ("Decisões em aberto", "Open questions", "Para
+  decidir"), and under it each sub-heading, list item or table row; or three or
+  more lists of lettered options with one marked as recommended, anywhere.
+- An entry that says it is settled ("Decidido em 12/12", "approved") does not
+  count, and neither does a section that says nothing waits.
+- A decision inside the element of a declared question is that question. The
+  questions the static markup does not place (a script builds them) each cover
+  one other decision. `deferred` and `decided` questions count as declared.
+- Markdown cannot declare questions, so such a document is published as HTML.
+
+The one way around it is `decisions_settled` (20 to 1000 characters), for a
+document that leaves nothing to decide: who made each decision and when, or
+what the text is when it is no decision. It is stored with the version (`artifact_decision_exemptions`), shown in the version
+history as `decisions_settled`, and logged. A decision card is not accepted
+as the reason: one named by number (D-N) must exist and be answered, and one
+mentioned without its number is refused (`invalid_decisions_settled`). What the
+server itself publishes (proposals, verification documents) is not checked.
+
 **Marking the page.** The element of a question carries
 `data-openpoet-question="<id>"`, each choice inside it
 `data-openpoet-option="<id>"`, and a control that opens a free-text answer

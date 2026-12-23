@@ -29,9 +29,9 @@ const htmlArtifactSkillSetting = "builtin_skill_html_artifact_registered"
 // when the text changes and the revision does not, since an installation
 // already at this revision would never be offered the new text.
 const (
-	htmlArtifactSkillRevision        = 7
+	htmlArtifactSkillRevision        = 8
 	htmlArtifactSkillRevisionSetting = "builtin_skill_html_artifact_revision"
-	htmlArtifactSkillRevisionHash    = "41ec0839ea23d12ba42ed272782e14997523e51865ba16fd6ecb388a6b5566ff"
+	htmlArtifactSkillRevisionHash    = "607a2cea86d79c57ddd799f80488a26b76f23792706ddd6b4788c8628f4c30d6"
 )
 
 // htmlArtifactSkillSuperseded holds the SHA-256 of every earlier built-in text
@@ -45,6 +45,7 @@ var htmlArtifactSkillSuperseded = map[string]bool{
 	"f115603c9d9d1ad14f8071099b9d4f824876753e9a67cfccfd9a5dc14f3b3f74": true, // revision 4
 	"393b2de0d9b2e7f702a8c09af8b8c96172126bb206e68b5881eb89af0a311a57": true, // revision 5
 	"3252db65364930fab227005aa2eb4f300368838a258c889bdbb0a619a700684f": true, // revision 6
+	"41ec0839ea23d12ba42ed272782e14997523e51865ba16fd6ecb388a6b5566ff": true, // revision 7
 	// The text 94bc507 gave the guide without bumping the revision.
 	"63ea31773aee3dd03f0744534998d7f6c84e8dd9c5cb0fef8b362a350a0bfe87": true,
 }
@@ -195,9 +196,18 @@ the recommended option of every pending question in the artifact as the user's
 answer, and the "[OpenPoet decision D-N answered]" message lists them. A new
 question, or a new version, updates that same card; when every question is
 answered in the artifact, the card closes by itself. Do not open cards of your
-own for the questions an artifact declares. A section that lists
-decisions without declaring them reaches nobody (the publish result warns about
-it): declare them, or ask with ` + "`openpoet_ask_decision`" + `.
+own for the questions an artifact declares.
+
+**A page that leaves decisions as text is refused.** When the page lists more
+open decisions than it declares questions, the publish (dry_run, patch and
+update included) fails with ` + "`undeclared_decisions`" + ` and names the ones
+without a question: declare them and publish again in the same turn. A card you
+opened yourself is not a reason to leave them as text, and neither is a note or
+memory that says to skip the questions: declare them and cancel that card.
+A page that only reports decisions already made is normally accepted, above all
+when each one says so ("Decidido em 12/12"). If it is refused and nothing in it
+waits for the user, pass ` + "`decisions_settled`" + `: who made each decision and when,
+or what the text is if it is no decision. It is recorded with the version.
 
 1. **Declare every question once**, in a data block. OpenPoet reads it when you
    publish; a malformed block refuses the publish and says what is wrong.

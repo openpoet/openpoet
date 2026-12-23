@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Artifacts with decisions nobody can answer are refused.** Publishing a
+  version whose text leaves more decisions open than it declares as questions
+  now fails (`undeclared_decisions`) on every path (sessions, chat, REST, CLI,
+  automation; create, update, patch), with the decisions that lack a question
+  and an example. `decisions_settled` publishes a document whose decisions were
+  all made already, and is recorded with the version. The decision card of an
+  artifact now belongs to the session that published the current version, and a
+  card the person deleted keeps out only the questions it had. Versions
+  published before the upgrade get no new card.
+
 - **Decision queue**: questions from agents, sessions and automation
   clients become cards that reach one person one at a time, ordered by
   urgency, deadline and effort. The web app has a flashcard view at

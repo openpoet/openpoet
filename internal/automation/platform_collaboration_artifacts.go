@@ -30,7 +30,7 @@ type artifactCreatePayload struct {
 	TaskID           *int64 `json:"task_id,omitempty"`
 	ConversationID   *int64 `json:"conversation_id,omitempty"`
 	SessionID        string `json:"session_id,omitempty"`
-	DecisionsSettled string `json:"decisions_settled,omitempty" doc:"only when a publish was refused for decisions that were all made already: who made them and when; recorded with the version"`
+	DecisionsSettled string `json:"decisions_settled,omitempty" doc:"only when a publish was refused and nothing in the text waits for the reader: who made each decision and when, or what the text is if it is no decision; recorded with the version"`
 }
 
 type artifactUpdatePayload struct {
@@ -38,7 +38,7 @@ type artifactUpdatePayload struct {
 	ChangeNote       string `json:"change_note,omitempty"`
 	BaseVersion      int    `json:"base_version,omitempty"`
 	SessionID        string `json:"session_id,omitempty"`
-	DecisionsSettled string `json:"decisions_settled,omitempty" doc:"only when a publish was refused for decisions that were all made already: who made them and when; recorded with the version"`
+	DecisionsSettled string `json:"decisions_settled,omitempty" doc:"only when a publish was refused and nothing in the text waits for the reader: who made each decision and when, or what the text is if it is no decision; recorded with the version"`
 }
 
 type artifactPatchPayload struct {
@@ -46,7 +46,7 @@ type artifactPatchPayload struct {
 	ChangeNote       string                     `json:"change_note,omitempty"`
 	BaseVersion      int                        `json:"base_version"`
 	SessionID        string                     `json:"session_id,omitempty"`
-	DecisionsSettled string                     `json:"decisions_settled,omitempty" doc:"only when a publish was refused for decisions that were all made already: who made them and when; recorded with the version"`
+	DecisionsSettled string                     `json:"decisions_settled,omitempty" doc:"only when a publish was refused and nothing in the text waits for the reader: who made each decision and when, or what the text is if it is no decision; recorded with the version"`
 }
 
 type artifactUpdateMetaPayload struct {

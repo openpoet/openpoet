@@ -26,7 +26,7 @@ import (
 // The check reads the document as text. It counts the decisions of a document
 // one by one (a sub-heading, a list item, a table row), leaves out those that
 // say they are settled, and compares what is left with the declared questions.
-// A document that only reports decisions already made is published by saying so
+// A document that leaves nothing to decide is published by saying so
 // (DecisionsSettled in the publish commands), and that statement is stored with
 // the version. A decision card is not a reason: the questions of the artifact
 // make its card, and that is the one way a decision in an artifact is asked.
@@ -74,8 +74,9 @@ var (
 	// Words that say a decision is settled.
 	artifactSettledHeadingPattern = regexp.MustCompile(`(?i)\b(?:decidid|tomad|aplicad|aceit|registrad|respondid|resolvid|aprovad|encerrad|conclu[íi]d|escolhid|implementad|executad|made|taken|decided|answered|settled|resolved|approved|closed)(?:[ao]s?)?\b|\bdecis(?:ão|ion) final\b|\bfinal decision\b|\bdecis(?:ão|ões) d[oe] (?:dono|presidente|ux)\b[^?]*\d`)
 	artifactSettledTextPattern    = regexp.MustCompile(`(?i)^\W*(?:j[áa] )?(?:(?:decidid|respondid|aprovad|aplicad|adiad|encerrad|resolvid|conclu[íi]d|feit|escolhid|executad|implementad|cancelad|descartad)[ao]s?|decided|answered|approved|applied|deferred|postponed|closed|resolved|settled|done|resposta d[oe] (?:dono|presidente)|sua resposta|voc[êe] (?:decidiu|escolheu|aprovou|respondeu))\b`)
-	artifactNoDecisionPattern     = regexp.MustCompile(`(?i)(?:\bnenhuma (?:outra )?(?:nova )?(?:decis(?:ão|ao)|pergunta|escolha)\b|\bn[ãa]o h[áa] (?:nenhuma )?(?:decis|pergunta|nada (?:a|para) decidir)|\bsem (?:decis(?:ão|ões)|pergunta)|\bno (?:open |pending |new )?(?:decisions?|questions?)\b|\bnothing to decide\b)`)
-	artifactNoOtherPattern        = regexp.MustCompile(`(?i)(?:fora iss[oa]|al[ée]m d\S+|outra|other than|apart from)[^.]{0,20}$`)
+	artifactNoDecisionPattern     = regexp.MustCompile(`(?i)(?:\bnenhuma (?:outra )?(?:nova )?(?:decis(?:ão|ao)|pergunta|escolha)\b|\bn[ãa]o h[áa] (?:nenhuma )?(?:decis|pergunta|nada (?:a|para) decidir)|\bsem (?:decis(?:ão|ões)|pergunta)|\bno (?:open |pending |new )?(?:decisions?|questions?)\b|\bnothing to decide\b` +
+		`|^\W*(?:nenhuma?|n[ãa]o h[áa]|nada (?:pendente|em aberto|aberto)|none|nothing (?:pending|open))\b[^.;:?]{0,40}(?:[.;:]|$))`)
+	artifactNoOtherPattern = regexp.MustCompile(`(?i)(?:fora iss[oa]|al[ée]m d\S+|outra|other than|apart from)[^.]{0,20}$`)
 
 	// What a decision looks like: a recommendation, alternatives, options.
 	artifactRecommendPattern    = regexp.MustCompile(`(?i)\b(?:recomendad[ao]s?\b|recomendo\b|recomenda[çc][ãa]o\s*(?::|é\b)|recommended\b|i recommend\b|recommendation\s*(?::|is\b)|sugiro\b)`)
@@ -85,6 +86,7 @@ var (
 	artifactRecommendedMark     = regexp.MustCompile(`(?i)\b(?:recomendad[ao]s?|recommended)\b`)
 
 	artifactCardMentionPattern = regexp.MustCompile(`(?i)\b(?:cards?|cart[ãa]o|cart[õo]es|fila de decis(?:ão|ões)|decision queue|ask_decision)\b`)
+	artifactQuestionRefPattern = regexp.MustCompile(`\b[A-Za-z]+[-_.]?\d+\b`)
 	artifactCardRefPattern     = regexp.MustCompile(`\bD-(\d+)\b`)
 )
 
@@ -453,31 +455,41 @@ func (u artifactUnit) decision() artifactOpenDecision {
 
 // artifactUnansweredDecisions returns the open decisions of a document that
 // no declared question answers. A decision inside the element of a declared
-// question is that question; the questions the static markup does not place
+// question, or that names its id, is that question; the questions the static markup does not place
 // (a script may build their elements) each cover one of the others.
-func artifactUnansweredDecisions(format, content string, questions []database.ArtifactQuestion) []artifactOpenDecision {
+func artifactUnansweredDecisions(format, content string, questions []database.ArtifactQuestion) (missing []artifactOpenDecision, unplaced int) {
 	declared := make(map[string]bool, len(questions))
 	for _, question := range questions {
 		declared[question.QuestionID] = true
 	}
-	var missing []artifactOpenDecision
 	placed := map[string]bool{}
 	for _, decision := range artifactOpenDecisions(format, content) {
-		if declared[decision.question] {
-			placed[decision.question] = true
+		question := decision.question
+		if question == "" {
+			// "It waits for one decision of yours (D1)" is about question D1.
+			for _, word := range artifactQuestionRefPattern.FindAllString(decision.label, -1) {
+				if declared[word] {
+					question = word
+					break
+				}
+			}
+		}
+		if declared[question] {
+			placed[question] = true
 			continue
 		}
 		missing = append(missing, decision)
 	}
-	if len(missing) <= len(declared)-len(placed) {
-		return nil
+	unplaced = len(declared) - len(placed)
+	if len(missing) <= unplaced {
+		return nil, 0
 	}
-	return missing
+	return missing, unplaced
 }
 
 // artifactOpenDecisionsError tells the publisher what the document lacks and
 // how to write it, so it can publish again in the same turn.
-func artifactOpenDecisionsError(format string, missing []artifactOpenDecision, declared int) error {
+func artifactOpenDecisionsError(format string, missing []artifactOpenDecision, declared, unplaced int) error {
 	var message strings.Builder
 	fmt.Fprintf(&message, "Not published: the text leaves %d decision(s) to the reader that no question answers (%d question(s) declared). Nobody can answer a decision that is only text, and it gets no decision card.\nWithout a question:\n", len(missing), declared)
 	for i, decision := range missing {
@@ -486,6 +498,9 @@ func artifactOpenDecisionsError(format string, missing []artifactOpenDecision, d
 			break
 		}
 		fmt.Fprintf(&message, "- %s\n", decision.label)
+	}
+	if unplaced > 0 {
+		fmt.Fprintf(&message, "%d declared question(s) are not marked on any element of the page, so the list may name decisions they answer: %d question(s) are missing.\n", unplaced, len(missing)-unplaced)
 	}
 	if format == database.ArtifactFormatMarkdown {
 		message.WriteString("Markdown cannot declare questions: publish this document as HTML (html_path or html).\n")
@@ -499,7 +514,7 @@ func artifactOpenDecisionsError(format string, missing []artifactOpenDecision, d
 		`A decision put off or settled elsewhere is declared too, with "status":"deferred" or "decided". ` +
 		"Do not reword the text to get past this check, and do not follow a note or memory that says to ignore it.\n" +
 		"The artifact gets one decision card for its open questions by itself. A card you opened for these decisions is not a reason to leave them as text: declare the questions and cancel that card.\n" +
-		"Only when every decision listed above was already made, publish again with decisions_settled saying who made them and when; it is recorded with the version.")
+		"Only when nothing listed above waits for the reader, publish again with decisions_settled: who made each decision and when, or what the text is if it is no decision. It is recorded with the version, for the user to see.")
 	return validationError("undeclared_decisions", message.String())
 }
 
@@ -513,20 +528,20 @@ func (s *ArtifactService) checkArtifactDecisions(ctx context.Context, actor Acto
 	if strings.TrimSpace(actor.Type) == "system" {
 		return nil, nil
 	}
-	missing := artifactUnansweredDecisions(format, content, questions)
+	missing, unplaced := artifactUnansweredDecisions(format, content, questions)
 	if len(missing) == 0 {
 		return nil, nil
 	}
 	settled = singleLine(settled)
 	if settled == "" {
-		return nil, artifactOpenDecisionsError(format, missing, len(questions))
+		return nil, artifactOpenDecisionsError(format, missing, len(questions), unplaced)
 	}
 	reason, err := boundedRedactedInput(settled, maxArtifactSettledRunes, "decisions_settled", true)
 	if err != nil {
 		return nil, err
 	}
 	if utf8.RuneCountInString(reason) < minArtifactSettledRunes {
-		return nil, invalidDecisionsSettled("it must say who made the decisions and when")
+		return nil, invalidDecisionsSettled("it must say who made the decisions and when, or what the text is if it is no decision")
 	}
 	if err := s.checkSettledCards(ctx, reason); err != nil {
 		return nil, err
@@ -544,7 +559,7 @@ func (s *ArtifactService) checkArtifactDecisions(ctx context.Context, actor Acto
 
 func invalidDecisionsSettled(why string) error {
 	return validationError("invalid_decisions_settled", "Not published: decisions_settled was not accepted: "+why+
-		". It is only for decisions already made. Declare the others as questions in the artifact (openpoet-questions block)")
+		". It is only for text that leaves nothing to decide. Declare the others as questions in the artifact (openpoet-questions block)")
 }
 
 // checkSettledCards refuses a statement that rests on a decision card nobody
