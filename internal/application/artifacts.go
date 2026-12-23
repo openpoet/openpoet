@@ -41,6 +41,8 @@ type ArtifactStore interface {
 	AppendArtifactVersion(context.Context, string, int, *database.ArtifactVersion) (*database.Artifact, bool, error)
 	UpdateArtifactMeta(context.Context, string, *string, *string, *string) error
 	FindRecentArtifactByContent(ctx context.Context, sessionID, title, sha256 string, window time.Duration) (*database.Artifact, error)
+	ListArtifactDecisionExemptions(context.Context, string) ([]database.ArtifactDecisionExemption, error)
+	GetDecisionCard(ctx context.Context, id string, number int64) (*database.DecisionCard, error)
 	ArtifactAnnotationStore
 	ArtifactQuestionStore
 }
@@ -106,6 +108,9 @@ type ArtifactVersionView struct {
 	SessionID  string    `json:"session_id,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
 	Content    string    `json:"content,omitempty"`
+	// DecisionsSettled is what the publisher stated to publish a version whose
+	// text seems to leave decisions open: who made them and when.
+	DecisionsSettled string `json:"decisions_settled,omitempty"`
 }
 
 // ArtifactPublishResult reports what a create or update did. Created is false
@@ -175,6 +180,10 @@ type CreateArtifactCommand struct {
 	// without creating anything.
 	DryRun        bool
 	Authorization ActionAuthorization
+	// DecisionsSettled is the publisher's statement that the decisions the
+	// text seems to leave open were already made (who and when). It is only
+	// read when the version would be refused for them, and stored with it.
+	DecisionsSettled string
 }
 
 type UpdateArtifactCommand struct {
@@ -194,6 +203,10 @@ type UpdateArtifactCommand struct {
 	// without publishing a version.
 	DryRun        bool
 	Authorization ActionAuthorization
+	// DecisionsSettled is the publisher's statement that the decisions the
+	// text seems to leave open were already made (who and when). It is only
+	// read when the version would be refused for them, and stored with it.
+	DecisionsSettled string
 }
 
 // ArtifactEdit replaces one piece of the HTML of a version. Old must occur
@@ -217,6 +230,10 @@ type PatchArtifactCommand struct {
 	Summary       *string
 	DryRun        bool
 	Authorization ActionAuthorization
+	// DecisionsSettled is the publisher's statement that the decisions the
+	// text seems to leave open were already made (who and when). It is only
+	// read when the version would be refused for them, and stored with it.
+	DecisionsSettled string
 }
 
 // maxArtifactEdits bounds the edits of one patch.
@@ -317,8 +334,14 @@ func (s *ArtifactService) Create(ctx context.Context, command CreateArtifactComm
 	if len(sessionID) > 200 {
 		return ArtifactPublishResult{}, validationError("invalid_session_id", "Session ID exceeds its bounded limit")
 	}
+	exemption, err := s.checkArtifactDecisions(ctx, command.Authorization.Actor, format, content, questions, command.DecisionsSettled)
+	if err != nil {
+		return ArtifactPublishResult{}, err
+	}
 	stored := ArtifactPublishResult{Version: 1, Format: format, Questions: len(questions), SizeBytes: int64(len(content)), SHA256: artifactContentHash(content)}
-	stored.UndeclaredDecisions = artifactUndeclaredDecisions(format, content, len(questions))
+	if exemption == nil {
+		stored.UndeclaredDecisions = artifactUndeclaredDecisions(format, content, len(questions))
+	}
 	stored.setRedactions(redactions)
 	if command.DryRun {
 		stored.DryRun = true
@@ -397,7 +420,7 @@ func (s *ArtifactService) Create(ctx context.Context, command CreateArtifactComm
 	}
 	version := &database.ArtifactVersion{
 		Format: format, Content: content, SizeBytes: int64(len(content)), SHA256: artifactContentHash(content),
-		CreatedBy: actor, SessionID: sessionID, Questions: questions,
+		CreatedBy: actor, SessionID: sessionID, Questions: questions, DecisionExemption: exemption,
 	}
 	if err := s.store.CreateArtifact(ctx, artifact, version); err != nil {
 		return ArtifactPublishResult{}, err
@@ -411,6 +434,7 @@ func (s *ArtifactService) Create(ctx context.Context, command CreateArtifactComm
 	view.SizeBytes, view.Format = version.SizeBytes, format
 	view.Review = artifactReviewView(artifact.Review)
 	view.CardHandled = command.CardHandled
+	logArtifactDecisionExemption(view.ID, 1, exemption)
 	s.notifyPublished(ctx, view, true)
 	stored.Artifact, stored.Created = view, true
 	return stored, nil
@@ -473,8 +497,14 @@ func (s *ArtifactService) Update(ctx context.Context, command UpdateArtifactComm
 	if len(sessionID) > 200 {
 		return ArtifactPublishResult{}, validationError("invalid_session_id", "Session ID exceeds its bounded limit")
 	}
+	exemption, err := s.checkArtifactDecisions(ctx, command.Authorization.Actor, format, content, questions, command.DecisionsSettled)
+	if err != nil {
+		return ArtifactPublishResult{}, err
+	}
 	result := ArtifactPublishResult{Format: format, Questions: len(questions), SizeBytes: int64(len(content)), SHA256: artifactContentHash(content)}
-	result.UndeclaredDecisions = artifactUndeclaredDecisions(format, content, len(questions))
+	if exemption == nil {
+		result.UndeclaredDecisions = artifactUndeclaredDecisions(format, content, len(questions))
+	}
 	result.setRedactions(redactions)
 	if command.DryRun {
 		return s.updateDryRun(ctx, id, command.BaseVersion, result)
@@ -482,7 +512,7 @@ func (s *ArtifactService) Update(ctx context.Context, command UpdateArtifactComm
 	version := &database.ArtifactVersion{
 		Format: format, Content: content, SizeBytes: int64(len(content)), SHA256: artifactContentHash(content),
 		ChangeNote: note, CreatedBy: command.Authorization.Actor.eventValue(), SessionID: sessionID,
-		Questions: questions,
+		Questions: questions, DecisionExemption: exemption,
 	}
 	stored, created, err := s.store.AppendArtifactVersion(ctx, id, command.BaseVersion, version)
 	if err != nil {
@@ -510,6 +540,7 @@ func (s *ArtifactService) Update(ctx context.Context, command UpdateArtifactComm
 	view.SizeBytes, view.Format = version.SizeBytes, format
 	if created {
 		publishApplicationChange(ctx, s.effects, ApplicationChange{Domain: "artifacts", Action: "version_published", Meta: artifactChangeMeta(stored)})
+		logArtifactDecisionExemption(view.ID, stored.CurrentVersion, exemption)
 		s.notifyPublished(ctx, view, false)
 	}
 	result.Artifact, result.Version, result.Created = view, stored.CurrentVersion, created
@@ -587,7 +618,8 @@ func (s *ArtifactService) Patch(ctx context.Context, command PatchArtifactComman
 	result, err := s.Update(ctx, UpdateArtifactCommand{
 		ArtifactID: id, Content: content, Format: base.Format, ChangeNote: command.ChangeNote, BaseVersion: command.BaseVersion,
 		SessionID: command.SessionID, Title: command.Title, Summary: command.Summary, DryRun: command.DryRun,
-		Authorization: command.Authorization,
+		DecisionsSettled: command.DecisionsSettled,
+		Authorization:    command.Authorization,
 	})
 	if err != nil {
 		return ArtifactPublishResult{}, err
@@ -711,6 +743,17 @@ func (s *ArtifactService) Get(ctx context.Context, artifactID string) (ArtifactV
 		view.Versions = append(view.Versions, artifactVersionView(&versions[i], false))
 		if versions[i].Version == stored.CurrentVersion {
 			view.SizeBytes, view.Format = versions[i].SizeBytes, versions[i].Format
+		}
+	}
+	exemptions, err := s.store.ListArtifactDecisionExemptions(ctx, id)
+	if err != nil {
+		return ArtifactView{}, err
+	}
+	for _, exemption := range exemptions {
+		for i := range view.Versions {
+			if view.Versions[i].Version == exemption.Version {
+				view.Versions[i].DecisionsSettled = exemption.Reason
+			}
 		}
 	}
 	if view.OpenAnnotations, err = s.store.CountOpenArtifactAnnotations(ctx, id); err != nil {

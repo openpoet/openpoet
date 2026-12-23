@@ -122,6 +122,7 @@ var migrations = []Migration{
 	{Version: 101, Description: "decision queue: a card the person deleted without answering (decision_cards.declined: a cancelled card the person declined, shown as status declined) and whether a card takes the person's own text instead of an option (decision_cards.allow_custom_answer, default 1)", Up: migrateV101},
 	{Version: 102, Description: "artifacts: the options a declared question recommends (artifact_questions.recommended_json), so one decision card per artifact can offer to follow the recommendations", Up: migrateV102},
 	{Version: 103, Description: "decision queue: cancel the open cards made from a session prompt that is not the person's decision (a tool or command permission, workspace trust, bypass-permissions, a terminal dialog); only AskUserQuestion and plan approvals stay cards", Up: migrateV103},
+	{Version: 104, Description: "artifacts: what a publisher stated to publish a version whose text seems to leave decisions open (artifact_decision_exemptions)", Up: migrateV104},
 }
 
 // RunMigrations applies all pending migrations to the database.
@@ -3070,6 +3071,24 @@ func migrateV103(tx *sqlx.Tx) error {
 				AND authorizes IN ('only this call of AskUserQuestion', 'only this call of ExitPlanMode'))`, now, now)
 	if err != nil {
 		return fmt.Errorf("migrateV103 failed: %w", err)
+	}
+	return nil
+}
+
+// migrateV104 adds the record of the versions published with text that reads as
+// open decisions, because the publisher stated they were already made. It is a
+// table of its own, so a binary rolled back is not affected by it.
+func migrateV104(tx *sqlx.Tx) error {
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS artifact_decision_exemptions (
+		artifact_id TEXT NOT NULL,
+		version INTEGER NOT NULL,
+		reason TEXT NOT NULL,
+		decisions_json TEXT NOT NULL DEFAULT '[]',
+		created_by TEXT NOT NULL DEFAULT '',
+		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (artifact_id, version)
+	)`); err != nil {
+		return fmt.Errorf("migrateV104 failed: %w", err)
 	}
 	return nil
 }

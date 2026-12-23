@@ -23,27 +23,30 @@ type artifactCollaborationExecutor struct {
 const maxArtifactAutomationPayloadBytes = int(DefaultBodyLimit)
 
 type artifactCreatePayload struct {
-	Title          string `json:"title,omitempty"`
-	HTML           string `json:"html"`
-	Summary        string `json:"summary,omitempty"`
-	ProjectID      *int64 `json:"project_id,omitempty"`
-	TaskID         *int64 `json:"task_id,omitempty"`
-	ConversationID *int64 `json:"conversation_id,omitempty"`
-	SessionID      string `json:"session_id,omitempty"`
+	Title            string `json:"title,omitempty"`
+	HTML             string `json:"html"`
+	Summary          string `json:"summary,omitempty"`
+	ProjectID        *int64 `json:"project_id,omitempty"`
+	TaskID           *int64 `json:"task_id,omitempty"`
+	ConversationID   *int64 `json:"conversation_id,omitempty"`
+	SessionID        string `json:"session_id,omitempty"`
+	DecisionsSettled string `json:"decisions_settled,omitempty" doc:"only when a publish was refused for decisions that were all made already: who made them and when; recorded with the version"`
 }
 
 type artifactUpdatePayload struct {
-	HTML        string `json:"html"`
-	ChangeNote  string `json:"change_note,omitempty"`
-	BaseVersion int    `json:"base_version,omitempty"`
-	SessionID   string `json:"session_id,omitempty"`
+	HTML             string `json:"html"`
+	ChangeNote       string `json:"change_note,omitempty"`
+	BaseVersion      int    `json:"base_version,omitempty"`
+	SessionID        string `json:"session_id,omitempty"`
+	DecisionsSettled string `json:"decisions_settled,omitempty" doc:"only when a publish was refused for decisions that were all made already: who made them and when; recorded with the version"`
 }
 
 type artifactPatchPayload struct {
-	Edits       []application.ArtifactEdit `json:"edits"`
-	ChangeNote  string                     `json:"change_note,omitempty"`
-	BaseVersion int                        `json:"base_version"`
-	SessionID   string                     `json:"session_id,omitempty"`
+	Edits            []application.ArtifactEdit `json:"edits"`
+	ChangeNote       string                     `json:"change_note,omitempty"`
+	BaseVersion      int                        `json:"base_version"`
+	SessionID        string                     `json:"session_id,omitempty"`
+	DecisionsSettled string                     `json:"decisions_settled,omitempty" doc:"only when a publish was refused for decisions that were all made already: who made them and when; recorded with the version"`
 }
 
 type artifactUpdateMetaPayload struct {
@@ -104,6 +107,7 @@ const artifactLinkNotes = "Every artifact in the result carries link (the in-app
 	"Use url as given; never build the address from the id."
 
 const artifactsPublishNotes = "Returns {artifact, version, created, format, questions, size_bytes, sha256, link, url, ...}: link and url point at the artifact (top level and inside artifact). " +
+	"A document that leaves decisions to its reader only as text, or declares fewer questions than it lists decisions, is refused with undeclared_decisions: declare each one in the openpoet-questions block. " +
 	artifactLinkNotes
 
 func artifactCollaborationDefinitions() []PlatformCapabilityDefinition {
@@ -248,7 +252,7 @@ func (e *artifactCollaborationExecutor) Validate(_ context.Context, input Platfo
 			return e.published(ctx)(e.service.Create(ctx, application.CreateArtifactCommand{
 				Title: payload.Title, Summary: payload.Summary, Content: payload.HTML,
 				ProjectID: payload.ProjectID, TaskID: payload.TaskID, ConversationID: payload.ConversationID,
-				SessionID: payload.SessionID, Authorization: authorization,
+				SessionID: payload.SessionID, DecisionsSettled: payload.DecisionsSettled, Authorization: authorization,
 			}))
 		}}, nil
 	case "artifacts.update":
@@ -277,7 +281,7 @@ func (e *artifactCollaborationExecutor) Validate(_ context.Context, input Platfo
 		}), execute: func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
 			return e.published(ctx)(e.service.Update(ctx, application.UpdateArtifactCommand{
 				ArtifactID: id, Content: payload.HTML, ChangeNote: payload.ChangeNote, BaseVersion: payload.BaseVersion,
-				SessionID: payload.SessionID, Authorization: authorization,
+				SessionID: payload.SessionID, DecisionsSettled: payload.DecisionsSettled, Authorization: authorization,
 			}))
 		}}, nil
 	case "artifacts.patch":
@@ -310,7 +314,7 @@ func (e *artifactCollaborationExecutor) Validate(_ context.Context, input Platfo
 		}), execute: func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
 			return e.published(ctx)(e.service.Patch(ctx, application.PatchArtifactCommand{
 				ArtifactID: id, BaseVersion: payload.BaseVersion, Edits: payload.Edits, ChangeNote: payload.ChangeNote,
-				SessionID: payload.SessionID, Authorization: authorization,
+				SessionID: payload.SessionID, DecisionsSettled: payload.DecisionsSettled, Authorization: authorization,
 			}))
 		}}, nil
 	case "artifacts.update_meta":

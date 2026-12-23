@@ -158,6 +158,8 @@ func (a *API) CreateArtifact(w http.ResponseWriter, r *http.Request) {
 		ConversationID flexibleID `json:"conversation_id"`
 		SessionID      string     `json:"session_id"`
 		DryRun         bool       `json:"dry_run"`
+		// DecisionsSettled: see application.CreateArtifactCommand.
+		DecisionsSettled string `json:"decisions_settled"`
 	}
 	if !decodeArtifactRequest(w, r, &input) {
 		return
@@ -170,7 +172,7 @@ func (a *API) CreateArtifact(w http.ResponseWriter, r *http.Request) {
 	result, err := service.Create(platformUIContext(r), application.CreateArtifactCommand{
 		Title: input.Title, Summary: input.Summary, Content: content, Format: format,
 		ProjectID: input.ProjectID.pointer(), TaskID: input.TaskID.pointer(), ConversationID: input.ConversationID.pointer(),
-		SessionID: artifactSessionID(r, input.SessionID), DryRun: input.DryRun, Authorization: platformUIAuthorization(r),
+		SessionID: artifactSessionID(r, input.SessionID), DryRun: input.DryRun, DecisionsSettled: input.DecisionsSettled, Authorization: platformUIAuthorization(r),
 	})
 	if err != nil {
 		respondApplicationError(w, err)
@@ -191,12 +193,13 @@ func (a *API) UpdateArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	var input struct {
 		artifactContentRequest
-		ChangeNote  string     `json:"change_note"`
-		BaseVersion flexibleID `json:"base_version"`
-		SessionID   string     `json:"session_id"`
-		Title       *string    `json:"title"`
-		Summary     *string    `json:"summary"`
-		DryRun      bool       `json:"dry_run"`
+		ChangeNote       string     `json:"change_note"`
+		BaseVersion      flexibleID `json:"base_version"`
+		SessionID        string     `json:"session_id"`
+		Title            *string    `json:"title"`
+		Summary          *string    `json:"summary"`
+		DryRun           bool       `json:"dry_run"`
+		DecisionsSettled string     `json:"decisions_settled"`
 	}
 	if !decodeArtifactRequest(w, r, &input) {
 		return
@@ -209,7 +212,7 @@ func (a *API) UpdateArtifact(w http.ResponseWriter, r *http.Request) {
 	result, err := service.Update(platformUIContext(r), application.UpdateArtifactCommand{
 		ArtifactID: chi.URLParam(r, "id"), Content: content, Format: format, ChangeNote: input.ChangeNote,
 		BaseVersion: int(input.BaseVersion), SessionID: artifactSessionID(r, input.SessionID),
-		Title: input.Title, Summary: input.Summary, DryRun: input.DryRun,
+		Title: input.Title, Summary: input.Summary, DryRun: input.DryRun, DecisionsSettled: input.DecisionsSettled,
 		Authorization: platformUIAuthorization(r),
 	})
 	if err != nil {
@@ -230,13 +233,14 @@ func (a *API) PatchArtifactContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		BaseVersion flexibleID                 `json:"base_version"`
-		Edits       []application.ArtifactEdit `json:"edits"`
-		ChangeNote  string                     `json:"change_note"`
-		SessionID   string                     `json:"session_id"`
-		Title       *string                    `json:"title"`
-		Summary     *string                    `json:"summary"`
-		DryRun      bool                       `json:"dry_run"`
+		BaseVersion      flexibleID                 `json:"base_version"`
+		Edits            []application.ArtifactEdit `json:"edits"`
+		ChangeNote       string                     `json:"change_note"`
+		SessionID        string                     `json:"session_id"`
+		Title            *string                    `json:"title"`
+		Summary          *string                    `json:"summary"`
+		DryRun           bool                       `json:"dry_run"`
+		DecisionsSettled string                     `json:"decisions_settled"`
 	}
 	if !decodeArtifactRequest(w, r, &input) {
 		return
@@ -244,7 +248,7 @@ func (a *API) PatchArtifactContent(w http.ResponseWriter, r *http.Request) {
 	result, err := service.Patch(platformUIContext(r), application.PatchArtifactCommand{
 		ArtifactID: chi.URLParam(r, "id"), BaseVersion: int(input.BaseVersion), Edits: input.Edits,
 		ChangeNote: input.ChangeNote, SessionID: artifactSessionID(r, input.SessionID),
-		Title: input.Title, Summary: input.Summary, DryRun: input.DryRun,
+		Title: input.Title, Summary: input.Summary, DryRun: input.DryRun, DecisionsSettled: input.DecisionsSettled,
 		Authorization: platformUIAuthorization(r),
 	})
 	if err != nil {

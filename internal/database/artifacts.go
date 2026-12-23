@@ -58,6 +58,20 @@ type ArtifactVersion struct {
 	// answer. They are stored in artifact_questions with the version, and are
 	// only set here on the way in (publishing).
 	Questions []ArtifactQuestion `db:"-" json:"-"`
+	// DecisionExemption, when set on the way in, is stored with the version.
+	DecisionExemption *ArtifactDecisionExemption `db:"-" json:"-"`
+}
+
+// ArtifactDecisionExemption records that a version was published with text the
+// server read as open decisions, because its publisher stated they were
+// already made. DecisionsJSON lists the decisions the server found.
+type ArtifactDecisionExemption struct {
+	ArtifactID    string    `db:"artifact_id"`
+	Version       int       `db:"version"`
+	Reason        string    `db:"reason"`
+	DecisionsJSON string    `db:"decisions_json"`
+	CreatedBy     string    `db:"created_by"`
+	CreatedAt     time.Time `db:"created_at"`
 }
 
 // ArtifactQuestion is one question a version of an artifact declares: a
@@ -147,6 +161,9 @@ func (d *DB) CreateArtifact(ctx context.Context, artifact *Artifact, version *Ar
 	if err := insertArtifactQuestions(ctx, tx, artifact.ID, 1, version.Questions); err != nil {
 		return err
 	}
+	if err := insertArtifactDecisionExemption(ctx, tx, artifact.ID, 1, version.DecisionExemption); err != nil {
+		return err
+	}
 	if artifact.Review != nil {
 		if err := insertArtifactReview(ctx, tx, artifact.ID, artifact.Review); err != nil {
 			return err
@@ -186,6 +203,26 @@ func insertArtifactQuestions(ctx context.Context, tx *sqlx.Tx, artifactID string
 		}
 	}
 	return nil
+}
+
+func insertArtifactDecisionExemption(ctx context.Context, tx *sqlx.Tx, artifactID string, version int, exemption *ArtifactDecisionExemption) error {
+	if exemption == nil {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO artifact_decision_exemptions (artifact_id, version, reason, decisions_json, created_by) VALUES (?, ?, ?, ?, ?)`,
+		artifactID, version, exemption.Reason, exemption.DecisionsJSON, exemption.CreatedBy)
+	return err
+}
+
+// ListArtifactDecisionExemptions returns the exemptions recorded for the
+// versions of an artifact.
+func (d *DB) ListArtifactDecisionExemptions(ctx context.Context, artifactID string) ([]ArtifactDecisionExemption, error) {
+	exemptions := []ArtifactDecisionExemption{}
+	err := d.SelectContext(ctx, &exemptions,
+		`SELECT artifact_id, version, reason, decisions_json, created_by, created_at
+		 FROM artifact_decision_exemptions WHERE artifact_id = ? ORDER BY version`, artifactID)
+	return exemptions, err
 }
 
 // ListArtifactQuestions returns the questions one version declares, in the
@@ -338,6 +375,9 @@ func (d *DB) AppendArtifactVersion(ctx context.Context, artifactID string, baseV
 		return nil, false, err
 	}
 	if err := insertArtifactQuestions(ctx, tx, artifactID, next, version.Questions); err != nil {
+		return nil, false, err
+	}
+	if err := insertArtifactDecisionExemption(ctx, tx, artifactID, next, version.DecisionExemption); err != nil {
 		return nil, false, err
 	}
 	if _, err := tx.ExecContext(ctx,

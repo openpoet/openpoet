@@ -164,7 +164,7 @@ func (h *AIHandler) executeArtifactChatTool(ctx context.Context, name string, in
 		}
 		command := application.CreateArtifactCommand{
 			Title: chatToolString(input, "title"), Summary: chatToolString(input, "summary"), Content: content, Format: format,
-			TaskID: taskID, DryRun: dryRun, Authorization: authorization,
+			TaskID: taskID, DryRun: dryRun, DecisionsSettled: chatToolString(input, "decisions_settled"), Authorization: authorization,
 		}
 		if conversationID > 0 {
 			command.ConversationID = &conversationID
@@ -207,7 +207,7 @@ func (h *AIHandler) executeArtifactChatTool(ctx context.Context, name string, in
 		}
 		result, err := service.Update(ctx, application.UpdateArtifactCommand{
 			ArtifactID: artifactID, Content: content, Format: format, ChangeNote: chatToolString(input, "change_note"),
-			BaseVersion: baseVersion, Title: title, Summary: summary, DryRun: dryRun, Authorization: authorization,
+			BaseVersion: baseVersion, Title: title, Summary: summary, DryRun: dryRun, DecisionsSettled: chatToolString(input, "decisions_settled"), Authorization: authorization,
 		})
 		if err != nil {
 			return "", err
@@ -234,7 +234,7 @@ func (h *AIHandler) executeArtifactChatTool(ctx context.Context, name string, in
 		}
 		result, err := service.Patch(ctx, application.PatchArtifactCommand{
 			ArtifactID: artifactID, BaseVersion: baseVersion, Edits: edits,
-			ChangeNote: chatToolString(input, "change_note"), Title: title, Summary: summary, DryRun: dryRun,
+			ChangeNote: chatToolString(input, "change_note"), Title: title, Summary: summary, DryRun: dryRun, DecisionsSettled: chatToolString(input, "decisions_settled"),
 			Authorization: authorization,
 		})
 		if err != nil {

@@ -292,7 +292,7 @@ func executeArtifactTool(client *APIClient, name string, params map[string]inter
 		request := map[string]interface{}{
 			"title": stringParam(params, "title"), "summary": stringParam(params, "summary"),
 			"task_id": stringParam(params, "task_id"), "conversation_id": conversationID, "session_id": sessionID,
-			"dry_run": boolParam(params, "dry_run"),
+			"dry_run": boolParam(params, "dry_run"), "decisions_settled": stringParam(params, "decisions_settled"),
 		}
 		for key, value := range content {
 			request[key] = value
@@ -326,7 +326,7 @@ func executeArtifactTool(client *APIClient, name string, params map[string]inter
 		request := map[string]interface{}{
 			"change_note":  stringParam(params, "change_note"),
 			"base_version": stringParam(params, "base_version"), "session_id": sessionID,
-			"dry_run": boolParam(params, "dry_run"),
+			"dry_run": boolParam(params, "dry_run"), "decisions_settled": stringParam(params, "decisions_settled"),
 		}
 		for key, value := range content {
 			request[key] = value
@@ -358,7 +358,7 @@ func executeArtifactTool(client *APIClient, name string, params map[string]inter
 		request := map[string]interface{}{
 			"edits": edits, "change_note": stringParam(params, "change_note"),
 			"base_version": baseVersion, "session_id": sessionID,
-			"dry_run": boolParam(params, "dry_run"),
+			"dry_run": boolParam(params, "dry_run"), "decisions_settled": stringParam(params, "decisions_settled"),
 		}
 		for key, value := range meta {
 			request[key] = value
