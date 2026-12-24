@@ -46,7 +46,7 @@ func (b *Broker) Cut(ctx context.Context, actor string, c Cut) (int, error) {
 		return 0, ErrDenied
 	}
 	var grants, pending []string
-	err := b.write(ctx, func(tx *sqlx.Tx) error {
+	err := b.safetyWrite(ctx, func(tx *sqlx.Tx) error {
 		switch c.Scope {
 		case "grant":
 			grants = []string{c.Target}

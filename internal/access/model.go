@@ -68,7 +68,16 @@ func valid(values ...string) bool {
 func (s Scope) valid() bool    { return s.Project > 0 && valid(s.Service, s.Operation, s.Purpose) }
 func (i Identity) valid() bool { return valid(i.Agent, i.Client, i.Session) }
 func (b *Broker) write(ctx context.Context, f func(*sqlx.Tx) error) error {
-	if b.startupErr != nil {
+	return b.transaction(ctx, false, f)
+}
+
+// Only operations reducing authority or recording a dispatch already in
+// flight may bypass quarantine. They never repair or erase a broken chain.
+func (b *Broker) safetyWrite(ctx context.Context, f func(*sqlx.Tx) error) error {
+	return b.transaction(ctx, true, f)
+}
+func (b *Broker) transaction(ctx context.Context, safety bool, f func(*sqlx.Tx) error) error {
+	if !safety && b.startupErr != nil {
 		return ErrUnavailable
 	}
 	tx, err := b.db.BeginTxx(ctx, nil)
@@ -76,10 +85,16 @@ func (b *Broker) write(ctx context.Context, f func(*sqlx.Tx) error) error {
 		return ErrUnavailable
 	}
 	defer tx.Rollback()
+	if !safety {
+		var broken bool
+		if tx.GetContext(ctx, &broken, "SELECT EXISTS(SELECT 1 FROM access_audit_fault)") != nil || broken {
+			return ErrUnavailable
+		}
+	}
 	if err = f(tx); err != nil {
 		return err
 	}
-	if database.SealAccessEvents(ctx, tx) != nil {
+	if database.SealAccessEvents(ctx, tx) != nil && !safety {
 		return ErrUnavailable
 	}
 	if tx.Commit() != nil {

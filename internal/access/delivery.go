@@ -178,7 +178,7 @@ func (b *Broker) recycle(ctx context.Context, grant string) (int, error) {
 			}
 			continue
 		}
-		if e := b.write(ctx, func(tx *sqlx.Tx) error {
+		if e := b.safetyWrite(ctx, func(tx *sqlx.Tx) error {
 			res, e := tx.ExecContext(ctx, "UPDATE access_recycles SET discarded_at=? WHERE use_id=? AND discarded_at IS NULL", b.now().Unix(), row.ID)
 			if e != nil {
 				return ErrUnavailable
@@ -204,7 +204,7 @@ func (b *Broker) recycle(ctx context.Context, grant string) (int, error) {
 // ago delivery occurred. Maintenance repeats the warning until resolution.
 func (b *Broker) discardFailure(ctx context.Context, id string) error {
 	var overdue bool
-	err := b.write(ctx, func(tx *sqlx.Tx) error {
+	err := b.safetyWrite(ctx, func(tx *sqlx.Tx) error {
 		now := b.now().Unix()
 		if _, e := tx.ExecContext(ctx, "UPDATE access_recycles SET failed_at=? WHERE use_id=? AND failed_at IS NULL AND discarded_at IS NULL", now, id); e != nil {
 			return ErrUnavailable
@@ -243,7 +243,7 @@ func (b *Broker) CloseDiscard(ctx context.Context, owner, id, reason string) err
 	if !valid(owner, id) || (reason != "retired" && reason != "security_incident") {
 		return ErrDenied
 	}
-	return b.write(ctx, func(tx *sqlx.Tx) error {
+	return b.safetyWrite(ctx, func(tx *sqlx.Tx) error {
 		if e := b.discardEvent(ctx, tx, id, owner, "closed_unconfirmed", reason); e != nil {
 			return e
 		}

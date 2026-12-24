@@ -125,7 +125,7 @@ func (b *Broker) run(ctx context.Context, i Identity, a authorization, id string
 	// A lost client must not prevent recording the outcome.
 	finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer stop()
-	if e := b.write(finish, func(tx *sqlx.Tx) error {
+	if e := b.safetyWrite(finish, func(tx *sqlx.Tx) error {
 		var state string
 		if e := tx.GetContext(finish, &state, "SELECT state FROM access_uses WHERE id=?", id); e != nil {
 			return ErrUnavailable

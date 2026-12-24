@@ -51,6 +51,9 @@ func (b *Broker) Prune(ctx context.Context) error {
 		if database.VerifyAccessEvents(ctx, tx) != nil {
 			return ErrUnavailable
 		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM access_audit_fault"); err != nil {
+			return ErrUnavailable
+		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM access_daily_totals WHERE day<?", firstDay); err != nil {
 			return ErrUnavailable
 		}
