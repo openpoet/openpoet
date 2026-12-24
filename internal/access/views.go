@@ -64,7 +64,7 @@ func (b *Broker) Receipt(ctx context.Context, i Identity, id string) (Receipt, e
 		var grant string
 		err := tx.QueryRowContext(ctx, `SELECT u.id,u.state,coalesce(r.result,''),g.id,g.project,g.service,g.operation,g.purpose
  FROM access_uses u JOIN access_grants g ON g.id=u.grant_id LEFT JOIN access_receipts r ON r.use_id=u.id
- WHERE u.id=? AND u.actor=? AND u.client=? AND u.session=?`, id, i.Agent, i.Client, i.Session).Scan(&r.ID, &r.State, &r.Result, &grant, &s.Project, &s.Service, &s.Operation, &s.Purpose)
+ WHERE u.id=? AND u.actor=? AND u.client=?`, id, i.Agent, i.Client).Scan(&r.ID, &r.State, &r.Result, &grant, &s.Project, &s.Service, &s.Operation, &s.Purpose)
 		if err != nil {
 			return ErrDenied
 		}

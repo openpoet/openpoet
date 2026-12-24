@@ -73,11 +73,14 @@ func TestUseAfterRestart(t *testing.T) {
 	}
 	r, err := f.Use(ctx, i, u)
 	check(t, err)
-	if n.Load() != 2 || r.Result != "1.2.3" {
+	if n.Load() != 1 || r.Result != "1.2.3" {
 		t.Fatal("wrong use count")
 	}
-	_, err = f.Receipt(ctx, f.id, r.ID)
-	expect(t, err, ErrDenied)
+	original, err := f.Receipt(ctx, f.id, r.ID)
+	check(t, err)
+	if original != r {
+		t.Fatal("receipt changed on reconnect")
+	}
 	receipt, err := f.Receipt(ctx, i, r.ID)
 	check(t, err)
 	if receipt != r {
@@ -85,7 +88,7 @@ func TestUseAfterRestart(t *testing.T) {
 	}
 	events, err := f.History(ctx, "owner", 0)
 	check(t, err)
-	if len(events) != 9 {
+	if len(events) != 6 {
 		t.Fatalf("events %d", len(events))
 	}
 }

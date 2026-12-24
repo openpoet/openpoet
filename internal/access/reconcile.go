@@ -125,6 +125,16 @@ func Restore(ctx context.Context, db *database.DB, v Vault, now func() time.Time
 // database is distinct from restoring a backup: live bindings survive.
 func (b *Broker) recoverInterrupted(ctx context.Context) error {
 	return b.write(ctx, func(tx *sqlx.Tx) error {
+		// Backfill legacy request keys before any retention pass.
+		var legacy []struct{ Client, Actor, Operation, Request string }
+		if tx.SelectContext(ctx, &legacy, `SELECT u.client,u.actor,g.operation,u.request_id request FROM access_uses u JOIN access_grants g ON g.id=u.grant_id WHERE substr(u.request_id,1,1)<>'/'`) != nil {
+			return ErrUnavailable
+		}
+		for _, r := range legacy {
+			if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO access_intents VALUES(?)", intentKey(r.Client, r.Actor, r.Operation, r.Request)); err != nil {
+				return ErrUnavailable
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO access_events(seq,at,kind,actor,client,session,project,service,host,target,account,operation,purpose,grant_id,revision,credential,version,use_id)
  SELECT (SELECT max(watermark,coalesce((SELECT max(seq) FROM access_events),0)) FROM access_retention_checkpoints WHERE id=1) + row_number() OVER(ORDER BY u.id),
  ?, 'indeterminate',u.actor,u.client,u.session,g.project,g.service,t.host,t.id,a.id,g.operation,g.purpose,g.id,u.revision,g.credential,u.version,u.id

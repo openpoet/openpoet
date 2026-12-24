@@ -2,8 +2,10 @@ package access
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,6 +24,12 @@ type Use struct {
 	GrantID, RequestID string
 }
 
+// Stable client and agent IDs identify the issuer and subject across sessions.
+// The digest has no timestamp, session ID, result or pointer to a grant.
+func intentKey(client, agent, operation, request string) string {
+	return fmt.Sprintf("/%x", sha256.Sum256([]byte(client+"\x00"+agent+"\x00"+operation+"\x00"+request)))
+}
+
 func (b *Broker) Use(ctx context.Context, i Identity, u Use) (Receipt, error) {
 	return b.use(ctx, i, u, true)
 }
@@ -38,9 +46,10 @@ func (b *Broker) use(ctx context.Context, i Identity, u Use, mayRenew bool) (Rec
 		if decision != nil {
 			return b.audit(ctx, tx, "denied", i, a, "")
 		}
+		key := intentKey(i.Client, i.Agent, u.Operation, u.RequestID)
 		var prev string
 		err := tx.QueryRowContext(ctx, `SELECT u.id,u.grant_id,u.state,coalesce(r.result,'') FROM access_uses u LEFT JOIN access_receipts r ON r.use_id=u.id
- WHERE actor=? AND client=? AND session=? AND request_id=?`, i.Agent, i.Client, i.Session, u.RequestID).Scan(&out.ID, &prev, &out.State, &out.Result)
+ JOIN access_grants g ON g.id=u.grant_id WHERE u.actor=? AND u.client=? AND g.operation=? AND u.request_id IN (?,?) ORDER BY u.rowid LIMIT 1`, i.Agent, i.Client, u.Operation, key, u.RequestID).Scan(&out.ID, &prev, &out.State, &out.Result)
 		if err == nil {
 			if prev != u.GrantID {
 				return ErrConflict
@@ -50,9 +59,16 @@ func (b *Broker) use(ctx context.Context, i Identity, u Use, mayRenew bool) (Rec
 		if err != sql.ErrNoRows {
 			return ErrUnavailable
 		}
+		res, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO access_intents VALUES(?)", key)
+		if err != nil {
+			return ErrUnavailable
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return ErrConflict
+		}
 		fresh = true
 		out = Receipt{ID: uuid.NewString(), State: "queued"}
-		_, err = tx.ExecContext(ctx, `INSERT INTO access_uses(id,grant_id,actor,client,session,request_id,version,revision,started_at,state) VALUES(?,?,?,?,?,?,?,?,?,?)`, out.ID, a.ID, i.Agent, i.Client, i.Session, u.RequestID, a.Version, a.Revision, b.now().Unix(), out.State)
+		_, err = tx.ExecContext(ctx, `INSERT INTO access_uses(id,grant_id,actor,client,session,request_id,version,revision,started_at,state) VALUES(?,?,?,?,?,?,?,?,?,?)`, out.ID, a.ID, i.Agent, i.Client, i.Session, key, a.Version, a.Revision, b.now().Unix(), out.State)
 		if err != nil {
 			return ErrUnavailable
 		}
