@@ -70,6 +70,40 @@ func (b *Broker) importState(ctx context.Context, tx *sqlx.Tx, owner string, p I
 	return item, nil
 }
 
+// ImportRollback must confirm removal even if an acknowledgement was
+// lost after consumption. A possibly live recipient cannot be abandoned
+// on the strength of a changed version alone.
+type ImportRollback interface {
+	DiscardImport(context.Context, ImportPlan, string) error
+}
+
+func (b *Broker) abandonStale(ctx context.Context, owner string, p ImportPlan, item migrationItem, d ImportDriver, v WritableVault) error {
+	var stale int
+	if b.db.Reader().GetContext(ctx, &stale, `SELECT count(*) FROM access_migration_items m JOIN access_versions v ON v.credential=m.credential AND v.active=1
+ JOIN access_credentials c ON c.id=m.credential JOIN access_principals o ON o.id=c.owner AND o.enabled=1 AND o.kind='owner'
+ WHERE m.receipt=? AND m.source_ref=? AND m.credential=? AND m.service=? AND m.kind=? AND m.version<=v.version AND m.state<>'active' AND c.owner=?`, item.ID, p.Ref, p.Credential, p.Service, p.Kind, owner) != nil || stale != 1 {
+		return ErrConflict
+	}
+	if item.State == "verified" || item.State == "consumed" {
+		r, ok := d.(ImportRollback)
+		if !ok || r.DiscardImport(ctx, p, item.ID) != nil {
+			return ErrConflict
+		}
+	}
+	// A failed transaction leaves the stale row for a safe, idempotent retry.
+	v.Forget(item.handle)
+	return b.write(ctx, func(tx *sqlx.Tx) error {
+		res, e := tx.ExecContext(ctx, "DELETE FROM access_migration_items WHERE receipt=? AND state=? AND state<>'active'", item.ID, item.State)
+		if e != nil {
+			return ErrUnavailable
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return ErrConflict
+		}
+		return b.audit(ctx, tx, "import_abandoned", Identity{Agent: owner}, authorization{Grant: Grant{Credential: p.Credential, Scope: Scope{Project: item.project, Service: p.Service, Operation: "import", Purpose: p.Kind}}, Version: item.version}, item.ID)
+	})
+}
+
 // Rehearse advances a recoverable import. Provider operations run outside
 // the write transaction. Only a proven consumption can move the active ref.
 func (b *Broker) Rehearse(ctx context.Context, owner string, p ImportPlan, d ImportDriver) (ImportReceipt, error) {
@@ -77,12 +111,20 @@ func (b *Broker) Rehearse(ctx context.Context, owner string, p ImportPlan, d Imp
 	if !ok || d == nil || !p.valid() {
 		return ImportReceipt{}, ErrDenied
 	}
+	b.importMu.Lock()
+	defer b.importMu.Unlock()
 	var item migrationItem
-	err := b.write(ctx, func(tx *sqlx.Tx) error {
+	plan := func(tx *sqlx.Tx) error {
 		var e error
 		item, e = b.importState(ctx, tx, owner, p)
 		return e
-	})
+	}
+	err := b.write(ctx, plan)
+	if err == ErrConflict && item.ID != "" {
+		if err = b.abandonStale(ctx, owner, p, item, d, v); err == nil {
+			err = b.write(ctx, plan)
+		}
+	}
 	if err != nil {
 		return ImportReceipt{}, err
 	}

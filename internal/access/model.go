@@ -31,6 +31,7 @@ type Grant struct {
 	ID, Credential, Consumer, Client, Delivery string
 }
 type Broker struct {
+	importMu   sync.Mutex
 	startupErr error
 	guard      CutoverGuard
 	active     sync.Map // use ID -> cancellation function
