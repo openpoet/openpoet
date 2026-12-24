@@ -50,9 +50,7 @@ func (b *Broker) List(ctx context.Context, owner string, i Identity) ([]AccessRo
 func (b *Broker) History(ctx context.Context, owner string, after int64) ([]Event, error) {
 	events := []Event{}
 	err := b.db.Reader().SelectContext(ctx, &events, `SELECT e.seq,e.at,e.kind,e.actor,e.client,e.session,e.project,e.service,e.host,e.target,e.account,e.operation,e.purpose,e.grant_id,e.revision,e.credential,e.version,e.use_id
- FROM access_events e LEFT JOIN access_credentials c ON c.id=e.credential AND e.service='' LEFT JOIN access_services s ON s.id=e.service AND s.project=e.project
- LEFT JOIN access_accounts a ON a.id=s.account LEFT JOIN access_targets t ON t.id=a.target
- LEFT JOIN access_hosts h ON h.id=t.host JOIN access_principals p ON p.id=coalesce(h.owner,c.owner)
+ FROM access_events e JOIN access_principals p ON p.id=e.owner_id
  WHERE p.id=? AND p.enabled=1 AND p.kind='owner' AND e.seq>? ORDER BY e.seq LIMIT 100`, owner, after)
 	return events, err
 }
