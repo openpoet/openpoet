@@ -13,7 +13,11 @@ import (
 type RecoveryState interface {
 	Current(context.Context) (RecoveryManifest, error)
 }
+type CursorGap struct{ Low, High int64 }
 type RecoveryManifest struct {
+	HighWater     int64
+	Gaps          []CursorGap
+	Intents       []string
 	Grants        map[string]GrantState
 	ActiveHandles map[string]string
 }
@@ -26,8 +30,13 @@ type GrantState struct {
 // Manifest is a simulator for an independent recovery authority. It
 // exports only control state and opaque version references.
 func (b *Broker) Manifest(ctx context.Context) (RecoveryManifest, error) {
-	m := RecoveryManifest{map[string]GrantState{}, map[string]string{}}
+	m := RecoveryManifest{Grants: map[string]GrantState{}, ActiveHandles: map[string]string{}}
 	err := b.write(ctx, func(tx *sqlx.Tx) error {
+		if tx.GetContext(ctx, &m.HighWater, "SELECT max(watermark,coalesce((SELECT max(seq) FROM access_events),0)) FROM access_retention_checkpoints WHERE id=1") != nil ||
+			tx.SelectContext(ctx, &m.Intents, "SELECT digest FROM access_intents") != nil ||
+			tx.SelectContext(ctx, &m.Gaps, "SELECT low,high FROM access_cursor_gaps") != nil {
+			return ErrUnavailable
+		}
 		var grants []struct {
 			ID, Actor, Reason string
 			Revision, At      int64
@@ -60,12 +69,29 @@ func Restore(ctx context.Context, db *database.DB, v Vault, now func() time.Time
 	if e != nil || m.Grants == nil || m.ActiveHandles == nil {
 		return nil, ErrUnavailable
 	}
-	b := NewWithConnectors(db, v, now, c)
+	b := newBroker(db, v, now)
+	b.guard, b.executor, b.receiver, b.refresh = c.Guard, c.Executor, c.Receiver, c.Refresh
 	local, e := b.Manifest(ctx)
 	if e != nil {
 		return nil, e
 	}
 	e = b.write(ctx, func(tx *sqlx.Tx) error {
+		if local.HighWater < m.HighWater {
+			m.Gaps = append(m.Gaps, CursorGap{local.HighWater, m.HighWater})
+		}
+		for _, gap := range m.Gaps {
+			if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO access_cursor_gaps VALUES(?,?)", gap.Low, gap.High); err != nil {
+				return ErrUnavailable
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE access_retention_checkpoints SET watermark=max(watermark,?) WHERE id=1", m.HighWater); err != nil {
+			return ErrUnavailable
+		}
+		for _, digest := range m.Intents {
+			if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO access_intents VALUES(?)", digest); err != nil {
+				return ErrUnavailable
+			}
+		}
 		for id, g := range local.Grants {
 			if g.RevokedAt != 0 {
 				continue
@@ -113,6 +139,9 @@ func Restore(ctx context.Context, db *database.DB, v Vault, now func() time.Time
 		return nil
 	})
 	if e != nil {
+		return nil, e
+	}
+	if e = b.recoverInterrupted(ctx); e != nil {
 		return nil, e
 	}
 	if e = b.Prune(ctx); e != nil {

@@ -61,6 +61,9 @@ func NewHandler(p Provider, auth Authenticate) http.Handler {
 			case errors.Is(err, ErrDenied):
 				status = http.StatusForbidden
 				value = "denied"
+			case errors.Is(err, ErrCursor):
+				status = http.StatusConflict
+				value = "invalid_cursor"
 			case errors.Is(err, ErrConflict):
 				status = http.StatusConflict
 				value = "conflict"

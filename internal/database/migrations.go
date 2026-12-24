@@ -135,6 +135,7 @@ var migrations = []Migration{
 	{Version: 114, Description: "retain minimal operation deduplication keys", Up: migrateV114},
 	{Version: 115, Description: "anchor event visibility to authenticated origin", Up: migrateV115},
 	{Version: 116, Description: "archive control state on project removal", Up: migrateV116},
+	{Version: 117, Description: "persist invalid audit cursor intervals across restores", Up: migrateV117},
 }
 
 // RunMigrations applies all pending migrations to the database.

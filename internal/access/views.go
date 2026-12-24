@@ -48,6 +48,16 @@ func (b *Broker) List(ctx context.Context, owner string, i Identity) ([]AccessRo
 }
 
 func (b *Broker) History(ctx context.Context, owner string, after int64) ([]Event, error) {
+	if after != 0 {
+		var invalid bool
+		if b.db.Reader().GetContext(ctx, &invalid, `SELECT ?<0 OR ?>max(watermark,coalesce((SELECT max(seq) FROM access_events),0))
+ OR EXISTS(SELECT 1 FROM access_cursor_gaps WHERE low<? AND high>=?) FROM access_retention_checkpoints WHERE id=1`, after, after, after, after) != nil {
+			return nil, ErrUnavailable
+		}
+		if invalid {
+			return nil, ErrCursor
+		}
+	}
 	events := []Event{}
 	err := b.db.Reader().SelectContext(ctx, &events, `SELECT e.seq,e.at,e.kind,e.actor,e.client,e.session,e.project,e.service,e.host,e.target,e.account,e.operation,e.purpose,e.grant_id,e.revision,e.credential,e.version,e.use_id
  FROM access_events e JOIN access_principals p ON p.id=e.owner_id

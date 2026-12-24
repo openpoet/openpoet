@@ -14,6 +14,7 @@ import (
 )
 
 var (
+	ErrCursor      = errors.New("invalid cursor")
 	ErrDenied      = errors.New("access denied")
 	ErrUnavailable = errors.New("access unavailable")
 	ErrRenew       = errors.New("credential needs renewal")
@@ -42,12 +43,15 @@ type Broker struct {
 }
 
 func New(db *database.DB, vault Vault, now func() time.Time) *Broker {
+	b := newBroker(db, vault, now)
+	b.startupErr = b.recoverInterrupted(context.Background())
+	return b
+}
+func newBroker(db *database.DB, vault Vault, now func() time.Time) *Broker {
 	if now == nil {
 		now = time.Now
 	}
-	b := &Broker{db: db, vault: vault, now: now}
-	b.startupErr = b.recoverInterrupted(context.Background())
-	return b
+	return &Broker{db: db, vault: vault, now: now}
 }
 
 var label = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,95}$`)
