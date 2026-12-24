@@ -176,9 +176,20 @@ func Restore(ctx context.Context, db *database.DB, v Vault, now func() time.Time
 // A broker is the exclusive dispatcher for its database. Reopening a
 // database is distinct from restoring a backup: live bindings survive.
 func (b *Broker) recoverInterrupted(ctx context.Context) error {
-	return b.write(ctx, func(tx *sqlx.Tx) error {
-		if database.VerifyAccessEvents(ctx, tx) != nil {
+	// This broker is the exclusive dispatcher. With no previous executor
+	// alive, quarantine must still settle an interrupted use for recall.
+	var quarantine bool
+	err := b.safetyWrite(ctx, func(tx *sqlx.Tx) error {
+		if tx.GetContext(ctx, &quarantine, "SELECT EXISTS(SELECT 1 FROM access_audit_fault)") != nil {
 			return ErrUnavailable
+		}
+		quarantine = quarantine || database.VerifyAccessEvents(ctx, tx) != nil
+		if quarantine {
+			if _, e := tx.ExecContext(ctx, "UPDATE access_uses SET state='indeterminate' WHERE state IN ('queued','running','stopping')"); e != nil {
+				return ErrUnavailable
+			}
+			_, e := tx.ExecContext(ctx, `INSERT OR IGNORE INTO access_receipts(use_id,finished_at,result) SELECT id,?,'' FROM access_uses WHERE state='indeterminate'`, b.now().Unix())
+			return e
 		}
 		// Backfill legacy request keys before any retention pass.
 		var legacy []struct{ Client, Actor, Operation, Request string }
@@ -208,4 +219,8 @@ func (b *Broker) recoverInterrupted(ctx context.Context) error {
 		}
 		return nil
 	})
+	if quarantine {
+		return ErrUnavailable
+	}
+	return err
 }
