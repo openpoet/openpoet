@@ -34,3 +34,16 @@ There is no unlock command. Keep dispatch disabled throughout recovery.
 The independent authority and operational recovery tooling are external
 dependencies. TestQuarantineRequiresCleanSnapshot exercises the offline
 library with synthetic control state only.
+
+## Protected launches and unreadable workspace paths
+
+A protected launch checks the registered project, its worktree and their
+resolved paths against user configuration. A protected server name under
+another workspace can block startup if that workspace cannot be resolved
+because of a permission error. An inaccessible alias could still point to
+the current project. Skipping it would let a protected entry through.
+
+Verify the path as the runner's OS user on the target machine. Have the
+owner remove a stale entry or restore the minimum traversal rights required
+for resolution. Do not copy configuration contents into logs or support
+messages. A resolved, unrelated workspace does not block the launch.
