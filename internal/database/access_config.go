@@ -27,7 +27,7 @@ func (s ManagedSources) CheckConfig(raw []byte, readErr error) error {
 		return ErrUnsafeConfig
 	}
 	for name := range cfg.Servers {
-		if s.Excluded(name) || s.Template(name) && !SafeBrowserTemplate(cfg.Servers[name]) {
+		if s.Excluded(name) || s.Template(name) && !s.SafeBrowserTemplate(cfg.Servers[name]) {
 			return ErrUnsafeConfig
 		}
 	}
@@ -64,9 +64,46 @@ func browserPath(name string) bool {
 	return len(name) <= 4096 && plainDirectory.MatchString(name) && !strings.Contains("/"+name+"/", "/../") && !strings.Contains(name, "//")
 }
 
+// Reserve a namespace outside valid server names for profile directories.
+// Paths describe the target host, which may use a different separator.
+const directoryKey = "\x00directory:"
+
+func cleanDirectory(dir string) string {
+	return strings.ToLower(path.Clean(strings.ReplaceAll(dir, `\`, "/")))
+}
+
+var opaqueComponent = regexp.MustCompile(`(?i)([a-z0-9_-]{24,}|^(gh[pousr]_|github_pat_|sk-|eyj|ya29\.|aiza|xox[baprs]-|bearer[ _-]|token[ _-]))`)
+
+func (s ManagedSources) browserDirectory(dir string) bool {
+	if !browserPath(dir) {
+		return false
+	}
+	normalized := cleanDirectory(dir)
+	for _, part := range strings.Split(normalized, "/") {
+		if opaqueComponent.MatchString(part) {
+			return false
+		}
+	}
+	// Also protect the conventional folder when the original profile
+	// record has already been removed.
+	if s.Excluded("playwright-" + path.Base(normalized)) {
+		return false
+	}
+	for key := range s {
+		if protected, ok := strings.CutPrefix(key, directoryKey); ok && (normalized == protected || strings.HasPrefix(normalized, protected+"/")) {
+			return false
+		}
+	}
+	return true
+}
+
+func BrowserCommand(cmd string, args []string) bool {
+	return ManagedSources(nil).BrowserCommand(cmd, args)
+}
+
 // Parse only the known CLI grammar. Never evaluate command strings or
 // accept arbitrary npx packages, config files, headers or substitutions.
-func BrowserCommand(cmd string, args []string) bool {
+func (s ManagedSources) BrowserCommand(cmd string, args []string) bool {
 	if !browserPath(cmd) {
 		return false
 	}
@@ -105,7 +142,7 @@ func BrowserCommand(cmd string, args []string) bool {
 				continue
 			}
 			if flag == "--user-data-dir" {
-				if !browserPath(value) {
+				if !s.browserDirectory(value) {
 					return false
 				}
 				continue
@@ -121,7 +158,8 @@ func BrowserCommand(cmd string, args []string) bool {
 	}
 	return true
 }
-func SafeBrowserTemplate(raw []byte) bool {
+func SafeBrowserTemplate(raw []byte) bool { return ManagedSources(nil).SafeBrowserTemplate(raw) }
+func (s ManagedSources) SafeBrowserTemplate(raw []byte) bool {
 	var entry struct {
 		Command string
 		Args    []string
@@ -130,7 +168,7 @@ func SafeBrowserTemplate(raw []byte) bool {
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if d.Decode(&entry) != nil || !BrowserCommand(entry.Command, entry.Args) || entry.Type != "" && entry.Type != "stdio" {
+	if d.Decode(&entry) != nil || !s.BrowserCommand(entry.Command, entry.Args) || entry.Type != "" && entry.Type != "stdio" {
 		return false
 	}
 	if len(entry.Env) == 0 {

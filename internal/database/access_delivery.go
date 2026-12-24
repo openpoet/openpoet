@@ -38,9 +38,12 @@ func (s ManagedSources) Excluded(name string) bool { return s[strings.ToLower(na
 func (s ManagedSources) Template(name string) bool { return s.Contains(name) && !s.Excluded(name) }
 func (d *DB) ManagedSources(ctx context.Context, project int64) (ManagedSources, error) {
 	out := ManagedSources{}
-	var rows []struct{ Kind, Name string }
+	var rows []struct{ Kind, Name, Directory string }
 	// Keep our place on the launch connection until the caller cancels.
-	if err := d.SelectContext(ctx, &rows, `SELECT kind,name FROM access_managed_sources WHERE project=?`, project); err != nil {
+	if err := d.SelectContext(ctx, &rows, `SELECT s.kind,s.name,coalesce(b.user_data_dir,'') directory
+ FROM access_managed_sources s LEFT JOIN browser_profiles b ON s.kind='profile'
+ AND b.name=s.name COLLATE NOCASE AND (b.project_id=s.project OR b.shared=1)
+ WHERE s.project=?`, project); err != nil {
 		return nil, fmt.Errorf("access policy unavailable, launch refused: %w", err)
 	}
 	for _, r := range rows {
@@ -49,6 +52,9 @@ func (d *DB) ManagedSources(ctx context.Context, project int64) (ManagedSources,
 				out["playwright"] = false
 			}
 			out["playwright-"+strings.ToLower(r.Name)] = true
+			if r.Directory != "" {
+				out[directoryKey+cleanDirectory(r.Directory)] = true
+			}
 		} else {
 			out[strings.ToLower(r.Name)] = true
 		}

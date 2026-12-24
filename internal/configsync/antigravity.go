@@ -233,7 +233,7 @@ func (cs *ConfigSyncer) antigravityMCPEntries(ctx context.Context, project *data
 		if !database.GlobalCommandRunsOn(project, entry.Command) {
 			continue
 		}
-		if managed.Template(server.Name) && !database.BrowserCommand(entry.Command, entry.Args) {
+		if managed.Template(server.Name) && !managed.BrowserCommand(entry.Command, entry.Args) {
 			continue
 		}
 		entries[server.Name] = entry
@@ -253,7 +253,7 @@ func (cs *ConfigSyncer) antigravityMCPEntries(ctx context.Context, project *data
 		if decodeErr != nil {
 			return nil, decodeErr
 		}
-		if managed.Template(server.Name) && !database.BrowserCommand(entry.Command, entry.Args) {
+		if managed.Template(server.Name) && !managed.BrowserCommand(entry.Command, entry.Args) {
 			continue
 		}
 		entries[server.Name] = entry
@@ -523,7 +523,7 @@ func (cs *ConfigSyncer) filterManagedMCP(ctx context.Context, p *database.Projec
 		return nil, err
 	}
 	for name := range entries {
-		if managed.Excluded(name) || managed.Template(name) && !database.SafeBrowserTemplate(entries[name]) {
+		if managed.Excluded(name) || managed.Template(name) && !managed.SafeBrowserTemplate(entries[name]) {
 			delete(entries, name)
 		}
 	}
