@@ -1,5 +1,5 @@
 variable "project_id" {
-  description = "Existing project for the isolated pilot, with Secret Manager already enabled."
+  description = "Globally unique ID for a new, dedicated pilot project."
   type        = string
   nullable    = false
 
@@ -20,14 +20,25 @@ variable "region" {
   }
 }
 
-variable "executor_service_account" {
-  description = "Email of the dedicated service account used only by the isolated executor."
+variable "billing_account_id" {
+  description = "Approved open USD billing account ID. Confirm the currency before provisioning."
   type        = string
   nullable    = false
 
   validation {
-    condition     = can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\\.iam\\.gserviceaccount\\.com$", var.executor_service_account))
-    error_message = "Use a dedicated Google service account email. Human accounts and IAM member prefixes are not accepted."
+    condition     = can(regex("^[0-9A-Z]{6}-[0-9A-Z]{6}-[0-9A-Z]{6}$", var.billing_account_id))
+    error_message = "Supply the billing account ID without a resource prefix."
+  }
+}
+
+variable "organization_id" {
+  description = "Optional numeric parent organization. Omit only for an approved standalone project."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.organization_id == null || can(regex("^[0-9]+$", var.organization_id))
+    error_message = "Supply a numeric organization ID or omit it."
   }
 }
 
@@ -39,16 +50,5 @@ variable "pilot_expires_at" {
   validation {
     condition     = can(formatdate("YYYY", var.pilot_expires_at)) && can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", var.pilot_expires_at))
     error_message = "Supply an explicit UTC timestamp in YYYY-MM-DDThh:mm:ssZ format."
-  }
-}
-
-variable "audit_mode" {
-  description = "Choose verified_existing after checking inherited coverage, or manage_service only with exclusive ownership of the project's Secret Manager audit configuration."
-  type        = string
-  nullable    = false
-
-  validation {
-    condition     = contains(["verified_existing", "manage_service"], var.audit_mode)
-    error_message = "Verify existing Data Access coverage or explicitly approve managing the service audit policy."
   }
 }

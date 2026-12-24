@@ -6,10 +6,12 @@ provider "google" {
 # This root owns metadata only. No payload, secret version or private key
 # passes through Terraform, including during bootstrap or rotation.
 resource "google_secret_manager_secret" "version_probe" {
-  project         = var.project_id
+  project         = google_project.pilot.project_id
   secret_id       = "openpoet-pilot-codex-version"
   expire_time     = var.pilot_expires_at
   deletion_policy = "PREVENT"
+
+  depends_on = [google_project_iam_audit_config.secret_manager, google_billing_budget.pilot]
 
   labels = {
     application = "openpoet"
@@ -36,23 +38,16 @@ resource "google_secret_manager_secret" "version_probe" {
 }
 
 # This resource is authoritative for one service across the whole project.
-# Keep audit settings in their existing stack when another team owns them.
+# Only use this root for a new project, with no competing IAM policy owner.
 resource "google_project_iam_audit_config" "secret_manager" {
-  count   = var.audit_mode == "manage_service" ? 1 : 0
-  project = var.project_id
+  project = google_project.pilot.project_id
   service = "secretmanager.googleapis.com"
-
-  audit_log_config {
-    log_type = "ADMIN_READ"
-  }
 
   audit_log_config {
     log_type = "DATA_READ"
   }
 
-  audit_log_config {
-    log_type = "DATA_WRITE"
-  }
+  depends_on = [google_project_service.pilot["secretmanager.googleapis.com"]]
 
   lifecycle {
     prevent_destroy = true
@@ -62,10 +57,13 @@ resource "google_project_iam_audit_config" "secret_manager" {
 # Add one member on this secret only. The executor cannot publish versions,
 # edit policies or change the project through this binding.
 resource "google_secret_manager_secret_iam_member" "executor" {
-  project   = var.project_id
+  project   = google_project.pilot.project_id
   secret_id = google_secret_manager_secret.version_probe.secret_id
   role      = "roles/secretmanager.secretAccessor"
-  member    = "serviceAccount:${var.executor_service_account}"
+  member    = "serviceAccount:${google_service_account.executor.email}"
 
-  depends_on = [google_project_iam_audit_config.secret_manager]
+  condition {
+    title      = "pilot-window"
+    expression = "request.time < timestamp(\"${var.pilot_expires_at}\")"
+  }
 }

@@ -1,71 +1,76 @@
 # Secret Manager for the Linux version probe
 
-This Terraform root describes a disposable pilot. It manages one empty
-Secret Manager secret with a single user-managed replica, one additive
-IAM membership on that secret, and optionally the service audit settings.
+This root owns a new disposable project, its billing link, three service
+enrollments, a monthly project budget, one reader service account, a read
+audit policy, an empty Secret Manager secret and a time-limited IAM binding.
 It leaves the application and its feature switches untouched.
 
 ## Before planning
 
-* Select a dedicated test project and a permitted replica location. Verify
-  billing, organization policies, the Secret Manager API, and the absence of
-  a conflicting secret or another state owner. Replication controls storage
-  of the payload. This is a global secret with one replica, not a regional
-  endpoint or a data residency guarantee for all metadata.
-* Select an existing, dedicated executor service account. Check inherited
-  roles, group membership, impersonation rights and audit exemptions.
-  Prefer a workload identity with short-lived credentials. On an external
-  Linux host, constrain federation to the issuer, audience and subject of
-  the executor. Do not share this identity with sessions or the deployer.
-* Locate the infrastructure repository and approved backend. Use a separate
-  locked, encrypted and versioned state with tightly scoped access. No
-  backend is selected here. The default local state is unsuitable for
-  shared operation. Keep plan files, local inputs and state outside Git.
-* Confirm the pilot end and the audit owner. Review a future plan for
-  unexpected replacements, policy changes or additional resources.
+* Confirm a globally available ID, parent and project quota. Verify project
+  creation, billing association, budget, service usage, project IAM, service
+  account and Secret Manager administration permissions for the provisioner.
+  Check organization policies, default services and any default networking.
+  This root does not request Compute Engine, network provisioning, a key,
+  token issuance permissions or an external identity provider.
+* Use an **open USD billing account**. The proposed amount uses USD and must
+  match the account currency. For other currencies stop and approve a local
+  amount and exchange-rate margin first. A plan with a placeholder billing ID
+  cannot validate the link, API availability, permissions or currency.
+* Check the bootstrap API consumer separately. Project creation and billing
+  linking need Resource Manager and Cloud Billing access before the project
+  exists. Service Usage must be available to enable the pilot services. The
+  budget provider charges request quota to the new project. Confirm permission
+  to use services there and manage budgets on the billing account.
+* Keep shared state in a restricted, encrypted, locked and versioned backend
+  outside the pilot's failure domain. No remote backend is selected here.
+  Local state is only for disposable planning. Keep plans and inputs out of Git.
+  Run with short-lived credentials from a trusted provisioning environment.
 
 ## Inputs
 
-| Required input | Meaning |
+| Input | Meaning |
 | --- | --- |
-| `project_id` | Existing Google Cloud project ID |
-| `region` | One approved storage location |
-| `executor_service_account` | Service account email without an IAM prefix |
+| `project_id` | New, dedicated project ID |
+| `organization_id` | Optional approved numeric organization ID |
+| `billing_account_id` | Existing USD billing account ID |
+| `region` | Approved single replica location |
 | `pilot_expires_at` | Absolute UTC timestamp in YYYY-MM-DDThh:mm:ssZ format |
-| `audit_mode` | Explicit audit ownership choice described below |
 
-The runtime gets the Secret Accessor role on the pilot secret. It can
-access every enabled version of that one secret. Restrict the connector to
-the approved numeric version and disable superseded versions. Bootstrap
-and rotation require a separate authorized writer. Keep the payload out
-of Terraform variables, resources, data sources, outputs and provisioners.
-Inject it through a private, independently audited channel after approval.
+## Cost controls and access
 
-**Expiration deletes the secret and all versions.** Terraform deletion
-guards cannot prevent server-side expiration. Use this only for a new,
-disposable credential. Revoke the host-side authorization and confirm
-cleanup before expiry. Deleting a secret cannot invalidate a key that
-has already been delivered. The timestamp does not change the user's
-grant. No automatic rotation or renewal is configured.
+The monthly budget covers only this project, before credits. Thresholds at
+50%, 80% and 100% use default billing IAM recipients. Verify delivery before
+testing. Reporting lags and **alerts do not stop spending**. Bound requests,
+logging and runtime separately and stop manually if costs diverge.
 
-## Audit ownership
+This is a global secret with one user-managed replica. Restrict membership
+and verify inherited access and impersonation rights. The reader can access
+all enabled versions of this secret until the deadline. Pin one numeric
+version in the connector. Bootstrap and rotation require a separate writer
+and an approved private channel. Keep payloads out of Terraform variables,
+resources, data sources, outputs, provisioners and state.
 
-* `verified_existing` leaves project IAM untouched. Verify inherited and
-  project coverage for Secret Manager admin reads, data reads and writes,
-  including the executor and writer. This is an operator attestation.
-  Terraform cannot prove this coverage offline.
-* `manage_service` manages the complete Secret Manager audit configuration
-  for the project. It enables ADMIN_READ, DATA_READ and DATA_WRITE without
-  exemptions. Only choose it after checking existing configuration and
-  ownership. Reconcile any existing resource before taking control. Do
-  not share ownership with another stack or an authoritative project IAM
-  policy. Changes can affect log volume and exemptions for other workloads.
+The root owns the Secret Manager audit configuration in this new project.
+It enables DATA_READ without exemptions. Verify the executor's allowed and
+denied accesses in Cloud Audit Logs, retention, routing and restricted log
+readers before handling sensitive data. Correlate time, identity and version
+with application receipts. Do not log payloads.
 
-In either mode verify an allowed and a denied access in Cloud Audit Logs
-with synthetic material. Correlate the executor, resource version, time and
-result with the application receipt. Track the requesting agent, project,
-session, device and purpose in the application. Never log payloads.
-Review log routing, retention, restricted readers and cost independently.
+## Retirement
+
+Revoke access and drain operations. Remove any target-side authorization,
+disable the reader and secret versions, and preserve independent audit
+evidence. Expiration deletes the secret and all versions even with Terraform
+deletion guards. It cannot invalidate a previously delivered key. The
+deadline does not change user grants. There is no automatic rotation.
+
+Retirement needs a separately reviewed change to the deletion guards. Keep
+the budget, audit and API dependencies available until cleanup is verified.
+Review the deletion plan and remove only pilot resources. Service enrollments
+leave APIs enabled during teardown. Verify billing detachment and project
+shutdown with the billing administrator. Retain state history and check
+delayed costs. Never delete the billing account or a shared backend.
 
 ## Offline checks
 
