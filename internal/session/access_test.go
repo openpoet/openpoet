@@ -37,6 +37,13 @@ func TestPrivateLaunch(t *testing.T) {
 			t.Fatal("private input in launcher")
 		}
 	}
+	if err = os.WriteFile(filepath.Join(p.Path, ".mcp.json"), []byte(`{"mcpServers":{"sample":{"command":"tool"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runner := &LocalRunner{workDir: p.Path}
+	if e := m.startWithLaunchPolicy(ctx, p, runner); e != database.ErrUnsafeConfig || runner.ctx != nil {
+		t.Fatal("stale project configuration reached Start")
+	}
 	sc, root := pipeSFTP(t)
 	must(os.WriteFile(filepath.Join(root, ".openpoet"), nil, 0600))
 	_, err = uploadPOSIXLaunchFiles(sc, env, p.Path, "cli", args, false)
