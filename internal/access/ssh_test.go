@@ -2,7 +2,9 @@ package access
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/pem"
 	"io"
@@ -31,7 +33,13 @@ func TestPinnedSSHProbe(t *testing.T) {
 		return nil, nil
 	}}
 	cfg.AddHostKey(signer)
-	for _, match := range []bool{true, false} {
+	alternate, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	check(t, err)
+	second, err := ssh.NewSignerFromKey(alternate)
+	check(t, err)
+	cfg.AddHostKey(second)
+	for _, mode := range []string{"default", "verified", "wrong-pin"} {
+		match := mode == "verified"
 		server, err := net.Listen("tcp", "127.0.0.1:0")
 		check(t, err)
 		defer server.Close()
@@ -44,8 +52,11 @@ func TestPinnedSSHProbe(t *testing.T) {
 			return (&net.Dialer{}).DialContext(ctx, "tcp", server.Addr().String())
 		}}
 		d := Destination{Address: "192.0.2.1", Port: 22, Login: "dev", Pin: ssh.FingerprintSHA256(signer.PublicKey())}
-		if !match {
+		if mode == "wrong-pin" {
 			d.Pin = "unknown"
+		}
+		if mode != "default" {
+			probe.HostKeyAlgorithm = map[string]string{d.Pin: ssh.KeyAlgoED25519}
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		version, err := probe.Probe(ctx, d, pem.EncodeToMemory(block))

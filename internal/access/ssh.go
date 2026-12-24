@@ -16,7 +16,10 @@ var versionPattern = regexp.MustCompile(`^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$`)
 // SSHProbe runs exactly one read-only operation. The injectable transport
 // allows an in-memory test peer without consulting ssh_config or agent keys.
 type SSHProbe struct {
-	Dial func(context.Context, string) (net.Conn, error)
+	// Algorithms are obtained with trusted enrollment, keyed by the pinned
+	// fingerprint. Never learn a preference from a failed connection.
+	HostKeyAlgorithm map[string]string
+	Dial             func(context.Context, string) (net.Conn, error)
 }
 
 func (p SSHProbe) Probe(ctx context.Context, d Destination, key []byte) (string, error) {
@@ -33,6 +36,14 @@ func (p SSHProbe) Probe(ctx context.Context, d Destination, key []byte) (string,
 		}
 		return nil
 	}}
+	if alg, ok := p.HostKeyAlgorithm[d.Pin]; ok {
+		switch alg {
+		case ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512:
+			cfg.HostKeyAlgorithms = []string{alg}
+		default:
+			return "", ErrDenied
+		}
+	}
 	addr := net.JoinHostPort(d.Address, strconv.Itoa(d.Port))
 	raw, err := p.Dial(ctx, addr)
 	if err != nil {
