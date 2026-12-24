@@ -72,8 +72,9 @@ async function waitFor(fn, message, timeout = 10000) {
   }
 }
 
-// A project and a stopped session with a session bearer, so cards can be
-// owned by a session and updated by it.
+// A project and an open session with a session bearer, so cards can be owned
+// by a session and updated by it. A card of a closed session never reaches
+// the desk.
 function createOwner() {
   const projectName = `${RUN}-project`;
   write(`insert into projects (name, path, type) values (${quote(projectName)}, '/tmp/${RUN}', 'local')`);
@@ -81,7 +82,7 @@ function createOwner() {
   const sessionID = `${RUN}-session`;
   const token = `opst1_${sessionID}.${crypto.randomBytes(24).toString('base64url')}`;
   const hash = crypto.createHash('sha256').update(token).digest('hex');
-  write(`insert into sessions (id, project_id, status, name, mcp_token_hash) values (${quote(sessionID)}, ${projectID}, 'stopped', 'context smoke', ${quote(hash)})`);
+  write(`insert into sessions (id, project_id, status, name, mcp_token_hash) values (${quote(sessionID)}, ${projectID}, 'running', 'context smoke', ${quote(hash)})`);
   return { projectID, sessionID, token };
 }
 

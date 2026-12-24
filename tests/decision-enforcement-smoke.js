@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // Every decision for the person goes through a card, end to end against a
-// running instance. A test project and a stopped test session (with a session
+// running instance. A test project and an open test session (with a session
 // bearer) are written into the instance's database and removed at the end.
 //
 // Checked: an artifact the session publishes with declared questions becomes
@@ -13,8 +13,8 @@
 // artifact updates it too; following the recommendations on the card records
 // the recommended option of each pending question in the artifact and leaves
 // no open card; a page with a "Decisões" section and no declared question is
-// published with the undeclared_decisions warning and makes no card. Runs on
-// desktop and on an emulated phone (touch).
+// refused with undeclared_decisions and is not stored. Runs on desktop and on
+// an emulated phone (touch).
 //
 //   OPENPOET_E2E_URL  instance (default http://localhost:8080)
 //   OPENPOET_E2E_DB   its SQLite database (default ./openpoet.db)
@@ -170,14 +170,13 @@ async function run(profile, owner) {
     assert.equal(artifactCards(artifactID).filter(isOpen).length, 0, 'no card stays open');
     assert.equal(artifactCards(artifactID).length, 1, 'no other card was made');
 
-    // 5. Decisions listed without declared questions: a warning, no card.
+    // 5. Decisions listed without declared questions: refused, nothing stored.
     const loose = await api(page, 'POST', '/api/artifacts', {
       title: `Loose ${MARK}`, html: `<!doctype html><html><body><h1>Report</h1><h2>Decisões pendentes</h2><p>1. Deploy?</p></body></html>`,
     }, owner.token);
-    assert.equal(loose.status, 201, `publish loose: ${loose.text}`);
-    assert.equal(loose.json.undeclared_decisions, 'Decisões pendentes');
-    await new Promise(resolve => setTimeout(resolve, 800));
-    assert.equal(artifactCards(loose.json.id).length, 0, 'no card for undeclared decisions');
+    assert.equal(loose.status, 400, `publish loose: ${loose.text}`);
+    assert.equal(loose.json.code, 'undeclared_decisions');
+    assert.equal(sql(`select id from artifacts where title = ${quote(`Loose ${MARK}`)}`).length, 0, 'the refused artifact is not stored');
 
     assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join('; ')}`);
     console.log(`  ✓ ${profile.name}`);
