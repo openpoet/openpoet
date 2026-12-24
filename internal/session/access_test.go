@@ -5,8 +5,10 @@ import (
 	"openpoet/internal/database"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPrivateLaunch(t *testing.T) {
@@ -23,6 +25,7 @@ func TestPrivateLaunch(t *testing.T) {
 	p := &database.Project{Name: "sample", Path: t.TempDir(), Type: "local", Backend: "claude_code", BackendConfig: "{}"}
 	must(db.CreateProject(ctx, p))
 	const marker = "invented-marker"
+	must(db.CreateProjectMCPServer(ctx, &database.ProjectMCPServer{ProjectID: p.ID, Name: "visible", Command: "invented-public-tool", Args: "[]", Env: "{}", Enabled: true}))
 	must(db.CreateMCPServer(ctx, &database.MCPServer{Name: "old", Command: marker, Args: "[]", Env: "{}", Enabled: true}))
 	must(db.CreateProjectMCPServer(ctx, &database.ProjectMCPServer{ProjectID: p.ID, Name: "sample", Command: "tool", Args: "[]", Env: `{"SAMPLE":"invented-marker"}`, Enabled: true}))
 	_, err = db.Exec("INSERT INTO access_managed_sources VALUES(?,'mcp','old'),(?,'mcp','sample')", p.ID, p.ID)
@@ -43,6 +46,35 @@ func TestPrivateLaunch(t *testing.T) {
 	runner := &LocalRunner{workDir: p.Path}
 	if e := m.startWithLaunchPolicy(ctx, p, runner); e != database.ErrUnsafeConfig || runner.ctx != nil {
 		t.Fatal("stale project configuration reached Start")
+	}
+	if runtime.GOOS == "linux" {
+		// Exercise a real PTY with a disposable stand-in for the CLI. Only
+		// the child sees the launch file before the reader removes it.
+		must(os.Remove(filepath.Join(p.Path, ".mcp.json")))
+		t.Setenv("TMPDIR", t.TempDir())
+		const verify = `test "$1" = --mcp-config && test -f "$2" &&
+			test "$(stat -c %a "$2")" = 600 &&
+			grep -q invented-public-tool "$2"`
+		childArgs := append([]string{"-c", verify, "probe"}, args...)
+		launch, err := NewLocalRunner(p.Path, map[string]string{"OPENPOET_BACKEND_BINARY": "/bin/sh"}, nil, childArgs, &ClaudeCodeBackend{})
+		must(err)
+		op, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		must(m.startWithLaunchPolicy(op, p, launch))
+		defer launch.ptmx.Close()
+		must(launch.Wait())
+		for _, arg := range append(launch.cmd.Args, launch.cmd.Env...) {
+			if strings.Contains(arg, marker) || strings.Contains(arg, cfg) {
+				t.Fatal("protected input or configuration in child arguments or environment")
+			}
+		}
+		path := launch.cmd.Args[len(launch.cmd.Args)-1]
+		if !launch.privateLaunch || launch.PID() <= 0 || path == cfg || filepath.Dir(path) != os.TempDir() {
+			t.Fatal("private runner did not start with an isolated file")
+		}
+		if _, e := os.Stat(path); !os.IsNotExist(e) {
+			t.Fatal("private launch file survived the child")
+		}
 	}
 	sc, root := pipeSFTP(t)
 	must(os.WriteFile(filepath.Join(root, ".openpoet"), nil, 0600))
