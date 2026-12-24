@@ -6,6 +6,7 @@ import (
 )
 
 type AccessRow struct {
+	RevocationReason                                                                                                      string
 	EmergencyActor                                                                                                        string
 	EmergencyAt                                                                                                           int64
 	ID, Owner, Consumer, Client, Service, Operation, Purpose, Delivery, Credential, Host, Target, Account, State, Session string
@@ -31,7 +32,7 @@ func (b *Broker) List(ctx context.Context, owner string, i Identity) ([]AccessRo
  FROM access_grants g
  UNION ALL
  SELECT id,owner,agent,client,service,operation,purpose,delivery,credential,project,created_at,state,session,0,0 FROM access_requests WHERE state IN ('pending','declined'))
- SELECT x.*,a.target,a.id account,t.host,coalesce(n.actor,'') emergencyactor,coalesce(n.at,0) emergencyat
+ SELECT x.*,a.target,a.id account,t.host,coalesce(n.actor,'') emergencyactor,coalesce(n.at,0) emergencyat,coalesce((SELECT reason FROM access_cuts WHERE scope='grant' AND target=x.id AND owner=? ORDER BY seq DESC LIMIT 1),'') revocationreason
  FROM items x LEFT JOIN access_revocations n ON n.grant_id=x.id AND n.owner=? AND n.reason='emergency'
  JOIN access_services s ON s.id=x.service
  JOIN access_accounts a ON a.id=s.account JOIN access_targets t ON t.id=a.target
@@ -43,7 +44,7 @@ func (b *Broker) List(ctx context.Context, owner string, i Identity) ([]AccessRo
  JOIN access_permissions ap ON ap.principal=b.agent AND ap.service=x.service AND ap.operation=x.operation
  JOIN access_permissions cp ON cp.principal=b.client AND cp.service=x.service AND cp.operation=x.operation
  WHERE b.session=? AND b.project=x.project AND b.client=x.client AND b.agent=x.consumer AND b.enabled=1))
- ORDER BY created DESC,x.id`, owner, owner, i.Agent, i.Client, i.Session)
+ ORDER BY created DESC,x.id`, owner, owner, owner, i.Agent, i.Client, i.Session)
 	return rows, err
 }
 

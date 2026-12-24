@@ -217,50 +217,45 @@ func (b *Broker) execute(ctx context.Context, i Identity, a authorization, out *
 // Revoke serializes with reservation. Active operations stay visibly pending
 // until their executor has returned, even when the client has disconnected.
 func (b *Broker) Revoke(ctx context.Context, actor, id string) (int, error) {
-	var pending []string
-	err := b.write(ctx, func(tx *sqlx.Tx) error {
-		var a authorization
-		a.ID = id
-		var revoked sql.NullInt64
-		err := tx.QueryRowContext(ctx, `SELECT g.granted_by,g.client,g.project,g.service,g.operation,g.purpose,g.credential,g.revision,g.revoked_at
+	return b.Cut(ctx, actor, Cut{"grant", id, "requested"})
+}
+
+func (b *Broker) revokeGrant(ctx context.Context, tx *sqlx.Tx, actor, id, code string) error {
+	var a authorization
+	a.ID = id
+	var revoked sql.NullInt64
+	err := tx.QueryRowContext(ctx, `SELECT g.granted_by,g.client,g.project,g.service,g.operation,g.purpose,g.credential,g.revision,g.revoked_at
  FROM access_grants g JOIN access_principals p ON p.id=? AND p.enabled=1
  WHERE g.id=? AND ((p.id=g.granted_by AND p.kind='owner') OR (p.kind='operator' AND EXISTS(
  SELECT 1 FROM access_permissions WHERE principal=p.id AND service=g.service AND operation='emergency.revoke')))`, actor, id).Scan(&a.Owner, &a.Client, &a.Project, &a.Service, &a.Operation, &a.Purpose, &a.Credential, &a.Revision, &revoked)
-		if err != nil {
-			return ErrDenied
-		}
-		if !revoked.Valid {
-			reason := "owner"
-			if actor != a.Owner {
-				reason = "emergency"
-			}
-			now := b.now().Unix()
-			if _, err = tx.ExecContext(ctx, "UPDATE access_grants SET revoked_at=?,revoked_by=?,reason=?,revision=revision+1 WHERE id=?", now, actor, reason, id); err != nil {
-				return ErrUnavailable
-			}
-			if _, err = tx.ExecContext(ctx, "UPDATE access_requests SET state='revoked' WHERE id=?", id); err != nil {
-				return ErrUnavailable
-			}
-			if _, err = tx.ExecContext(ctx, "INSERT INTO access_revocations(grant_id,actor,reason,at,owner) VALUES(?,?,?,?,?)", id, actor, reason, now, a.Owner); err != nil {
-				return ErrUnavailable
-			}
-			if _, err = tx.ExecContext(ctx, "UPDATE access_uses SET state='stopping' WHERE grant_id=? AND state IN ('queued','running')", id); err != nil {
-				return ErrUnavailable
-			}
-			a.Revision++
-			if err = b.audit(ctx, tx, "revoked", Identity{Agent: actor, Client: a.Client}, a, ""); err != nil {
-				return err
-			}
-		}
-		return tx.SelectContext(ctx, &pending, "SELECT id FROM access_uses WHERE grant_id=? AND state='stopping'", id)
-	})
 	if err != nil {
-		return 0, err
+		return ErrDenied
 	}
-	for _, use := range pending {
-		if c, ok := b.active.Load(use); ok {
-			c.(context.CancelFunc)()
+	if !revoked.Valid {
+		reason := "owner"
+		if actor != a.Owner {
+			reason = "emergency"
+		}
+		now := b.now().Unix()
+		if _, err = tx.ExecContext(ctx, "UPDATE access_grants SET revoked_at=?,revoked_by=?,reason=?,revision=revision+1 WHERE id=?", now, actor, reason, id); err != nil {
+			return ErrUnavailable
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE access_requests SET state='revoked' WHERE id=?", id); err != nil {
+			return ErrUnavailable
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT INTO access_revocations(grant_id,actor,reason,at,owner) VALUES(?,?,?,?,?)", id, actor, reason, now, a.Owner); err != nil {
+			return ErrUnavailable
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE access_uses SET state='stopping' WHERE grant_id=? AND state IN ('queued','running')", id); err != nil {
+			return ErrUnavailable
+		}
+		if err := b.recordCut(ctx, tx, actor, a.Owner, Cut{"grant", id, code}); err != nil {
+			return err
+		}
+		a.Revision++
+		if err = b.audit(ctx, tx, "revoked", Identity{Agent: actor, Client: a.Client}, a, ""); err != nil {
+			return err
 		}
 	}
-	return b.recycle(ctx, id)
+	return nil
 }

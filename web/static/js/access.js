@@ -28,6 +28,7 @@
             element('p', 'Credential ' + row.Credential + ' · ' + row.Delivery),
             element('p', 'Session ' + (row.Session || '—') + ' · Last use ' + date(row.LastUse) + ' · Active ' + row.Active)
         );
+        if (row.RevocationReason) article.append(element('p', 'Reason · ' + row.RevocationReason));
         if (row.EmergencyActor) {
             article.append(element('strong', 'Emergency revocation · ' + row.EmergencyActor + ' · ' + date(row.EmergencyAt)));
         }

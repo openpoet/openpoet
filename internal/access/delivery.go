@@ -164,7 +164,7 @@ func (b *Broker) recycle(ctx context.Context, grant string) (int, error) {
 		Version, Revision                                                       int64
 	}
 	if err := b.db.Reader().SelectContext(ctx, &rows, `SELECT u.id,r.destination,u.actor,u.client,u.session,g.credential,g.operation,g.purpose,u.version,u.revision
- FROM access_recycles r JOIN access_uses u ON u.id=r.use_id JOIN access_grants g ON g.id=u.grant_id WHERE g.id=? AND g.revoked_at IS NOT NULL
+ FROM access_recycles r JOIN access_uses u ON u.id=r.use_id JOIN access_grants g ON g.id=u.grant_id WHERE g.id=? AND (g.revoked_at IS NOT NULL OR r.recall=1)
  AND r.discarded_at IS NULL AND u.state NOT IN ('queued','running','stopping')`, grant); err != nil {
 		return 0, ErrUnavailable
 	}
@@ -189,7 +189,7 @@ func (b *Broker) recycle(ctx context.Context, grant string) (int, error) {
 	}
 	var n int
 	if e := b.db.Reader().GetContext(ctx, &n, `SELECT count(*) FROM access_uses u LEFT JOIN access_recycles r ON r.use_id=u.id
- WHERE u.grant_id=? AND (u.state='stopping' OR (r.use_id IS NOT NULL AND r.discarded_at IS NULL))`, grant); e != nil {
+ WHERE u.grant_id=? AND (u.state='stopping' OR (r.use_id IS NOT NULL AND r.discarded_at IS NULL AND (r.recall=1 OR EXISTS(SELECT 1 FROM access_grants WHERE id=u.grant_id AND revoked_at IS NOT NULL))))`, grant); e != nil {
 		return 0, ErrUnavailable
 	}
 	return n, nil

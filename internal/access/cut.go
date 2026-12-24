@@ -1,0 +1,122 @@
+package access
+
+import (
+	"context"
+
+	"github.com/jmoiron/sqlx"
+)
+
+// Cut reasons are enumerated so a caller cannot write arbitrary text to audit.
+type Cut struct{ Scope, Target, Reason string }
+
+func (b *Broker) recordCut(ctx context.Context, tx *sqlx.Tx, actor, owner string, c Cut) error {
+	if _, err := tx.ExecContext(ctx, "INSERT INTO access_cuts(scope,target,reason,owner,actor,at) VALUES(?,?,?,?,?,?)", c.Scope, c.Target, c.Reason, owner, actor, b.now().Unix()); err != nil {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+func (b *Broker) BindDevice(ctx context.Context, owner, session, device string) error {
+	if !valid(owner, session, device) {
+		return ErrDenied
+	}
+	if _, err := b.db.ExecContext(ctx, "INSERT INTO access_device_sessions(device,session,owner) VALUES(?,?,?)", device, session, owner); err != nil {
+		return ErrDenied
+	}
+	return nil
+}
+
+// A device cut affects only sessions on that device. Other cuts retire
+// matching grants atomically, then cancel and reconcile outside SQLite.
+func (b *Broker) Cut(ctx context.Context, actor string, c Cut) (int, error) {
+	if !valid(actor, c.Target) {
+		return 0, ErrDenied
+	}
+	switch c.Reason {
+	case "requested", "security_incident", "retired", "lost_device":
+	default:
+		return 0, ErrDenied
+	}
+	var grants, pending []string
+	err := b.write(ctx, func(tx *sqlx.Tx) error {
+		switch c.Scope {
+		case "grant":
+			grants = []string{c.Target}
+		case "consumer", "credential":
+			field := "consumer"
+			if c.Scope == "credential" {
+				field = "credential"
+			}
+			if tx.SelectContext(ctx, &grants, "SELECT id FROM access_grants WHERE granted_by=? AND "+field+"=?", actor, c.Target) != nil {
+				return ErrUnavailable
+			}
+			if len(grants) == 0 {
+				return ErrDenied
+			}
+			if field == "consumer" {
+				field = "agent"
+			}
+			if _, e := tx.ExecContext(ctx, "UPDATE access_requests SET state='expired' WHERE owner=? AND "+field+"=? AND state='pending'", actor, c.Target); e != nil {
+				return ErrUnavailable
+			}
+		case "device":
+			const sessions = "SELECT session FROM access_device_sessions WHERE device=? AND owner=?"
+			res, e := tx.ExecContext(ctx, "UPDATE access_bindings SET enabled=0 WHERE session IN ("+sessions+") AND EXISTS(SELECT 1 FROM access_principals WHERE id=? AND kind='owner' AND enabled=1)", c.Target, actor, actor)
+			if e != nil {
+				return ErrUnavailable
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return ErrDenied
+			}
+			for _, q := range []string{
+				"UPDATE access_requests SET state='expired' WHERE state='pending' AND session IN (" + sessions + ")",
+				"UPDATE access_uses SET state='stopping' WHERE state IN ('queued','running') AND session IN (" + sessions + ")",
+				"UPDATE access_recycles SET recall=1 WHERE use_id IN (SELECT id FROM access_uses WHERE session IN (" + sessions + "))",
+			} {
+				if _, e = tx.ExecContext(ctx, q, c.Target, actor); e != nil {
+					return ErrUnavailable
+				}
+			}
+			if tx.SelectContext(ctx, &grants, "SELECT DISTINCT grant_id FROM access_uses WHERE session IN ("+sessions+")", c.Target, actor) != nil {
+				return ErrUnavailable
+			}
+		default:
+			return ErrDenied
+		}
+		if c.Scope != "grant" {
+			if e := b.recordCut(ctx, tx, actor, actor, c); e != nil {
+				return e
+			}
+		}
+		for _, id := range grants {
+			if c.Scope != "device" {
+				if e := b.revokeGrant(ctx, tx, actor, id, c.Reason); e != nil {
+					return e
+				}
+			}
+			var ids []string
+			if tx.SelectContext(ctx, &ids, "SELECT id FROM access_uses WHERE grant_id=? AND state='stopping'", id) != nil {
+				return ErrUnavailable
+			}
+			pending = append(pending, ids...)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range pending {
+		if cancel, ok := b.active.Load(id); ok {
+			cancel.(context.CancelFunc)()
+		}
+	}
+	n := 0
+	for _, id := range grants {
+		count, e := b.recycle(ctx, id)
+		if e != nil {
+			return n, e
+		}
+		n += count
+	}
+	return n, nil
+}

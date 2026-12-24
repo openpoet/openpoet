@@ -81,7 +81,7 @@ func (b *Broker) RunMaintenance(ctx context.Context, interval time.Duration, rep
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		var ids []string
-		err := b.db.Reader().SelectContext(ctx, &ids, `SELECT DISTINCT g.id FROM access_grants g JOIN access_uses u ON u.grant_id=g.id JOIN access_recycles r ON r.use_id=u.id WHERE g.revoked_at IS NOT NULL AND r.discarded_at IS NULL`)
+		err := b.db.Reader().SelectContext(ctx, &ids, `SELECT DISTINCT g.id FROM access_grants g JOIN access_uses u ON u.grant_id=g.id JOIN access_recycles r ON r.use_id=u.id WHERE (g.revoked_at IS NOT NULL OR r.recall=1) AND r.discarded_at IS NULL`)
 		if err == nil {
 			for _, id := range ids {
 				op, stop := context.WithTimeout(ctx, 10*time.Second)

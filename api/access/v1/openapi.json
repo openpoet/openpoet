@@ -345,7 +345,18 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
-                "properties": {}
+                "properties": {
+                  "Reason": {
+                    "type": "string",
+                    "enum": [
+                      "requested",
+                      "security_incident",
+                      "retired",
+                      "lost_device"
+                    ]
+                  }
+                },
+                "required": []
               }
             }
           }
@@ -437,6 +448,58 @@
           },
           "403": {
             "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/revocations": {
+      "post": {
+        "description": "Owner-only cut. A device cut blocks its bound sessions. Credential and consumer cuts revoke existing grants.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "Reason": {
+                    "type": "string",
+                    "enum": [
+                      "requested",
+                      "security_incident",
+                      "retired",
+                      "lost_device"
+                    ]
+                  },
+                  "Scope": {
+                    "type": "string",
+                    "enum": [
+                      "grant",
+                      "credential",
+                      "consumer",
+                      "device"
+                    ]
+                  },
+                  "Target": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "Reason",
+                  "Scope",
+                  "Target"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Pending shutdown count"
+          },
+          "403": {
+            "description": "Denied"
           }
         }
       }

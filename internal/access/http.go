@@ -22,7 +22,7 @@ type Provider interface {
 	Challenges(context.Context, string) ([]Challenge, error)
 	History(context.Context, string, int64) ([]Event, error)
 	Decide(context.Context, string, string, bool) error
-	Revoke(context.Context, string, string) (int, error)
+	Cut(context.Context, string, Cut) (int, error)
 }
 
 type Caller struct {
@@ -86,7 +86,7 @@ func NewHandler(p Provider, auth Authenticate) http.Handler {
 			return []string{"emergency.revoke"}, nil
 		}
 		if c.Owner != "" {
-			return []string{"decide", "revoke", "events", "challenges", "inventory"}, nil
+			return []string{"decide", "revoke", "events", "challenges", "inventory", "revocations"}, nil
 		}
 		return []string{"access-requests", "uses"}, nil
 	})
@@ -194,11 +194,23 @@ func NewHandler(p Provider, auth Authenticate) http.Handler {
 		if actor == "" {
 			actor = c.Operator
 		}
-		if actor == "" || !decode(r, &struct{}{}) {
+		var in struct{ Reason string }
+		if actor == "" || !decode(r, &in) || (c.Operator != "" && in.Reason == "") {
 			return nil, ErrDenied
 		}
-		n, err := p.Revoke(r.Context(), actor, r.PathValue("id"))
+		if in.Reason == "" {
+			in.Reason = "requested"
+		}
+		n, err := p.Cut(r.Context(), actor, Cut{"grant", r.PathValue("id"), in.Reason})
 		return struct{ Pending int }{n}, err
+	})
+	route("POST /v1/revocations", func(c Caller, r *http.Request) (any, error) {
+		var cut Cut
+		if c.Owner == "" || !decode(r, &cut) {
+			return nil, ErrDenied
+		}
+		n, e := p.Cut(r.Context(), c.Owner, cut)
+		return struct{ Pending int }{n}, e
 	})
 	return mux
 }
