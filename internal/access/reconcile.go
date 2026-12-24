@@ -102,7 +102,7 @@ func Restore(ctx context.Context, db *database.DB, v Vault, now func() time.Time
 		}
 		// A backup can predate a decision or a disconnected session.
 		for _, q := range []string{
-			"UPDATE access_requests SET state='declined' WHERE state='pending'",
+			"UPDATE access_requests SET state='expired' WHERE state='pending'",
 			"UPDATE access_bindings SET enabled=0",
 			"UPDATE access_renewals SET state='discarded' WHERE state='running'",
 		} {

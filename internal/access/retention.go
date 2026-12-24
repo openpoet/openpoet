@@ -33,7 +33,7 @@ func (b *Broker) Prune(ctx context.Context) error {
 			"DELETE FROM access_uses WHERE id IN (" + oldUses + ")",
 			"DELETE FROM access_events WHERE at<?",
 			"DELETE FROM access_incidents WHERE at<?",
-			"DELETE FROM access_requests WHERE state IN ('approved','revoked') AND created_at<?",
+			"DELETE FROM access_requests WHERE state IN ('approved','revoked','expired') AND created_at<?",
 			"UPDATE access_requests SET session='' WHERE state='declined' AND created_at<?",
 			"DELETE FROM access_auth_challenges WHERE closed_at<?",
 		} {

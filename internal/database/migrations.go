@@ -131,6 +131,7 @@ var migrations = []Migration{
 	{Version: 110, Description: "access import receipts, anonymous totals and reconciliation watermark", Up: migrateV110},
 	{Version: 111, Description: "record recipient discard acknowledgements", Up: migrateV111},
 	{Version: 112, Description: "scope each renewed version to the active grant union", Up: migrateV112},
+	{Version: 113, Description: "expire stale requests without recording a refusal", Up: migrateV113},
 }
 
 // RunMigrations applies all pending migrations to the database.

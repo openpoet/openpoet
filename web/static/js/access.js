@@ -40,6 +40,8 @@
         if (row.State === 'pending') {
             button('Allow until revoked', 'v1/requests/' + id + '/decision', {Approve: true});
             button('Decline', 'v1/requests/' + id + '/decision', {Approve: false});
+        } else if (row.State === 'declined') {
+            button('Reconsider and allow until revoked', 'v1/requests/' + id + '/decision', {Approve: true});
         } else if (row.State === 'approved') {
             button('Revoke', 'v1/grants/' + id + '/revoke', {});
         }

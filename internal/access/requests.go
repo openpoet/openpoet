@@ -77,7 +77,7 @@ func (b *Broker) Request(ctx context.Context, i Identity, r Request) (Decision, 
 func (b *Broker) Decide(ctx context.Context, owner, id string, approve bool) error {
 	return b.write(ctx, func(tx *sqlx.Tx) error {
 		g := Grant{ID: id}
-		err := tx.QueryRowContext(ctx, `SELECT agent,client,project,service,operation,purpose,credential,delivery FROM access_requests WHERE id=? AND owner=? AND state='pending'`, id, owner).Scan(&g.Consumer, &g.Client, &g.Project, &g.Service, &g.Operation, &g.Purpose, &g.Credential, &g.Delivery)
+		err := tx.QueryRowContext(ctx, `SELECT agent,client,project,service,operation,purpose,credential,delivery FROM access_requests WHERE id=? AND owner=? AND (state='pending' OR (state='declined' AND ?=1))`, id, owner, approve).Scan(&g.Consumer, &g.Client, &g.Project, &g.Service, &g.Operation, &g.Purpose, &g.Credential, &g.Delivery)
 		if err != nil {
 			return ErrDenied
 		}
