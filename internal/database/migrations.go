@@ -123,6 +123,8 @@ var migrations = []Migration{
 	{Version: 102, Description: "artifacts: the options a declared question recommends (artifact_questions.recommended_json), so one decision card per artifact can offer to follow the recommendations", Up: migrateV102},
 	{Version: 103, Description: "decision queue: cancel the open cards made from a session prompt that is not the person's decision (a tool or command permission, workspace trust, bypass-permissions, a terminal dialog); only AskUserQuestion and plan approvals stay cards", Up: migrateV103},
 	{Version: 104, Description: "artifacts: what a publisher stated to publish a version whose text seems to leave decisions open (artifact_decision_exemptions)", Up: migrateV104},
+	{Version: 105, Description: "access principals, target inventory and scoped bindings", Up: migrateV105},
+	{Version: 106, Description: "credential references, grants and use history", Up: migrateV106},
 }
 
 // RunMigrations applies all pending migrations to the database.
