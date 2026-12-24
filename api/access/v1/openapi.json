@@ -1,0 +1,356 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Access provider",
+    "version": "1.0.0",
+    "description": "The adapter authenticates caller and validates audience and session binding before dispatch. Broker references never convey authority."
+  },
+  "paths": {
+    "/v1/capabilities": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        }
+      }
+    },
+    "/v1/targets": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        }
+      }
+    },
+    "/v1/incidents": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "Category": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "Category"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/access-requests": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          },
+          "202": {
+            "description": "Awaiting consent"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "Project": {
+                    "type": "integer"
+                  },
+                  "Service": {
+                    "type": "string"
+                  },
+                  "Operation": {
+                    "type": "string"
+                  },
+                  "Purpose": {
+                    "type": "string"
+                  },
+                  "Credential": {
+                    "type": "string"
+                  },
+                  "Delivery": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "Project",
+                  "Service",
+                  "Operation",
+                  "Purpose",
+                  "Credential",
+                  "Delivery"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/requests/{id}": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/requests/{id}/decision": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "Approve": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "Approve"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/uses": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "Project": {
+                    "type": "integer"
+                  },
+                  "Service": {
+                    "type": "string"
+                  },
+                  "Operation": {
+                    "type": "string"
+                  },
+                  "Purpose": {
+                    "type": "string"
+                  },
+                  "GrantID": {
+                    "type": "string"
+                  },
+                  "RequestID": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "Project",
+                  "Service",
+                  "Operation",
+                  "Purpose",
+                  "GrantID",
+                  "RequestID"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/uses/{id}": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/grants": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        }
+      }
+    },
+    "/v1/events": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        },
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
+      }
+    },
+    "/v1/grants/{id}/revoke": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

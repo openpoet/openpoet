@@ -58,23 +58,24 @@ func resolve(ctx context.Context, tx *sqlx.Tx, g Grant) (authorization, error) {
 
 // Grant persists consent, not a reusable bearer. It never retrieves material.
 func (b *Broker) Grant(ctx context.Context, owner string, g Grant) error {
-	return b.write(ctx, func(tx *sqlx.Tx) error {
-		a, err := resolve(ctx, tx, g)
-		if err != nil {
-			return err
-		}
-		if a.Owner != owner || owner == g.Consumer || (g.Delivery != "mediated" && g.Delivery != "isolated") {
-			return ErrDenied
-		}
-		d := a.Destination
-		if _, err = tx.ExecContext(ctx, `INSERT INTO access_grants
+	return b.write(ctx, func(tx *sqlx.Tx) error { return b.grant(ctx, tx, owner, g) })
+}
+func (b *Broker) grant(ctx context.Context, tx *sqlx.Tx, owner string, g Grant) error {
+	a, err := resolve(ctx, tx, g)
+	if err != nil {
+		return err
+	}
+	if a.Owner != owner || owner == g.Consumer || (g.Delivery != "mediated" && g.Delivery != "isolated") {
+		return ErrDenied
+	}
+	d := a.Destination
+	if _, err = tx.ExecContext(ctx, `INSERT INTO access_grants
  (id,credential,granted_by,consumer,client,project,service,operation,purpose,executor,executor_revision,target_key,delivery,issued_at)
  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, g.ID, g.Credential, owner, g.Consumer, g.Client, g.Project, g.Service, g.Operation, g.Purpose, d.Executor, d.Revision, d.Pin, g.Delivery, b.now().Unix()); err != nil {
-			return ErrConflict
-		}
-		a.Revision = 1
-		return b.audit(ctx, tx, "granted", Identity{Agent: owner, Client: g.Client}, a, "")
-	})
+		return ErrConflict
+	}
+	a.Revision = 1
+	return b.audit(ctx, tx, "granted", Identity{Agent: owner, Client: g.Client}, a, "")
 }
 
 func (b *Broker) authorize(ctx context.Context, tx *sqlx.Tx, i Identity, id string, s Scope) (authorization, error) {

@@ -1,0 +1,93 @@
+package access
+
+import (
+	"context"
+	"github.com/jmoiron/sqlx"
+)
+
+type AccessRow struct {
+	ID, Owner, Consumer, Client, Service, Operation, Purpose, Delivery, Credential, Host, Target, Account, State, Session string
+	Project, Created, LastUse, Active                                                                                     int64
+}
+type Event struct {
+	Seq, At, Project, Revision, Version                                                          int64
+	Kind, Actor, Client, Session, Service, Host, Target, Account, Operation, Purpose, Credential string
+	GrantID                                                                                      string `db:"grant_id"`
+	UseID                                                                                        string `db:"use_id"`
+}
+
+// List shows requests and grants to the owner. A client can only see its
+// bound agent's rows. Neither list includes private vault handles.
+func (b *Broker) List(ctx context.Context, owner string, i Identity) ([]AccessRow, error) {
+	rows := []AccessRow{}
+	err := b.db.Reader().SelectContext(ctx, &rows, `WITH items AS (
+ SELECT g.id,g.granted_by owner,g.consumer,g.client,g.service,g.operation,g.purpose,g.delivery,g.credential,g.project,g.issued_at created,
+ CASE WHEN g.revoked_at IS NULL THEN 'approved' WHEN EXISTS(SELECT 1 FROM access_uses WHERE grant_id=g.id AND state='stopping') THEN 'stopping' ELSE 'revoked' END state,
+ coalesce((SELECT session FROM access_uses WHERE grant_id=g.id ORDER BY rowid DESC LIMIT 1),'') session,
+ coalesce((SELECT max(started_at) FROM access_uses WHERE grant_id=g.id),0) lastuse,
+ (SELECT count(*) FROM access_uses WHERE grant_id=g.id AND state IN ('queued','running','stopping')) active
+ FROM access_grants g
+ UNION ALL
+ SELECT id,owner,agent,client,service,operation,purpose,delivery,credential,project,created_at,state,session,0,0 FROM access_requests WHERE state IN ('pending','declined'))
+ SELECT x.*,a.target,a.id account,t.host FROM items x JOIN access_services s ON s.id=x.service
+ JOIN access_accounts a ON a.id=s.account JOIN access_targets t ON t.id=a.target
+ JOIN access_principals p ON p.id=x.owner AND p.kind='owner' AND p.enabled=1
+ WHERE x.owner=? OR (x.consumer=? AND x.client=? AND EXISTS(SELECT 1 FROM access_bindings b
+ JOIN access_principals agent ON agent.id=b.agent AND agent.enabled=1
+ JOIN access_principals client ON client.id=b.client AND client.enabled=1
+ JOIN access_principals session ON session.id=b.session AND session.enabled=1
+ JOIN access_permissions ap ON ap.principal=b.agent AND ap.service=x.service AND ap.operation=x.operation
+ JOIN access_permissions cp ON cp.principal=b.client AND cp.service=x.service AND cp.operation=x.operation
+ WHERE b.session=? AND b.project=x.project AND b.client=x.client AND b.agent=x.consumer AND b.enabled=1))
+ ORDER BY created DESC,id`, owner, i.Agent, i.Client, i.Session)
+	return rows, err
+}
+
+func (b *Broker) History(ctx context.Context, owner string, after int64) ([]Event, error) {
+	events := []Event{}
+	err := b.db.Reader().SelectContext(ctx, &events, `SELECT e.seq,e.at,e.kind,e.actor,e.client,e.session,e.project,e.service,e.host,e.target,e.account,e.operation,e.purpose,e.grant_id,e.revision,e.credential,e.version,e.use_id
+ FROM access_events e JOIN access_services s ON s.id=e.service AND s.project=e.project
+ JOIN access_accounts a ON a.id=s.account JOIN access_targets t ON t.id=a.target
+ JOIN access_hosts h ON h.id=t.host JOIN access_principals p ON p.id=h.owner
+ WHERE p.id=? AND p.enabled=1 AND p.kind='owner' AND e.seq>? ORDER BY e.seq LIMIT 100`, owner, after)
+	return events, err
+}
+
+func (b *Broker) Receipt(ctx context.Context, i Identity, id string) (Receipt, error) {
+	var r Receipt
+	err := b.write(ctx, func(tx *sqlx.Tx) error {
+		var s Scope
+		var grant string
+		err := tx.QueryRowContext(ctx, `SELECT u.id,u.state,coalesce(r.result,''),g.id,g.project,g.service,g.operation,g.purpose
+ FROM access_uses u JOIN access_grants g ON g.id=u.grant_id LEFT JOIN access_receipts r ON r.use_id=u.id
+ WHERE u.id=? AND u.actor=? AND u.client=? AND u.session=?`, id, i.Agent, i.Client, i.Session).Scan(&r.ID, &r.State, &r.Result, &grant, &s.Project, &s.Service, &s.Operation, &s.Purpose)
+		if err != nil {
+			return ErrDenied
+		}
+		_, err = b.authorize(ctx, tx, i, grant, s)
+		return err
+	})
+	if err != nil {
+		return Receipt{}, err
+	}
+	return r, nil
+}
+
+type Capability struct {
+	Project                    int64
+	Service, Target, Operation string
+}
+
+func (b *Broker) Targets(ctx context.Context, i Identity) ([]Capability, error) {
+	rows := []Capability{}
+	err := b.db.Reader().SelectContext(ctx, &rows, `SELECT s.project,s.id service,a.target,x.operation
+ FROM access_bindings b JOIN access_principals p ON p.id=b.session AND p.kind='session' AND p.enabled=1
+ JOIN access_principals agent ON agent.id=b.agent AND agent.kind='agent' AND agent.enabled=1
+ JOIN access_principals client ON client.id=b.client AND client.kind='client' AND client.enabled=1
+ JOIN access_services s ON s.project=b.project JOIN access_accounts a ON a.id=s.account
+ JOIN access_targets t ON t.id=a.target AND t.enabled=1
+ JOIN access_permissions x ON x.principal=agent.id AND x.service=s.id
+ JOIN access_permissions y ON y.principal=client.id AND y.service=s.id AND y.operation=x.operation
+ WHERE b.agent=? AND b.client=? AND b.session=? AND b.enabled=1 ORDER BY s.id,x.operation`, i.Agent, i.Client, i.Session)
+	return rows, err
+}

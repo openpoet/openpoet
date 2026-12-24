@@ -125,6 +125,7 @@ var migrations = []Migration{
 	{Version: 104, Description: "artifacts: what a publisher stated to publish a version whose text seems to leave decisions open (artifact_decision_exemptions)", Up: migrateV104},
 	{Version: 105, Description: "access principals, target inventory and scoped bindings", Up: migrateV105},
 	{Version: 106, Description: "credential references, grants and use history", Up: migrateV106},
+	{Version: 107, Description: "access requests, uses, receipts, revocations and incident notices", Up: migrateV107},
 }
 
 // RunMigrations applies all pending migrations to the database.

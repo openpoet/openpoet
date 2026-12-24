@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -29,9 +30,11 @@ type Grant struct {
 	ID, Credential, Consumer, Client, Delivery string
 }
 type Broker struct {
-	db    *database.DB
-	vault Vault
-	now   func() time.Time
+	active   sync.Map // use ID -> cancellation function
+	executor Executor
+	db       *database.DB
+	vault    Vault
+	now      func() time.Time
 }
 
 func New(db *database.DB, vault Vault, now func() time.Time) *Broker {
