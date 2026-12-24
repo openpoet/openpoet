@@ -36,8 +36,8 @@ func check(t *testing.T, err error) {
 func TestOff(t *testing.T) {
 	t.Setenv("OPENPOET_ACCESS_DEV", "1")
 	t.Setenv("OPENPOET_ACCESS_MODE", "secret-manager")
-	// NewLab is the only way to construct or consult a vault in this command.
-	open := func(context.Context) (*access.Lab, error) {
+	// newPilot is the only way to construct or consult a vault in this command.
+	open := func(context.Context) (*pilot, error) {
 		t.Fatal("opened database or vault")
 		return nil, access.ErrDenied
 	}
@@ -62,7 +62,7 @@ func TestMain(m *testing.M) {
 func child(t *testing.T, args ...string) (*exec.Cmd, string) {
 	t.Helper()
 	tmp := t.TempDir()
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Second)
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, os.Args[0], args...)
 	cmd.Dir = tmp
@@ -99,7 +99,7 @@ func TestPeerDevice(t *testing.T) {
 }
 
 func TestAccessProcess(t *testing.T) {
-	cmd, tmp := child(t, "-lab")
+	cmd, tmp := child(t, "-lab", "-rehearse")
 	in, err := cmd.StdinPipe()
 	check(t, err)
 	out, err := cmd.StdoutPipe()
@@ -228,8 +228,14 @@ func TestAccessProcess(t *testing.T) {
 	}
 	var r access.Receipt
 	call("worker", "uses", use, 200, &r)
-	if r.State != "completed" || r.Result != "0.0.1" {
+	if r.State != "completed" || r.Result != "1.0.3" {
 		t.Fatal("missing synthetic result")
+	}
+	var same access.Receipt
+	clients["worker"].CloseIdleConnections()
+	call("worker", "uses", use, 200, &same)
+	if r != same {
+		t.Fatal("reconnect repeated dispatch")
 	}
 	call("other", "uses", use, 403, nil)
 
@@ -252,4 +258,10 @@ func TestAccessProcess(t *testing.T) {
 	call("owner", "grants/"+d.ID+"/revoke", struct{}{}, 200, nil)
 	use.RequestID = "retired"
 	call("replacement", "uses", use, 403, nil)
+	check(t, in.Close())
+	var got report
+	check(t, dec.Decode(&got))
+	if got != (report{Reads: 3, Commands: 3, Revoked: 1, GrantCuts: 1, DeviceCuts: 1, Intents: 3}) {
+		t.Fatalf("unexpected rehearsal counts %+v", got)
+	}
 }

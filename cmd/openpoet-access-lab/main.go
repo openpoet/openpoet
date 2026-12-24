@@ -37,16 +37,17 @@ type ready struct {
 }
 
 func main() {
-	if run(os.Args[1:], os.Stdin, os.Stdout, access.NewLab, net.Listen) != nil {
+	if run(os.Args[1:], os.Stdin, os.Stdout, newPilot, net.Listen) != nil {
 		os.Exit(1)
 	}
 }
 
-func run(args []string, in io.Reader, out io.Writer, open func(context.Context) (*access.Lab, error), listen func(string, string) (net.Listener, error)) error {
+func run(args []string, in io.Reader, out io.Writer, open func(context.Context) (*pilot, error), listen func(string, string) (net.Listener, error)) error {
 	if len(args) == 0 {
 		return nil
 	}
-	if len(args) != 1 || args[0] != "-lab" {
+	rehearse := len(args) == 2 && args[1] == "-rehearse"
+	if args[0] != "-lab" || (len(args) != 1 && !rehearse) {
 		return access.ErrDenied
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -87,7 +88,7 @@ func run(args []string, in io.Reader, out io.Writer, open func(context.Context) 
 		Certificates: []tls.Certificate{{Certificate: [][]byte{cfg.Server}, PrivateKey: key}},
 	}
 	var registry sync.Map
-	if err := register(ctx, lab, cfg.Peers, &registry); err != nil {
+	if err := register(ctx, lab.Lab, cfg.Peers, &registry); err != nil {
 		return err
 	}
 	auth := access.VerifiedClients(func(id [32]byte) (access.Caller, bool) {
@@ -98,7 +99,7 @@ func run(args []string, in io.Reader, out io.Writer, open func(context.Context) 
 		return entry.(access.Caller), true
 	})
 	srv := &http.Server{
-		Handler: access.NewHandler(lab.Broker, auth), ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second,
+		Handler: access.NewHandler(lab, auth), ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second,
 		IdleTimeout: 30 * time.Second, ErrorLog: log.New(io.Discard, "", 0),
 	}
 	ln, err := listen("tcp4", "127.0.0.1:0")
@@ -125,6 +126,18 @@ func run(args []string, in io.Reader, out io.Writer, open func(context.Context) 
 		var id [32]byte
 		err := dec.Decode(&id)
 		if err == io.EOF {
+			if !rehearse {
+				return nil
+			}
+			offline, stop := context.WithTimeout(ctx, 15*time.Second)
+			defer stop()
+			if srv.Shutdown(offline) != nil {
+				return access.ErrUnavailable
+			}
+			result, e := lab.rehearse(offline)
+			if e != nil || enc.Encode(result) != nil {
+				return access.ErrUnavailable
+			}
 			return nil
 		}
 		if err != nil {
