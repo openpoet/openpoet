@@ -83,6 +83,15 @@ func VerifyAccessEvents(ctx context.Context, tx *sqlx.Tx) error {
 	}
 	defer rows.Close()
 	var seq int64
+	type jump struct {
+		Before int64
+		End    int64
+		Seal   string
+	}
+	var links []jump
+	if err := tx.SelectContext(ctx, &links, "SELECT before_seq AS [before],end_seq AS [end],end_seal AS seal FROM access_chain_links ORDER BY before_seq"); err != nil {
+		return err
+	}
 	for rows.Next() {
 		var payload, current string
 		if err = rows.Scan(&seq, &payload, &current); err != nil {
@@ -92,11 +101,15 @@ func VerifyAccessEvents(ctx context.Context, tx *sqlx.Tx) error {
 			return errBrokenChain
 		}
 		previous = current
+		if len(links) > 0 && links[0].Before == seq {
+			previous, seq = links[0].Seal, links[0].End
+			links = links[1:]
+		}
 	}
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	if previous != tip || (seq != 0 && seq != last) {
+	if len(links) != 0 || previous != tip || (seq != 0 && seq != last) {
 		return errBrokenChain
 	}
 	return nil

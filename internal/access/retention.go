@@ -29,8 +29,8 @@ func (b *Broker) Prune(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE access_retention_checkpoints SET watermark=max(watermark,coalesce((SELECT max(seq) FROM access_events),0)),pruned_before=? WHERE id=1`, cutoff); err != nil {
 			return ErrUnavailable
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE access_chain SET anchor=coalesce((SELECT seal FROM access_events WHERE at<? ORDER BY seq DESC LIMIT 1),anchor) WHERE id=1`, cutoff); err != nil {
-			return ErrUnavailable
+		if err := bridgeExpired(ctx, tx, cutoff); err != nil {
+			return err
 		}
 		const oldUses = "SELECT id FROM access_uses WHERE started_at<? AND state NOT IN ('queued','running','stopping')"
 		for _, q := range []string{
@@ -116,4 +116,39 @@ func (b *Broker) RunMaintenance(ctx context.Context, interval time.Duration, rep
 		case <-ticker.C:
 		}
 	}
+}
+
+// Preserve only the digest at the end of each expired sequence range.
+// Event timestamps may move backwards. Never delete a surviving event
+// merely to make the older ones a prefix of the chain.
+func bridgeExpired(ctx context.Context, tx *sqlx.Tx, cutoff int64) error {
+	type boundary struct {
+		Seq, Prior, End int64
+		Seal            string
+	}
+	var list []boundary
+	if err := tx.SelectContext(ctx, &list, `SELECT e.seq,coalesce((SELECT max(seq) FROM access_events WHERE seq<e.seq),0) prior,coalesce(l.end_seq,e.seq) AS [end],coalesce(l.end_seal,e.seal) seal
+ FROM access_events e LEFT JOIN access_chain_links l ON l.before_seq=e.seq WHERE e.at<? ORDER BY e.seq`, cutoff); err != nil {
+		return err
+	}
+	for i := 0; i < len(list); {
+		first := list[i].Prior
+		j := i
+		for j+1 < len(list) && list[j+1].Prior == list[j].Seq {
+			j++
+		}
+		last := list[j]
+		if _, err := tx.ExecContext(ctx, "DELETE FROM access_chain_links WHERE before_seq BETWEEN ? AND ?", first, last.Seq); err != nil {
+			return err
+		}
+		if first == 0 {
+			if _, err := tx.ExecContext(ctx, "UPDATE access_chain SET anchor=?", last.Seal); err != nil {
+				return err
+			}
+		} else if _, err := tx.ExecContext(ctx, "INSERT INTO access_chain_links VALUES(?,?,?)", first, last.End, last.Seal); err != nil {
+			return err
+		}
+		i = j + 1
+	}
+	return nil
 }

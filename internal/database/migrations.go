@@ -143,6 +143,7 @@ var migrations = []Migration{
 	{Version: 122, Description: "prevent reactivation of cut device sessions", Up: migrateV122},
 	{Version: 123, Description: "quarantine altered audit rows without blocking recall", Up: migrateV123},
 	{Version: 124, Description: "detach minimal recall state from expiring usage records", Up: migrateV124},
+	{Version: 125, Description: "retain chain boundaries across noncontiguous event expiry", Up: migrateV125},
 }
 
 // RunMigrations applies all pending migrations to the database.
