@@ -150,7 +150,7 @@ func (b *Broker) refreshClaim(ctx context.Context, i Identity, c claim) error {
 	var reason string
 	var err error
 	v, writable := b.vault.(WritableVault)
-	if c.uncertain || c.tries > 4 {
+	if c.uncertain {
 		reason = "recovery_required"
 	} else if !c.spec.automatic() {
 		reason = "interactive"
@@ -164,7 +164,7 @@ func (b *Broker) refreshClaim(ctx context.Context, i Identity, c claim) error {
 			r, err = b.refresh.Refresh(ctx, spec)
 			defer clear(r.Material)
 			switch {
-			case err != nil && !b.singleUse() && !errors.Is(err, ErrInvalidGrant) && !errors.Is(err, ErrInteraction) && !errors.Is(err, ErrDenied) && c.tries < 4:
+			case err != nil && !b.singleUse() && !errors.Is(err, ErrInvalidGrant) && !errors.Is(err, ErrInteraction) && !errors.Is(err, ErrDenied):
 				reason = "retry"
 			case errors.Is(err, ErrInvalidGrant):
 				reason = "invalid_grant"
@@ -210,15 +210,21 @@ func (b *Broker) refreshClaim(ctx context.Context, i Identity, c claim) error {
 		var expiry any
 		switch {
 		case e != ErrRenew || current != a || ctx.Err() != nil || lease <= now:
-			state, next, outcome = "discarded", now+(1<<min(c.tries, 6)), ErrDenied
+			state, next, outcome = "discarded", now+(1<<min(c.tries, 10)), ErrDenied
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+				c.tries--
+			}
 			if b.singleUse() && current.Version == a.Version {
 				state = "challenge"
 				if _, e = tx.ExecContext(finish, `INSERT INTO access_auth_challenges(id,credential,version,reason,opened_at) VALUES(?,?,?,'rotation_uncertain',?) ON CONFLICT DO NOTHING`, uuid.NewString(), a.Credential, a.Version, now); e != nil {
 					return ErrUnavailable
 				}
 			}
+		case reason == "retry" && errors.Is(err, context.Canceled):
+			state, next, outcome = "discarded", now+2, ErrUnavailable
+			c.tries--
 		case reason == "retry":
-			state, next, outcome = "retry", now+(1<<min(c.tries, 6)), ErrUnavailable
+			state, next, outcome = "retry", now+(1<<min(c.tries, 10)), ErrUnavailable
 		case reason != "":
 			state, outcome = "challenge", ErrRenew
 			_, e = tx.ExecContext(finish, `INSERT INTO access_auth_challenges(id,credential,version,reason,opened_at) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`, uuid.NewString(), a.Credential, a.Version, reason, now)
@@ -245,7 +251,7 @@ func (b *Broker) refreshClaim(ctx context.Context, i Identity, c claim) error {
 			}
 			expiry = r.ExpiresAt
 		}
-		if _, e = tx.ExecContext(finish, "UPDATE access_renewals SET state=?,next_at=?,expires_at=? WHERE attempt=?", state, next, expiry, c.attempt); e != nil {
+		if _, e = tx.ExecContext(finish, "UPDATE access_renewals SET state=?,next_at=?,expires_at=?,tries=? WHERE attempt=?", state, next, expiry, c.tries, c.attempt); e != nil {
 			return ErrUnavailable
 		}
 		if outcome == nil {
