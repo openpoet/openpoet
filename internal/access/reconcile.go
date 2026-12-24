@@ -100,28 +100,15 @@ func Restore(ctx context.Context, db *database.DB, v Vault, now func() time.Time
 				}
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO access_events(seq,at,kind,actor,client,session,project,service,host,target,account,operation,purpose,grant_id,revision,credential,version,use_id)
- SELECT (SELECT max(watermark,coalesce((SELECT max(seq) FROM access_events),0)) FROM access_retention_checkpoints WHERE id=1) + row_number() OVER(ORDER BY u.id),
- ?, 'indeterminate',u.actor,u.client,u.session,g.project,g.service,t.host,t.id,a.id,g.operation,g.purpose,g.id,u.revision,g.credential,u.version,u.id
- FROM access_uses u JOIN access_grants g ON g.id=u.grant_id JOIN access_services s ON s.id=g.service
- JOIN access_accounts a ON s.account=a.id JOIN access_targets t ON t.id=a.target
- WHERE u.state IN ('queued','running','stopping')`, b.now().Unix()); err != nil {
-			return ErrUnavailable
-		}
 		// A backup can predate a decision or a disconnected session.
 		for _, q := range []string{
 			"UPDATE access_requests SET state='declined' WHERE state='pending'",
 			"UPDATE access_bindings SET enabled=0",
 			"UPDATE access_renewals SET state='discarded' WHERE state='running'",
-			"UPDATE access_uses SET state='indeterminate' WHERE state IN ('queued','running','stopping')",
 		} {
 			if _, err := tx.ExecContext(ctx, q); err != nil {
 				return ErrUnavailable
 			}
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO access_receipts(use_id,finished_at,result) SELECT id,?,''
- FROM access_uses WHERE state='indeterminate'`, b.now().Unix()); err != nil {
-			return ErrUnavailable
 		}
 		return nil
 	})
@@ -132,4 +119,28 @@ func Restore(ctx context.Context, db *database.DB, v Vault, now func() time.Time
 		return nil, e
 	}
 	return b, nil
+}
+
+// A broker is the exclusive dispatcher for its database. Reopening a
+// database is distinct from restoring a backup: live bindings survive.
+func (b *Broker) recoverInterrupted(ctx context.Context) error {
+	return b.write(ctx, func(tx *sqlx.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO access_events(seq,at,kind,actor,client,session,project,service,host,target,account,operation,purpose,grant_id,revision,credential,version,use_id)
+ SELECT (SELECT max(watermark,coalesce((SELECT max(seq) FROM access_events),0)) FROM access_retention_checkpoints WHERE id=1) + row_number() OVER(ORDER BY u.id),
+ ?, 'indeterminate',u.actor,u.client,u.session,g.project,g.service,t.host,t.id,a.id,g.operation,g.purpose,g.id,u.revision,g.credential,u.version,u.id
+ FROM access_uses u JOIN access_grants g ON g.id=u.grant_id JOIN access_services s ON s.id=g.service
+ JOIN access_accounts a ON s.account=a.id JOIN access_targets t ON t.id=a.target
+ WHERE u.state IN ('queued','running','stopping')`, b.now().Unix()); err != nil {
+			return ErrUnavailable
+		}
+
+		if _, err := tx.ExecContext(ctx, "UPDATE access_uses SET state='indeterminate' WHERE state IN ('queued','running','stopping')"); err != nil {
+			return ErrUnavailable
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO access_receipts(use_id,finished_at,result) SELECT id,?,''
+ FROM access_uses WHERE state='indeterminate'`, b.now().Unix()); err != nil {
+			return ErrUnavailable
+		}
+		return nil
+	})
 }

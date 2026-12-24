@@ -30,21 +30,24 @@ type Grant struct {
 	ID, Credential, Consumer, Client, Delivery string
 }
 type Broker struct {
-	guard    CutoverGuard
-	active   sync.Map // use ID -> cancellation function
-	executor Executor
-	receiver Receiver
-	refresh  Refresher
-	db       *database.DB
-	vault    Vault
-	now      func() time.Time
+	startupErr error
+	guard      CutoverGuard
+	active     sync.Map // use ID -> cancellation function
+	executor   Executor
+	receiver   Receiver
+	refresh    Refresher
+	db         *database.DB
+	vault      Vault
+	now        func() time.Time
 }
 
 func New(db *database.DB, vault Vault, now func() time.Time) *Broker {
 	if now == nil {
 		now = time.Now
 	}
-	return &Broker{db: db, vault: vault, now: now}
+	b := &Broker{db: db, vault: vault, now: now}
+	b.startupErr = b.recoverInterrupted(context.Background())
+	return b
 }
 
 var label = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,95}$`)
@@ -60,6 +63,9 @@ func valid(values ...string) bool {
 func (s Scope) valid() bool    { return s.Project > 0 && valid(s.Service, s.Operation, s.Purpose) }
 func (i Identity) valid() bool { return valid(i.Agent, i.Client, i.Session) }
 func (b *Broker) write(ctx context.Context, f func(*sqlx.Tx) error) error {
+	if b.startupErr != nil {
+		return ErrUnavailable
+	}
 	tx, err := b.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return ErrUnavailable

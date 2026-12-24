@@ -41,10 +41,17 @@ func TestUseAfterRestart(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()
 	u := f.pilot(t)
+	_, err := f.db.Exec("INSERT INTO access_uses VALUES('interrupted',?,'worker','bridge','first','other',1,1,?,'running')", u.GrantID, f.clock.Unix())
+	check(t, err)
 	check(t, f.db.Close())
 	db, err := database.New(f.path)
 	check(t, err)
 	f.Broker = New(db, f.mem, func() time.Time { return f.clock })
+	lost, e := f.Receipt(ctx, f.id, "interrupted")
+	check(t, e)
+	if lost.State != "indeterminate" {
+		t.Fatal("missing restart reconciliation")
+	}
 	var n atomic.Int32
 	f.executor = probeFunc(func(context.Context, Destination, []byte) (string, error) { n.Add(1); return "1.2.3", nil })
 	var wg sync.WaitGroup
@@ -78,7 +85,7 @@ func TestUseAfterRestart(t *testing.T) {
 	}
 	events, err := f.History(ctx, "owner", 0)
 	check(t, err)
-	if len(events) != 8 {
+	if len(events) != 9 {
 		t.Fatalf("events %d", len(events))
 	}
 }
