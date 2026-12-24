@@ -219,6 +219,17 @@ func openArtifactCard(t *testing.T, api *API) application.DecisionCardView {
 	return open[0]
 }
 
+// waitForArtifactCard waits for the card a publication makes in the
+// background. Creating it is the last thing that work does.
+func waitForArtifactCard(t *testing.T, api *API) application.DecisionCardView {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && len(sessionCards(t, api, "sess-enf", "queued", "on_desk")) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	return openArtifactCard(t, api)
+}
+
 func TestArtifactQuestionsBecomeOneCardPerArtifact(t *testing.T) {
 	api, project := decisionEnforcementFixture(t)
 	ctx := context.Background()
@@ -738,12 +749,20 @@ func TestAnsweredLegacyQuestionCardIsNotAskedAgain(t *testing.T) {
 	decisions := services.Collaboration.Decisions
 	artifact := publishArtifact(t, api, project.ID, "Go or not", artifactPage(artifactQ1))
 	pid := project.ID
+	system := application.ActionAuthorization{Actor: application.Actor{Type: "system", ID: "artifact-question-monitor"}}
+	// Publishing makes the artifact's card in the background. Let that end and
+	// drop its card first: it must not merge the legacy card made below, nor
+	// ask the question next to it.
+	current := waitForArtifactCard(t, api)
+	if err := decisions.CancelOpenByKey(ctx, current.Owner, current.DedupeKey, "test", system); err != nil {
+		t.Fatal(err)
+	}
 	created, err := decisions.Create(ctx, application.CreateDecisionCommand{
 		Owner: application.DecisionOwner{Type: application.DecisionOwnerSession, ID: "sess-enf"}, ProjectID: &pid,
 		Question: "Ship it today?", Context: "Pergunta Q1 do Artifact «Go or not». Você também pode responder no próprio Artifact.",
 		Kind: "choice", Options: []application.DecisionOptionInput{{ID: "y", Label: "Yes"}, {ID: "n", Label: "No"}},
 		ArtifactID: artifact.ID, Urgency: "today", Effort: "medium", Source: decisionArtifactSource,
-		DedupeKey: decisionArtifactKey(artifact.ID) + ":Q1", Authorization: application.ActionAuthorization{Actor: application.Actor{Type: "system", ID: "artifact-question-monitor"}},
+		DedupeKey: decisionArtifactKey(artifact.ID) + ":Q1", Authorization: system,
 	})
 	if err != nil {
 		t.Fatal(err)
