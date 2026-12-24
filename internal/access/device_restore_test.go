@@ -10,8 +10,6 @@ func TestDeviceCutRestored(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()
 	f.pilot(t)
-	check(t, f.Enroll(ctx, Enrollment{Principals: []Principal{{"laptop", "device", "example.com", "test-device"}}}))
-	check(t, f.BindDevice(ctx, "owner", "first", "laptop"))
 	path := filepath.Join(t.TempDir(), "backup.db")
 	_, e := f.db.Exec("VACUUM INTO ?", path)
 	check(t, e)
@@ -40,5 +38,6 @@ func TestDeviceCutRestored(t *testing.T) {
 	if !seen(b) {
 		t.Error("cut missing on restore")
 	}
-	expect(t, b.BindDevice(ctx, "owner", "second", "laptop"), ErrDenied)
+	check(t, b.Enroll(ctx, Enrollment{Principals: []Principal{{"third", "session", "example.com", "third"}}, Bindings: []Binding{{Identity{"worker", "bridge", "third"}, f.g.Project}}}))
+	expect(t, b.BindDevice(ctx, "owner", "third", "laptop"), ErrDenied)
 }

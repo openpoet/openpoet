@@ -92,7 +92,7 @@ func (b *Broker) authorize(ctx context.Context, tx *sqlx.Tx, i Identity, id stri
 	}
 	var executor, revision, pin, owner string
 	err := tx.QueryRowContext(ctx, `SELECT g.credential,g.delivery,g.revision,g.executor,g.executor_revision,g.target_key,g.granted_by
- FROM access_grants g JOIN access_bindings b ON b.agent=g.consumer AND b.client=g.client AND b.project=g.project AND b.enabled=1
+ FROM access_grants g JOIN `+deviceBindings+` b ON b.device_owner=g.granted_by AND b.agent=g.consumer AND b.client=g.client AND b.project=g.project AND b.enabled=1
  JOIN access_principals session ON session.id=b.session AND session.kind='session' AND session.enabled=1
  WHERE g.id=? AND g.revoked_at IS NULL AND g.consumer=? AND g.client=? AND b.session=? AND g.project=? AND g.service=? AND g.operation=? AND g.purpose=?`,
 		id, i.Agent, i.Client, i.Session, s.Project, s.Service, s.Operation, s.Purpose).Scan(&a.Credential, &a.Delivery, &a.Revision, &executor, &revision, &pin, &owner)

@@ -37,13 +37,13 @@ func (b *Broker) List(ctx context.Context, owner string, i Identity) ([]AccessRo
  JOIN access_services s ON s.id=x.service
  JOIN access_accounts a ON a.id=s.account JOIN access_targets t ON t.id=a.target
  JOIN access_principals p ON p.id=x.owner AND p.kind='owner' AND p.enabled=1
- WHERE x.owner=? OR (x.consumer=? AND x.client=? AND EXISTS(SELECT 1 FROM access_bindings b
+ WHERE x.owner=? OR (x.consumer=? AND x.client=? AND EXISTS(SELECT 1 FROM `+deviceBindings+` b
  JOIN access_principals agent ON agent.id=b.agent AND agent.enabled=1
  JOIN access_principals client ON client.id=b.client AND client.enabled=1
  JOIN access_principals session ON session.id=b.session AND session.enabled=1
  JOIN access_permissions ap ON ap.principal=b.agent AND ap.service=x.service AND ap.operation=x.operation
  JOIN access_permissions cp ON cp.principal=b.client AND cp.service=x.service AND cp.operation=x.operation
- WHERE b.session=? AND b.project=x.project AND b.client=x.client AND b.agent=x.consumer AND b.enabled=1))
+ WHERE b.device_owner=x.owner AND b.session=? AND b.project=x.project AND b.client=x.client AND b.agent=x.consumer AND b.enabled=1))
  ORDER BY created DESC,x.id`, owner, owner, owner, i.Agent, i.Client, i.Session)
 	return rows, err
 }
@@ -94,13 +94,13 @@ type Capability struct {
 func (b *Broker) Targets(ctx context.Context, i Identity) ([]Capability, error) {
 	rows := []Capability{}
 	err := b.db.Reader().SelectContext(ctx, &rows, `SELECT s.project,s.id service,a.target,x.operation
- FROM access_bindings b JOIN access_principals p ON p.id=b.session AND p.kind='session' AND p.enabled=1
+ FROM `+deviceBindings+` b JOIN access_principals p ON p.id=b.session AND p.kind='session' AND p.enabled=1
  JOIN access_principals agent ON agent.id=b.agent AND agent.kind='agent' AND agent.enabled=1
  JOIN access_principals client ON client.id=b.client AND client.kind='client' AND client.enabled=1
  JOIN access_services s ON s.project=b.project JOIN access_accounts a ON a.id=s.account
  JOIN access_targets t ON t.id=a.target AND t.enabled=1
  JOIN access_permissions x ON x.principal=agent.id AND x.service=s.id
  JOIN access_permissions y ON y.principal=client.id AND y.service=s.id AND y.operation=x.operation
- WHERE b.agent=? AND b.client=? AND b.session=? AND b.enabled=1 ORDER BY s.id,x.operation`, i.Agent, i.Client, i.Session)
+ JOIN access_hosts h ON h.id=t.host AND h.owner=b.device_owner WHERE b.agent=? AND b.client=? AND b.session=? AND b.enabled=1 ORDER BY s.id,x.operation`, i.Agent, i.Client, i.Session)
 	return rows, err
 }

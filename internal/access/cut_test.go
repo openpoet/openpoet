@@ -14,11 +14,6 @@ func TestScopedRevocation(t *testing.T) {
 			ctx := t.Context()
 			u := f.pilot(t)
 			target := map[string]string{"device": "laptop", "credential": "credential", "consumer": "worker"}[scope]
-			if scope == "device" {
-				check(t, f.Enroll(ctx, Enrollment{Principals: []Principal{{"laptop", "device", "example.com", "test-device"}}}))
-				e := f.BindDevice(ctx, "owner", "first", "laptop")
-				check(t, e)
-			}
 			caller := Caller{Operator: "operator"}
 			h := NewHandler(f.Broker, func(*http.Request) (Caller, bool) { return caller, true })
 			call := func(reason string) int {

@@ -59,10 +59,12 @@ func setup(t *testing.T) *fixture {
 		Credentials:  []Credential{{"credential", "owner", "account", "ssh", "dev", "v1", nil}},
 		Permissions:  []Permission{{"worker", "tool", "codex.version"}, {"bridge", "tool", "codex.version"}},
 	}
-	for _, v := range [][2]string{{"owner", "owner"}, {"worker", "agent"}, {"bridge", "client"}, {"first", "session"}, {"second", "session"}, {"operator", "operator"}, {"outsider", "agent"}} {
+	for _, v := range [][2]string{{"laptop", "device"}, {"desktop", "device"}, {"owner", "owner"}, {"worker", "agent"}, {"bridge", "client"}, {"first", "session"}, {"second", "session"}, {"operator", "operator"}, {"outsider", "agent"}} {
 		e.Principals = append(e.Principals, Principal{v[0], v[1], "example.com", v[0]})
 	}
 	check(t, f.Enroll(t.Context(), e))
+	check(t, f.BindDevice(t.Context(), "owner", "first", "laptop"))
+	check(t, f.BindDevice(t.Context(), "owner", "second", "desktop"))
 	return f
 }
 func TestInventoryAtomic(t *testing.T) {

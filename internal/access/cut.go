@@ -131,3 +131,10 @@ func (b *Broker) Cut(ctx context.Context, actor string, c Cut) (int, error) {
 	}
 	return n, nil
 }
+
+// A session is never usable before the authenticated adapter binds its
+// device. An owner-scoped cut takes precedence even on restored databases.
+const deviceBindings = `(SELECT b.*,d.owner AS device_owner FROM access_bindings b
+ JOIN access_device_sessions d ON d.session=b.session
+ JOIN access_principals p ON p.id=d.device AND p.kind='device' AND p.enabled=1
+ WHERE NOT EXISTS(SELECT 1 FROM access_cuts c WHERE c.scope='device' AND c.owner=d.owner AND c.target=d.device))`

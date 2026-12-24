@@ -30,7 +30,7 @@ func (b *Broker) Request(ctx context.Context, i Identity, r Request) (Decision, 
 			return err
 		}
 		var bound int
-		if e := tx.GetContext(ctx, &bound, `SELECT count(*) FROM access_bindings b JOIN access_principals s ON s.id=b.session AND s.kind='session' AND s.enabled=1 WHERE b.agent=? AND b.client=? AND b.session=? AND b.project=? AND b.enabled=1`, i.Agent, i.Client, i.Session, r.Project); e != nil {
+		if e := tx.GetContext(ctx, &bound, `SELECT count(*) FROM `+deviceBindings+` b JOIN access_principals s ON s.id=b.session AND s.kind='session' AND s.enabled=1 WHERE b.agent=? AND b.client=? AND b.session=? AND b.project=? AND b.enabled=1 AND b.device_owner=?`, i.Agent, i.Client, i.Session, r.Project, a.Owner); e != nil {
 			return ErrUnavailable
 		}
 		if err != nil || bound != 1 {

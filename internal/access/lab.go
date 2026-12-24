@@ -56,7 +56,7 @@ func NewLab(ctx context.Context) (*Lab, error) {
 	}
 	session := Identity{"worker", "adapter", "demo"}
 	err = b.Enroll(ctx, Enrollment{
-		Principals:   []Principal{{"owner", "owner", "example.com", "owner"}, {"worker", "agent", "example.com", "worker"}, {"adapter", "client", "example.com", "adapter"}, {"demo", "session", "example.com", "demo"}},
+		Principals:   []Principal{{"sample-device", "device", "example.com", "sample-device"}, {"owner", "owner", "example.com", "owner"}, {"worker", "agent", "example.com", "worker"}, {"adapter", "client", "example.com", "adapter"}, {"demo", "session", "example.com", "demo"}},
 		Destinations: []Destination{{Host: "sample", Target: "linux", Address: "192.0.2.1", Account: "sample-user", Login: "dev", Service: "cli", Executor: "probe", Revision: "v1", OS: "linux", Environment: "dev", Owner: "owner", Pin: "synthetic", Project: p.ID, Port: 22}},
 		Permissions:  []Permission{{"worker", "cli", "codex.version"}, {"adapter", "cli", "codex.version"}},
 		Bindings:     []Binding{{session, p.ID}},
@@ -69,6 +69,9 @@ func NewLab(ctx context.Context) (*Lab, error) {
 		Credentials: []Credential{{"sample-input", "owner", "sample-user", "mcp", "dev", "empty", nil}},
 		Permissions: []Permission{{"worker", "cli", "service.deliver"}, {"adapter", "cli", "service.deliver"}},
 	}); err != nil {
+		return nil, err
+	}
+	if err = b.BindDevice(ctx, "owner", "demo", "sample-device"); err != nil {
 		return nil, err
 	}
 	if err = b.BindDelivery(ctx, "owner", "cli", "sample-input", "v1", "mcp", "example"); err != nil {
