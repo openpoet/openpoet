@@ -40,7 +40,9 @@ func (b *Broker) Manifest(ctx context.Context) (RecoveryManifest, error) {
 	m := RecoveryManifest{IncludesCuts: true, Grants: map[string]GrantState{}}
 	err := b.write(ctx, func(tx *sqlx.Tx) error {
 		if tx.GetContext(ctx, &m.HighWater, "SELECT max(watermark,coalesce((SELECT max(seq) FROM access_events),0)) FROM access_retention_checkpoints WHERE id=1") != nil ||
-			tx.SelectContext(ctx, &m.Cuts, "SELECT scope,target,reason,owner,actor,at FROM access_cuts") != nil || tx.SelectContext(ctx, &m.Intents, "SELECT digest FROM access_intents UNION ALL SELECT '/'||lower(hex(digest)) FROM access_replay_fences") != nil ||
+			tx.SelectContext(ctx, &m.Cuts, "SELECT scope,target,reason,owner,actor,at FROM access_cuts") != nil ||
+			tx.SelectContext(ctx, &m.Intents, `SELECT '/'||lower(hex(digest)) FROM access_intents
+                UNION ALL SELECT '/'||lower(hex(digest)) FROM access_replay_fences`) != nil ||
 			tx.SelectContext(ctx, &m.Gaps, "SELECT low,high FROM access_cursor_gaps") != nil {
 			return ErrUnavailable
 		}
@@ -126,7 +128,7 @@ func Restore(ctx context.Context, db *database.DB, v Vault, now func() time.Time
 			return ErrUnavailable
 		}
 		for _, digest := range m.Intents {
-			if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO access_intents VALUES(?)", digest); err != nil {
+			if _, err := insertIntent(ctx, tx, digest); err != nil {
 				return ErrUnavailable
 			}
 		}
@@ -219,7 +221,7 @@ func (b *Broker) recoverInterrupted(ctx context.Context) error {
 			return ErrUnavailable
 		}
 		for _, r := range legacy {
-			if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO access_intents VALUES(?)", intentKey(r.Client, r.Actor, r.Operation, r.Request)); err != nil {
+			if _, err := insertIntent(ctx, tx, intentKey(r.Client, r.Actor, r.Operation, r.Request)); err != nil {
 				return ErrUnavailable
 			}
 		}

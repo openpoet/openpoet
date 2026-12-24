@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
+	"openpoet/internal/database"
 )
 
 // Executor implementations are supplied at composition time. Results are
@@ -28,6 +29,14 @@ type Use struct {
 // The digest has no timestamp, session ID, result or pointer to a grant.
 func intentKey(client, agent, operation, request string) string {
 	return fmt.Sprintf("/%x", sha256.Sum256([]byte(client+"\x00"+agent+"\x00"+operation+"\x00"+request)))
+}
+
+func insertIntent(ctx context.Context, tx *sqlx.Tx, key string) (sql.Result, error) {
+	digest, err := database.AccessIntentDigest(key)
+	if err != nil {
+		return nil, err
+	}
+	return tx.ExecContext(ctx, "INSERT OR IGNORE INTO access_intents VALUES(?)", digest)
 }
 
 func (b *Broker) Use(ctx context.Context, i Identity, u Use) (Receipt, error) {
@@ -59,7 +68,7 @@ func (b *Broker) use(ctx context.Context, i Identity, u Use, mayRenew bool) (Rec
 		if err != sql.ErrNoRows {
 			return ErrUnavailable
 		}
-		res, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO access_intents VALUES(?)", key)
+		res, err := insertIntent(ctx, tx, key)
 		if err != nil {
 			return ErrUnavailable
 		}

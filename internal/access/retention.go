@@ -73,7 +73,10 @@ func (b *Broker) Prune(ctx context.Context) error {
 			}
 			// Retire hot keys with their details. The binary digest must survive
 			// for exact deduplication even after project removal and restoration.
-			result, e = tx.ExecContext(ctx, `DELETE FROM access_intents WHERE rowid IN (SELECT i.rowid FROM access_intents i WHERE NOT EXISTS(SELECT 1 FROM access_uses u WHERE u.request_id=i.digest) LIMIT 256)`)
+			result, e = tx.ExecContext(ctx, `DELETE FROM access_intents WHERE rowid IN (
+                SELECT i.rowid FROM access_intents i WHERE NOT EXISTS(
+                    SELECT 1 FROM access_uses u WHERE u.request_id=('/'||lower(hex(i.digest)))
+                ) LIMIT 256)`)
 			if e != nil {
 				return ErrUnavailable
 			}
