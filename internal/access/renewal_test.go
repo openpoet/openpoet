@@ -12,6 +12,7 @@ import (
 
 type refreshFunc func(context.Context, RefreshSpec) (RefreshResult, error)
 
+func (refreshFunc) InvalidatesPrevious() bool { return false }
 func (f refreshFunc) Refresh(ctx context.Context, s RefreshSpec) (RefreshResult, error) {
 	return f(ctx, s)
 }

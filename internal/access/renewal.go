@@ -26,7 +26,11 @@ type RefreshResult struct {
 	ExpiresAt                     int64
 	Material                      []byte
 }
+
+// Every connector must explicitly declare whether issuance can invalidate
+// older material. A missing declaration is a compile-time error.
 type Refresher interface {
+	InvalidatesPrevious() bool
 	Refresh(context.Context, RefreshSpec) (RefreshResult, error)
 }
 
@@ -44,10 +48,6 @@ func (b *Broker) singleUse() bool {
 	p, ok := b.refresh.(SingleUseProvider)
 	return ok && p.SingleUse()
 }
-
-// ExclusiveIssuer must be implemented by connectors whose refresh can
-// invalidate previously issued material. Never rotate under a live recipient.
-type ExclusiveIssuer interface{ InvalidatesPrevious() bool }
 
 type claim struct {
 	uncertain bool
@@ -123,7 +123,7 @@ func (b *Broker) renew(ctx context.Context, i Identity, u Use) error {
 			if limited {
 				return ErrUnavailable
 			}
-			if p, ok := b.refresh.(ExclusiveIssuer); ok && p.InvalidatesPrevious() {
+			if b.refresh != nil && b.refresh.InvalidatesPrevious() {
 				// Expired deliveries still need recall, but no longer block rotation.
 				var busy bool
 				if tx.GetContext(op, &busy, `SELECT EXISTS(SELECT 1 FROM access_versions WHERE credential=? AND active=1 AND (expires_at IS NULL OR expires_at>?))

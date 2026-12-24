@@ -45,7 +45,8 @@ type rotatingProvider struct {
 	cancel context.CancelFunc
 }
 
-func (r *rotatingProvider) SingleUse() bool { return true }
+func (*rotatingProvider) InvalidatesPrevious() bool { return false }
+func (r *rotatingProvider) SingleUse() bool         { return true }
 func (r *rotatingProvider) Refresh(_ context.Context, s RefreshSpec) (RefreshResult, error) {
 	r.calls++
 	if r.calls == 1 {
