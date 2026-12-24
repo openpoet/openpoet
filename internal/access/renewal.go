@@ -124,10 +124,13 @@ func (b *Broker) renew(ctx context.Context, i Identity, u Use) error {
 				return ErrUnavailable
 			}
 			if p, ok := b.refresh.(ExclusiveIssuer); ok && p.InvalidatesPrevious() {
+				// Expired deliveries still need recall, but no longer block rotation.
 				var busy bool
 				if tx.GetContext(op, &busy, `SELECT EXISTS(SELECT 1 FROM access_versions WHERE credential=? AND active=1 AND (expires_at IS NULL OR expires_at>?))
- OR EXISTS(SELECT 1 FROM access_recycles r JOIN access_grants g ON g.id=r.grant_id WHERE g.credential=? AND r.discarded_at IS NULL)
- OR EXISTS(SELECT 1 FROM access_uses u JOIN access_grants g ON g.id=u.grant_id WHERE g.credential=? AND u.state IN ('queued','running','stopping'))`, a.Credential, now, a.Credential, a.Credential) != nil {
+ OR EXISTS(SELECT 1 FROM access_recycles r JOIN access_grants g ON g.id=r.grant_id
+ LEFT JOIN access_versions v ON v.credential=g.credential AND v.version=r.version
+ WHERE g.credential=? AND r.discarded_at IS NULL AND (v.expires_at IS NULL OR v.expires_at>?))
+ OR EXISTS(SELECT 1 FROM access_uses u JOIN access_grants g ON g.id=u.grant_id WHERE g.credential=? AND u.state IN ('queued','running','stopping'))`, a.Credential, now, a.Credential, now, a.Credential) != nil {
 					return ErrUnavailable
 				}
 				if busy {
