@@ -110,6 +110,19 @@ func (b *Broker) renew(ctx context.Context, i Identity, u Use) error {
 			if (state == "retry" || state == "discarded") && next > now {
 				return ErrUnavailable
 			}
+			// A disconnect never increments provider failure attempts. Limit
+			// retries across versions and clients while reserving room for others.
+			if _, e := tx.ExecContext(op, "DELETE FROM access_cancellations WHERE credential=? AND at<=?", a.Credential, now-60); e != nil {
+				return ErrUnavailable
+			}
+			var limited bool
+			if tx.GetContext(op, &limited, `SELECT count(*)>=6 OR count(*) FILTER(WHERE consumer=?1)>=3
+ OR count(*) FILTER(WHERE consumer=?1 AND at>?2)>0 FROM access_cancellations WHERE credential=?3`, a.Consumer, now-2, a.Credential) != nil {
+				return ErrUnavailable
+			}
+			if limited {
+				return ErrUnavailable
+			}
 			if p, ok := b.refresh.(ExclusiveIssuer); ok && p.InvalidatesPrevious() {
 				var busy bool
 				if tx.GetContext(op, &busy, `SELECT EXISTS(SELECT 1 FROM access_versions WHERE credential=? AND active=1 AND (expires_at IS NULL OR expires_at>?))
@@ -226,9 +239,7 @@ func (b *Broker) refreshClaim(ctx context.Context, i Identity, c claim) error {
 		switch {
 		case e != ErrRenew || current != a || ctx.Err() != nil || lease <= now:
 			state, next, outcome = "discarded", now+(1<<min(c.tries, 10)), ErrDenied
-			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-				c.tries--
-			}
+
 			if b.singleUse() && current.Version == a.Version {
 				state = "challenge"
 				if _, e = tx.ExecContext(finish, `INSERT INTO access_auth_challenges(id,credential,version,reason,opened_at) VALUES(?,?,?,'rotation_uncertain',?) ON CONFLICT DO NOTHING`, uuid.NewString(), a.Credential, a.Version, now); e != nil {
@@ -236,8 +247,7 @@ func (b *Broker) refreshClaim(ctx context.Context, i Identity, c claim) error {
 				}
 			}
 		case reason == "retry" && errors.Is(err, context.Canceled):
-			state, next, outcome = "discarded", now+2, ErrUnavailable
-			c.tries--
+			state, next, outcome = "discarded", now, ErrUnavailable
 		case reason == "retry":
 			state, next, outcome = "retry", now+(1<<min(c.tries, 10)), ErrUnavailable
 		case reason != "":
@@ -268,6 +278,17 @@ func (b *Broker) refreshClaim(ctx context.Context, i Identity, c claim) error {
 				}
 			}
 			expiry = r.ExpiresAt
+		}
+		if (state == "discarded" || state == "challenge") && (ctx.Err() != nil || errors.Is(err, context.Canceled)) {
+			c.tries--
+			if state == "discarded" {
+				// The credential-wide lease is free. Only the canceling
+				// consumer has a cooldown until the aggregate budget is spent.
+				next = now
+				if _, e = tx.ExecContext(finish, "INSERT INTO access_cancellations(credential,consumer,at) VALUES(?,?,?)", a.Credential, a.Consumer, now); e != nil {
+					return ErrUnavailable
+				}
+			}
 		}
 		if _, e = tx.ExecContext(finish, "UPDATE access_renewals SET state=?,next_at=?,expires_at=?,tries=? WHERE attempt=?", state, next, expiry, c.tries, c.attempt); e != nil {
 			return ErrUnavailable
