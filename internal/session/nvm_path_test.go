@@ -94,35 +94,11 @@ func TestNVMNodeBinPATHLeavesPATHAloneWithCurrentLinkOrNoNVM(t *testing.T) {
 	}
 }
 
-// The inline fallback runs in the SSH user's login shell; with zsh, a bare
-// glob without matches would abort the command, so sh evaluates it.
-func TestInlineNVMNodeBinPATHUnderLoginShells(t *testing.T) {
-	home := t.TempDir()
-	makeNodeVersions(t, home, "v20.19.5", "v22.17.0")
-	writeNVMDefault(t, home, "20.19.5")
-	want := filepath.Join(home, ".nvm", "versions", "node", "v20.19.5", "bin") + ":/usr/bin:/bin"
-	for _, shell := range []string{"sh", "bash", "zsh"} {
-		if _, err := exec.LookPath(shell); err != nil {
-			t.Logf("%s not installed, skipped", shell)
-			continue
-		}
-		cmd := exec.Command(shell, "-c", inlineNVMNodeBinPATH()+`printf %s "$PATH"`)
-		cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("%s: %v\n%s", shell, err, out)
-		}
-		if string(out) != want {
-			t.Fatalf("%s: PATH = %q, want %q", shell, out, want)
-		}
-	}
-}
-
 func TestRemoteExecCommandPrefersNVMDefault(t *testing.T) {
 	home := t.TempDir()
 	makeNodeVersions(t, home, "v20.19.5", "v24.22.1")
 	writeNVMDefault(t, home, "20.19.5")
-	script := buildRemotePOSIXExecCommand(nil, home, "true", "codex", "Codex", nil)
+	script := buildRemotePOSIXExecScript(nil, home, "true", "codex", "Codex", nil)
 	script = strings.Replace(script, `exec "$OPENPOET_CODEX_BIN"`, `printf %s "$PATH"; :`, 1)
 	cmd := exec.Command("sh", "-c", script)
 	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}

@@ -95,9 +95,7 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 	log.Printf("[remote] SSH connection established to %s (server=%s, windows=%v)", addr, client.ServerVersion(), r.isWindows)
 
 	// Set up reverse tunnel so remote bridge.sh can reach local OpenPoet
-	log.Printf("[remote] Setting up reverse tunnel, envVars before: OPENPOET_HOOK_URL=%s", r.envVars["OPENPOET_HOOK_URL"])
 	r.setupReverseTunnel(client)
-	log.Printf("[remote] After tunnel setup, envVars: OPENPOET_HOOK_URL=%s", r.envVars["OPENPOET_HOOK_URL"])
 	if err := r.setupProviderTunnel(client); err != nil {
 		if r.tunnelListener != nil {
 			_ = r.tunnelListener.Close()
@@ -192,17 +190,11 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 		r.mcpConfigPath = files.MCPConfig
 		cmd = "sh " + shellQuote(files.Launcher)
 	} else {
-		log.Printf("[remote] launcher upload failed, starting inline: %v", uerr)
-		// Using 'export' so env vars are inherited by the backend and its child processes.
-		// Prepend common binary paths so tools like claude are found in non-interactive SSH sessions
-		cmd = "export PATH=$HOME/.local/bin:$HOME/.nvm/current/bin:/usr/local/bin:$PATH && " + inlineNVMNodeBinPATH()
-		for k, v := range r.envVars {
-			cmd += fmt.Sprintf("export %s=%s && ", k, shellQuote(v))
-		}
-		cmd += fmt.Sprintf("cd %s && %s", shellQuote(r.project.Path), shellCommandWord(backendCommand))
-		for _, arg := range r.cliArgs {
-			cmd += " " + shellQuote(arg)
-		}
+		// Never fall back to an inline command: the environment and the
+		// arguments carry the session's tokens.
+		session.Close()
+		client.Close()
+		return fmt.Errorf("failed to upload the launcher: %w", uerr)
 	}
 	// The command contains environment values. Never log it: remote provider
 	// tunnel credentials and legacy provider API keys must remain out of logs.
@@ -242,15 +234,21 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 }
 
 // uploadPOSIXLauncher writes the session's launch files to the remote host
-// over SFTP (see launch_files.go).
+// over SFTP, or through a shell when the host has no SFTP subsystem (see
+// launch_files.go).
 func (r *RemoteRunner) uploadPOSIXLauncher(client *ssh.Client, backendCommand string) (remoteLaunchFiles, error) {
-	sc, err := sftp.NewClient(client)
-	if err != nil {
-		return remoteLaunchFiles{}, fmt.Errorf("sftp connect: %w", err)
-	}
-	defer sc.Close()
 	claudeResume := r.backend != nil && r.backend.Type() == BackendClaudeCode
-	return uploadPOSIXLaunchFiles(sc, r.envVars, r.project.Path, backendCommand, r.cliArgs, claudeResume)
+	sc, err := sftp.NewClient(client)
+	if err == nil {
+		defer sc.Close()
+		var files remoteLaunchFiles
+		files, err = uploadPOSIXLaunchFiles(sc, r.envVars, r.project.Path, backendCommand, r.cliArgs, claudeResume)
+		if err == nil {
+			return files, nil
+		}
+	}
+	log.Printf("[remote] SFTP launcher upload failed, using the shell: %v", err)
+	return writePOSIXLaunchFiles(shellLaunchWriter(client), r.envVars, r.project.Path, backendCommand, r.cliArgs, claudeResume)
 }
 
 func (r *RemoteRunner) backendCommand() string {
@@ -342,7 +340,7 @@ func (r *RemoteRunner) setupReverseTunnel(client *ssh.Client) {
 	localAddr := strings.TrimPrefix(hookURL, "http://")
 	// Replace 0.0.0.0 with 127.0.0.1 for local connections
 	localAddr = strings.Replace(localAddr, "0.0.0.0", "127.0.0.1", 1)
-	log.Printf("[remote] Tunnel: local target address: %s (from hook URL: %s)", localAddr, hookURL)
+	log.Printf("[remote] Tunnel: local target address: %s", localAddr)
 
 	// Create a listener on the remote side (port 0 = OS picks a free port)
 	log.Printf("[remote] Tunnel: requesting remote listener on 127.0.0.1:0...")
@@ -358,7 +356,6 @@ func (r *RemoteRunner) setupReverseTunnel(client *ssh.Client) {
 
 	// Update the env var to point to the tunnel on the remote side
 	r.envVars["OPENPOET_HOOK_URL"] = "http://" + tunnelAddr
-	log.Printf("[remote] Tunnel: OPENPOET_HOOK_URL updated to http://%s", tunnelAddr)
 	log.Printf("[remote] Tunnel: active — remote %s -> local %s", tunnelAddr, localAddr)
 
 	// Forward connections from remote listener to local OpenPoet

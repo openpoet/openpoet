@@ -605,8 +605,8 @@ func TestAgyACPRemoteOffersNoFileReadsNorLocalMCP(t *testing.T) {
 	}
 }
 
-func TestBuildRemotePOSIXExecCommandForAgy(t *testing.T) {
-	cmd := buildRemotePOSIXExecCommand(map[string]string{"OPENPOET_SESSION_ID": "s1"}, "/home/dev/app", "", "agy", "Antigravity", []string{"acp", "--agent", "my agent"})
+func TestBuildRemotePOSIXExecScriptForAgy(t *testing.T) {
+	cmd := buildRemotePOSIXExecScript(map[string]string{"OPENPOET_SESSION_ID": "s1"}, "/home/dev/app", "", "agy", "Antigravity", []string{"acp", "--agent", "my agent"})
 	for _, want := range []string{"OPENPOET_AGY_BIN=", "agy not found", "Configure Antigravity Binary", "exec \"$OPENPOET_AGY_BIN\" acp --agent", "my agent", "export OPENPOET_SESSION_ID="} {
 		if !strings.Contains(cmd, want) {
 			t.Fatalf("command lacks %q:\n%s", want, cmd)

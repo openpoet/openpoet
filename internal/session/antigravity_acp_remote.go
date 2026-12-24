@@ -119,8 +119,14 @@ func launchRemoteAgy(r *AntigravityACPRunner, project *database.Project, decrypt
 		return nil, "", fmt.Errorf("failed to get stderr pipe: %w", err)
 	}
 	command := remote.backendCommand()
-	script := buildRemotePOSIXExecCommand(r.envVars, project.Path, command, "agy", "Antigravity", r.args)
-	if err := session.Start(script); err != nil {
+	script := buildRemotePOSIXExecScript(r.envVars, project.Path, command, "agy", "Antigravity", r.args)
+	launch, launcher, err := uploadRemoteExecScript(client, script)
+	if err != nil {
+		cleanup()
+		return nil, "", fmt.Errorf("failed to upload the agy launcher: %w", err)
+	}
+	if err := session.Start(launch); err != nil {
+		removeRemoteFile(client, launcher)
 		cleanup()
 		return nil, "", fmt.Errorf("failed to start remote agy acp: %w", err)
 	}

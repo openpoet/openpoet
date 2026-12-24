@@ -139,7 +139,6 @@ func (r *RemoteCodexRunner) Start(ctx context.Context) error {
 		close(r.inner.done)
 		return err
 	}
-	log.Printf("[remote-codex] Starting command: %s", cmd)
 
 	r.inner.mu.Lock()
 	r.inner.stdin = stdin
@@ -149,6 +148,12 @@ func (r *RemoteCodexRunner) Start(ctx context.Context) error {
 		r.cleanup()
 		close(r.inner.done)
 		return fmt.Errorf("failed to start remote codex app-server: %w", err)
+	}
+	// The launch command and its script stay out of the log: the script
+	// carries the session's tokens and environment.
+	log.Printf("[remote-codex] started codex app-server on %s for session %s", addr, r.sessionLabel())
+	if !r.isWindows {
+		r.launcherPath = "" // the POSIX launcher deletes itself
 	}
 
 	go r.inner.readStdout(stdout)
@@ -261,18 +266,32 @@ func (r *RemoteCodexRunner) remoteAppServerCommand(client *ssh.Client, command s
 		return fmt.Sprintf(`"%s"`, cmdPath), nil
 	}
 
-	return buildRemoteCodexPOSIXCommand(r.inner.envVars, r.project.Path, command), nil
+	cmd, launcher, err := uploadRemoteExecScript(client, buildRemoteCodexPOSIXScript(r.inner.envVars, r.project.Path, command))
+	if err != nil {
+		return "", fmt.Errorf("failed to upload the codex launcher: %w", err)
+	}
+	r.launcherPath = launcher
+	return cmd, nil
 }
 
-func buildRemoteCodexPOSIXCommand(envVars map[string]string, workDir, command string) string {
-	return buildRemotePOSIXExecCommand(envVars, workDir, command, "codex", "Codex", []string{"app-server"})
+func (r *RemoteCodexRunner) sessionLabel() string {
+	if r.inner.cfg == nil {
+		return ""
+	}
+	return r.inner.cfg.SessionID
 }
 
-// buildRemotePOSIXExecCommand is the `bash -c` script that runs a structured
+func buildRemoteCodexPOSIXScript(envVars map[string]string, workDir, command string) string {
+	return buildRemotePOSIXExecScript(envVars, workDir, command, "codex", "Codex", []string{"app-server"})
+}
+
+// buildRemotePOSIXExecScript is the bash script that runs a structured
 // agent (codex app-server, agy acp) over SSH: it loads the login profile so
 // user-installed binaries resolve, exports the session env, enters workDir
-// and execs command (defaultBinary when empty) with args.
-func buildRemotePOSIXExecCommand(envVars map[string]string, workDir, command, defaultBinary, displayName string, args []string) string {
+// and execs command (defaultBinary when empty) with args. It holds the
+// session's tokens: it goes to the host as a file (uploadRemoteExecScript),
+// never as a command line, and is never logged.
+func buildRemotePOSIXExecScript(envVars map[string]string, workDir, command, defaultBinary, displayName string, args []string) string {
 	command = strings.TrimSpace(command)
 	if command == "" {
 		command = defaultBinary
@@ -316,7 +335,7 @@ func buildRemotePOSIXExecCommand(envVars map[string]string, workDir, command, de
 	}
 	script.WriteString("\n")
 
-	return "bash -c " + shellQuote(script.String())
+	return script.String()
 }
 
 func rewriteCodexMCPConfigForRemote(cfg *SessionConfig, listener net.Listener) {

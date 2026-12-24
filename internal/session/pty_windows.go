@@ -36,7 +36,8 @@ func startPTY(cmd *exec.Cmd, rows, cols uint16) (ptyHandle, error) {
 		cmdLine = buildNativeCommandLine(cmd.Path, cmd.Args[1:])
 	}
 
-	log.Printf("[conpty] Starting: %s", cmdLine)
+	// cmdLine carries the session environment and arguments: never log it.
+	log.Printf("[conpty] Starting: %s", cmd.Path)
 
 	cpty, err := conpty.Start(cmdLine,
 		conpty.ConPtyDimensions(int(cols), int(rows)),
