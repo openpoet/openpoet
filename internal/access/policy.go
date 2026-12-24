@@ -135,6 +135,16 @@ func (b *Broker) audit(ctx context.Context, tx *sqlx.Tx, kind string, i Identity
 	if err != nil {
 		return ErrUnavailable
 	}
+	// With no authenticated session binding, use only the exact inventoried
+	// service/project pair. Never trust a caller-supplied owner or grant ID.
+	if kind == "denied" || kind == "preview_denied" || kind == "request_denied" {
+		if _, err = tx.ExecContext(ctx, `UPDATE access_events SET owner_id=(
+ SELECT h.owner FROM access_services s JOIN access_accounts a ON a.id=s.account JOIN access_targets t ON t.id=a.target
+ JOIN access_hosts h ON h.id=t.host WHERE s.id=? AND s.project=?)
+ WHERE seq=(SELECT max(seq) FROM access_events) AND owner_id IS NULL`, a.Service, a.Project); err != nil {
+			return ErrUnavailable
+		}
+	}
 	return nil
 }
 
