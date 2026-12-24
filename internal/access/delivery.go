@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
@@ -168,9 +169,13 @@ func (b *Broker) recycle(ctx context.Context, grant string) (int, error) {
  AND r.discarded_at IS NULL AND u.state NOT IN ('queued','running','stopping')`, grant); err != nil {
 		return 0, ErrUnavailable
 	}
+	var warning error
 	for _, row := range rows {
 		var d Destination
 		if b.receiver == nil || json.Unmarshal([]byte(row.Destination), &d) != nil || b.receiver.Recycle(ctx, d, row.ID) != nil {
+			if e := b.discardFailure(ctx, row.ID); e != nil {
+				warning = e
+			}
 			continue
 		}
 		if e := b.write(ctx, func(tx *sqlx.Tx) error {
@@ -192,5 +197,57 @@ func (b *Broker) recycle(ctx context.Context, grant string) (int, error) {
  WHERE u.grant_id=? AND (u.state='stopping' OR (r.use_id IS NOT NULL AND r.discarded_at IS NULL AND (r.recall=1 OR EXISTS(SELECT 1 FROM access_grants WHERE id=u.grant_id AND revoked_at IS NOT NULL))))`, grant); e != nil {
 		return 0, ErrUnavailable
 	}
-	return n, nil
+	return n, warning
+}
+
+// The first failed attempt starts the deadline, independently of how long
+// ago delivery occurred. Maintenance repeats the warning until resolution.
+func (b *Broker) discardFailure(ctx context.Context, id string) error {
+	var overdue bool
+	err := b.write(ctx, func(tx *sqlx.Tx) error {
+		now := b.now().Unix()
+		if _, e := tx.ExecContext(ctx, "UPDATE access_recycles SET failed_at=? WHERE use_id=? AND failed_at IS NULL AND discarded_at IS NULL", now, id); e != nil {
+			return ErrUnavailable
+		}
+		var warned bool
+		if tx.QueryRowContext(ctx, "SELECT failed_at<=?,warned_at IS NOT NULL FROM access_recycles WHERE use_id=? AND discarded_at IS NULL", now-int64(time.Hour/time.Second), id).Scan(&overdue, &warned) != nil {
+			return nil
+		}
+		if !overdue || warned {
+			return nil
+		}
+		if _, e := tx.ExecContext(ctx, "UPDATE access_recycles SET warned_at=? WHERE use_id=?", now, id); e != nil {
+			return ErrUnavailable
+		}
+		return b.discardEvent(ctx, tx, id, "", "discard_overdue", "unconfirmed")
+	})
+	if err != nil || overdue {
+		return ErrUnavailable
+	}
+	return nil
+}
+func (b *Broker) discardEvent(ctx context.Context, tx *sqlx.Tx, id, owner, kind, reason string) error {
+	var a authorization
+	if tx.QueryRowContext(ctx, `SELECT g.id,g.granted_by,g.project,g.service,g.credential,g.operation,g.revision,u.version
+ FROM access_recycles r JOIN access_uses u ON u.id=r.use_id JOIN access_grants g ON g.id=u.grant_id
+ JOIN access_principals p ON p.id=g.granted_by AND p.kind='owner' AND p.enabled=1
+ WHERE r.use_id=? AND r.warned_at IS NOT NULL AND r.discarded_at IS NULL AND (r.recall=1 OR g.revoked_at IS NOT NULL)`, id).Scan(&a.ID, &a.Owner, &a.Project, &a.Service, &a.Credential, &a.Operation, &a.Revision, &a.Version) != nil || owner != "" && owner != a.Owner {
+		return ErrDenied
+	}
+	a.Purpose = reason
+	return b.audit(ctx, tx, kind, Identity{Agent: owner}, a, id)
+}
+
+// CloseDiscard records acceptance of residual risk, never a receiver receipt.
+func (b *Broker) CloseDiscard(ctx context.Context, owner, id, reason string) error {
+	if !valid(owner, id) || (reason != "retired" && reason != "security_incident") {
+		return ErrDenied
+	}
+	return b.write(ctx, func(tx *sqlx.Tx) error {
+		if e := b.discardEvent(ctx, tx, id, owner, "closed_unconfirmed", reason); e != nil {
+			return e
+		}
+		_, e := tx.ExecContext(ctx, "DELETE FROM access_recycles WHERE use_id=?", id)
+		return e
+	})
 }

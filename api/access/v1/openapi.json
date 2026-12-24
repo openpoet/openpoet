@@ -6,6 +6,14 @@
     "description": "The adapter authenticates caller and validates audience and session binding before dispatch. Broker references never convey authority."
   },
   "paths": {
+    "/v1/discards/{id}/close": {
+      "post": {
+        "description": "Owner acknowledges an overdue discard without confirming destruction",
+        "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string"}}],
+        "requestBody": {"required":true,"content":{"application/json":{"schema":{"type":"object","required":["Reason"],"properties":{"Reason":{"enum":["retired","security_incident"]}}}}}},
+        "responses": {"200":{"description":"Closed without confirmation"},"403":{"description":"Forbidden"}}
+      }
+    },
     "/v1/capabilities": {
       "get": {
         "responses": {

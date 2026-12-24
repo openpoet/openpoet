@@ -212,6 +212,17 @@ func NewHandler(p Provider, auth Authenticate) http.Handler {
 		n, e := p.Cut(r.Context(), c.Owner, cut)
 		return struct{ Pending int }{n}, e
 	})
+	if closer, ok := p.(interface {
+		CloseDiscard(context.Context, string, string, string) error
+	}); ok {
+		route("POST /v1/discards/{id}/close", func(c Caller, r *http.Request) (any, error) {
+			var in struct{ Reason string }
+			if c.Owner == "" || !decode(r, &in) {
+				return nil, ErrDenied
+			}
+			return "closed_unconfirmed", closer.CloseDiscard(r.Context(), c.Owner, r.PathValue("id"), in.Reason)
+		})
+	}
 	return mux
 }
 func decode(r *http.Request, p any) bool {
