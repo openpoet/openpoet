@@ -79,6 +79,9 @@ func (b *Broker) write(ctx context.Context, f func(*sqlx.Tx) error) error {
 	if err = f(tx); err != nil {
 		return err
 	}
+	if database.SealAccessEvents(ctx, tx) != nil {
+		return ErrUnavailable
+	}
 	if tx.Commit() != nil {
 		return ErrUnavailable
 	}

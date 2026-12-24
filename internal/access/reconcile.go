@@ -154,6 +154,9 @@ func Restore(ctx context.Context, db *database.DB, v Vault, now func() time.Time
 // database is distinct from restoring a backup: live bindings survive.
 func (b *Broker) recoverInterrupted(ctx context.Context) error {
 	return b.write(ctx, func(tx *sqlx.Tx) error {
+		if database.VerifyAccessEvents(ctx, tx) != nil {
+			return ErrUnavailable
+		}
 		// Backfill legacy request keys before any retention pass.
 		var legacy []struct{ Client, Actor, Operation, Request string }
 		if tx.SelectContext(ctx, &legacy, `SELECT u.client,u.actor,g.operation,u.request_id request FROM access_uses u JOIN access_grants g ON g.id=u.grant_id WHERE substr(u.request_id,1,1)<>'/'`) != nil {

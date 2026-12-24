@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"github.com/jmoiron/sqlx"
+	"openpoet/internal/database"
 	"time"
 )
 
@@ -13,6 +14,9 @@ func (b *Broker) Prune(ctx context.Context) error {
 	cutoff := now.Add(-90 * 24 * time.Hour).Unix()
 	firstDay := now.AddDate(-1, 0, 0).Format("2006-01-02")
 	err := b.write(ctx, func(tx *sqlx.Tx) error {
+		if database.VerifyAccessEvents(ctx, tx) != nil {
+			return ErrUnavailable
+		}
 		var last int64
 		if tx.GetContext(ctx, &last, "SELECT pruned_before FROM access_retention_checkpoints WHERE id=1") != nil || cutoff < last {
 			return ErrConflict
@@ -23,6 +27,9 @@ func (b *Broker) Prune(ctx context.Context) error {
 			return ErrUnavailable
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE access_retention_checkpoints SET watermark=max(watermark,coalesce((SELECT max(seq) FROM access_events),0)),pruned_before=? WHERE id=1`, cutoff); err != nil {
+			return ErrUnavailable
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE access_chain SET anchor=coalesce((SELECT seal FROM access_events WHERE at<? ORDER BY seq DESC LIMIT 1),anchor) WHERE id=1`, cutoff); err != nil {
 			return ErrUnavailable
 		}
 		const oldUses = "SELECT id FROM access_uses WHERE started_at<? AND state NOT IN ('queued','running','stopping') AND NOT EXISTS(SELECT 1 FROM access_recycles r WHERE r.use_id=access_uses.id AND r.discarded_at IS NULL)"
@@ -40,6 +47,9 @@ func (b *Broker) Prune(ctx context.Context) error {
 			if _, err := tx.ExecContext(ctx, q, cutoff); err != nil {
 				return ErrUnavailable
 			}
+		}
+		if database.VerifyAccessEvents(ctx, tx) != nil {
+			return ErrUnavailable
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM access_daily_totals WHERE day<?", firstDay); err != nil {
 			return ErrUnavailable
