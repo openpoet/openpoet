@@ -41,6 +41,12 @@ func resolve(ctx context.Context, tx *sqlx.Tx, g Grant) (authorization, error) {
 	if !valid(g.ID, g.Consumer, g.Client, g.Credential) || !g.Scope.valid() {
 		return a, ErrDenied
 	}
+	if g.Delivery == "isolated" {
+		var allowed int
+		if err := tx.GetContext(ctx, &allowed, `SELECT count(*) FROM access_delivery_bindings b JOIN access_services s ON s.id=b.service AND s.revision=b.executor_revision WHERE b.service=? AND b.credential=? AND b.enabled=1`, g.Service, g.Credential); err != nil || allowed != 1 {
+			return a, ErrDenied
+		}
+	}
 	a.Grant = g
 	d := &a.Destination
 	d.Project, d.Service = g.Project, g.Service

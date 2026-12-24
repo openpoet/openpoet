@@ -1015,7 +1015,14 @@ func (cs *ConfigSyncer) importMCPsFromDisk(ctx context.Context, projectPath stri
 
 	imported := 0
 	updated := 0
+	managed, err := cs.db.ManagedSources(ctx, project.ID)
+	if err != nil {
+		return err
+	}
 	for name, rawServer := range mcpConfig.MCPServers {
+		if managed.Contains(name) {
+			continue
+		}
 		var server struct {
 			Command string            `json:"command"`
 			Args    []string          `json:"args"`
@@ -1212,7 +1219,14 @@ func (cs *ConfigSyncer) importMCPsFromRemote(ctx context.Context, sftpClient *sf
 
 	imported := 0
 	updated := 0
+	managed, err := cs.db.ManagedSources(ctx, project.ID)
+	if err != nil {
+		return err
+	}
 	for name, rawServer := range mcpConfig.MCPServers {
+		if managed.Contains(name) {
+			continue
+		}
 		var server struct {
 			Command string            `json:"command"`
 			Args    []string          `json:"args"`
@@ -1976,6 +1990,18 @@ func (cs *ConfigSyncer) writeOpenCodeConfigRemote(ctx context.Context, sftpClien
 }
 
 func (cs *ConfigSyncer) mergeOpenCodeConfig(ctx context.Context, config map[string]interface{}, project *database.Project) error {
+	if entries, ok := config["mcp"].(map[string]interface{}); ok {
+		managed, err := cs.db.ManagedSources(ctx, project.ID)
+		if err != nil {
+			return err
+		}
+		for name := range entries {
+			if managed.Contains(name) {
+				delete(entries, name)
+			}
+		}
+	}
+
 	oc := parseOpenCodeSyncConfig(project.BackendConfig)
 	if _, ok := config["$schema"]; !ok {
 		config["$schema"] = "https://opencode.ai/config.json"
@@ -2002,6 +2028,10 @@ func (cs *ConfigSyncer) mergeOpenCodeConfig(ctx context.Context, config map[stri
 }
 
 func (cs *ConfigSyncer) buildOpenCodeMCPConfig(ctx context.Context, project *database.Project) (map[string]interface{}, error) {
+	managed, err := cs.db.ManagedSources(ctx, project.ID)
+	if err != nil {
+		return nil, err
+	}
 	entries := make(map[string]codexMCPConfigEntry)
 
 	servers, err := cs.db.ListEnabledMCPServers(ctx)
@@ -2010,6 +2040,9 @@ func (cs *ConfigSyncer) buildOpenCodeMCPConfig(ctx context.Context, project *dat
 	} else {
 		targetsWindows := project.TargetsWindows()
 		for _, server := range servers {
+			if managed.Contains(server.Name) {
+				continue
+			}
 			rawCommand, rawArgs, rawEnv := server.PartsFor(targetsWindows)
 			entry, decodeErr := cs.mcpConfigFromParts(server.Name, rawCommand, rawArgs, rawEnv)
 			if decodeErr != nil {
@@ -2027,6 +2060,9 @@ func (cs *ConfigSyncer) buildOpenCodeMCPConfig(ctx context.Context, project *dat
 		log.Printf("Warning: failed to list project MCP servers for OpenCode config: %v", err)
 	} else {
 		for _, server := range projectServers {
+			if managed.Contains(server.Name) {
+				continue
+			}
 			entry, decodeErr := cs.mcpConfigFromParts(server.Name, server.Command, server.Args, server.Env)
 			if decodeErr != nil {
 				return nil, decodeErr
@@ -2266,6 +2302,10 @@ export const OpenPoetPlugin = async () => {
 `
 
 func (cs *ConfigSyncer) buildCodexConfigTOML(ctx context.Context, project *database.Project) (string, error) {
+	managed, err := cs.db.ManagedSources(ctx, project.ID)
+	if err != nil {
+		return "", err
+	}
 	entries := make(map[string]codexMCPConfigEntry)
 
 	servers, err := cs.db.ListEnabledMCPServers(ctx)
@@ -2274,6 +2314,9 @@ func (cs *ConfigSyncer) buildCodexConfigTOML(ctx context.Context, project *datab
 	}
 	targetsWindows := project.TargetsWindows()
 	for _, server := range servers {
+		if managed.Contains(server.Name) {
+			continue
+		}
 		rawCommand, rawArgs, rawEnv := server.PartsFor(targetsWindows)
 		entry, decodeErr := cs.mcpConfigFromParts(server.Name, rawCommand, rawArgs, rawEnv)
 		if decodeErr != nil {
@@ -2290,6 +2333,9 @@ func (cs *ConfigSyncer) buildCodexConfigTOML(ctx context.Context, project *datab
 		log.Printf("Warning: failed to list project MCP servers for Codex config: %v", err)
 	}
 	for _, server := range projectServers {
+		if managed.Contains(server.Name) {
+			continue
+		}
 		entry, decodeErr := cs.mcpConfigFromParts(server.Name, server.Command, server.Args, server.Env)
 		if decodeErr != nil {
 			return "", decodeErr

@@ -61,6 +61,7 @@
         }
     }
     document.querySelector('#simulate').onclick = () => update('simulate', {});
+    document.querySelector('#delivery').onclick = () => update('delivery', {});
     document.querySelector('#refresh').onclick = () => update();
     update();
 })();

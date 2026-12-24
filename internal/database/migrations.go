@@ -126,6 +126,7 @@ var migrations = []Migration{
 	{Version: 105, Description: "access principals, target inventory and scoped bindings", Up: migrateV105},
 	{Version: 106, Description: "credential references, grants and use history", Up: migrateV106},
 	{Version: 107, Description: "access requests, uses, receipts, revocations and incident notices", Up: migrateV107},
+	{Version: 108, Description: "private delivery bindings and protected source exclusions", Up: migrateV108},
 }
 
 // RunMigrations applies all pending migrations to the database.

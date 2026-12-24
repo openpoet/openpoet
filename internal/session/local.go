@@ -15,6 +15,7 @@ import (
 )
 
 type LocalRunner struct {
+	privateLaunch bool
 	workDir       string
 	envVars       map[string]string
 	outputHandler func([]byte)
@@ -112,6 +113,9 @@ func (r *LocalRunner) Start(ctx context.Context) error {
 	if runtime.GOOS != "windows" {
 		fileArgs, configPath, ferr := writeLocalMCPConfigFile(args)
 		if ferr != nil {
+			if r.privateLaunch {
+				return fmt.Errorf("private launch unavailable")
+			}
 			log.Printf("[local] MCP config file failed, passing it inline: %v", ferr)
 		} else {
 			args, r.mcpConfigPath = fileArgs, configPath

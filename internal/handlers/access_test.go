@@ -27,7 +27,11 @@ func TestAccessLabLifecycle(t *testing.T) {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.RemoteAddr = "127.0.0.1:12345"
 		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("Idempotency-Key", "test")
+		if path == "/delivery" {
+			r.Header.Set("Idempotency-Key", "delivery")
+		} else {
+			r.Header.Set("Idempotency-Key", "test")
+		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r.WithContext(withResolvedActor(r.Context(), info)))
 		if w.Code != status {
@@ -49,5 +53,12 @@ func TestAccessLabLifecycle(t *testing.T) {
 	call("/v1/grants/"+d.ID+"/revoke", "{}", 200)
 	if !strings.Contains(call("/v1/events", "", 200), "revoked") {
 		t.Fatal("missing event")
+	}
+	if json.Unmarshal([]byte(call("/delivery", "{}", 200)), &d) != nil || d.State != "pending" {
+		t.Fatal("missing delivery request")
+	}
+	call("/v1/requests/"+d.ID+"/decision", `{"Approve":true}`, 200)
+	if !strings.Contains(call("/delivery", "{}", 200), "completed") {
+		t.Fatal("delivery failed")
 	}
 }

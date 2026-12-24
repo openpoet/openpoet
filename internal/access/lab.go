@@ -1,8 +1,11 @@
 package access
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -59,6 +62,42 @@ func NewLab(ctx context.Context) (*Lab, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err = b.Enroll(ctx, Enrollment{
+		Credentials: []Credential{{"sample-input", "owner", "sample-user", "mcp", "dev", "empty", nil}},
+		Permissions: []Permission{{"worker", "cli", "service.deliver"}, {"adapter", "cli", "service.deliver"}},
+	}); err != nil {
+		return nil, err
+	}
+	if err = b.BindDelivery(ctx, "owner", "cli", "sample-input", "v1", "mcp", "example"); err != nil {
+		return nil, err
+	}
+	b.receiver = exampleReceiver{}
+	var sample [32]byte
+	defer clear(sample[:])
+	if _, err = rand.Read(sample[:]); err != nil {
+		return nil, ErrUnavailable
+	}
+	if err = b.Capture(ctx, "owner", "sample-input", bytes.NewReader(sample[:])); err != nil {
+		return nil, err
+	}
 	ok = true
 	return &Lab{b, session, Request{Scope{p.ID, "cli", "codex.version", "compatibility"}, "demo-key", "mediated"}, closeLab}, nil
+}
+
+// This in-process stand-in only accepts the lab's invented destination.
+type exampleReceiver struct{}
+
+func (exampleReceiver) Verify(_ context.Context, d Destination) error {
+	if d.Pin != "synthetic" || d.Account != "sample-user" || d.Service != "cli" || d.Revision != "v1" || d.Environment != "dev" {
+		return ErrDenied
+	}
+	return nil
+}
+func (exampleReceiver) Deliver(ctx context.Context, d Destination, id string, r io.Reader) (DeliveryProof, error) {
+	var sample [32]byte
+	defer clear(sample[:])
+	if _, err := io.ReadFull(r, sample[:]); err != nil || ctx.Err() != nil {
+		return DeliveryProof{}, ErrUnavailable
+	}
+	return DeliveryProof{true, true}, nil
 }

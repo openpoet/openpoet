@@ -68,7 +68,7 @@ func (d *DB) ListBrowserProfiles(ctx context.Context, projectID int64) ([]Browse
 
 func (d *DB) ListEnabledBrowserProfiles(ctx context.Context, projectID int64) ([]BrowserProfile, error) {
 	var items []BrowserProfile
-	err := d.SelectContext(ctx, &items, `SELECT `+browserProfileColumns+` FROM browser_profiles WHERE project_id = ? AND enabled = 1 ORDER BY name`, projectID)
+	err := d.SelectContext(ctx, &items, `SELECT `+browserProfileColumns+` FROM browser_profiles WHERE project_id = ? AND enabled = 1 AND NOT EXISTS (SELECT 1 FROM access_managed_sources m WHERE m.project=browser_profiles.project_id AND m.kind='profile' AND m.name=browser_profiles.name) ORDER BY name`, projectID)
 	return items, err
 }
 
@@ -120,7 +120,7 @@ func (d *DB) ListSharedBrowserProfilesForProject(ctx context.Context, project *P
 	}
 	query := `SELECT ` + browserProfileColumns + ` FROM browser_profiles WHERE shared = 1 AND project_id <> ?`
 	if enabledOnly {
-		query += ` AND enabled = 1`
+		query += ` AND enabled = 1 AND NOT EXISTS (SELECT 1 FROM access_managed_sources m WHERE m.project=browser_profiles.project_id AND m.kind='profile' AND m.name=browser_profiles.name)`
 	}
 	var candidates []BrowserProfile
 	if err := d.SelectContext(ctx, &candidates, query+` ORDER BY name, id`, project.ID); err != nil {
@@ -157,13 +157,23 @@ func (d *DB) ResolveSessionBrowserProfiles(ctx context.Context, project *Project
 	if err != nil {
 		return nil, "", err
 	}
+	managed, err := d.ManagedSources(ctx, project.ID)
+	if err != nil {
+		return nil, "", err
+	}
 	seen := map[string]bool{}
 	out := make([]BrowserProfile, 0, len(own)+len(shared))
 	for _, p := range own {
+		if managed.Contains("playwright-" + p.Name) {
+			continue
+		}
 		seen[p.Name] = true
 		out = append(out, p)
 	}
 	for _, p := range shared {
+		if managed.Contains("playwright-" + p.Name) {
+			continue
+		}
 		if !seen[p.Name] {
 			seen[p.Name] = true
 			out = append(out, p)
@@ -173,7 +183,7 @@ func (d *DB) ResolveSessionBrowserProfiles(ctx context.Context, project *Project
 	if err != nil {
 		return nil, "", err
 	}
-	if !seen[def] {
+	if !seen[def] || managed.Contains("playwright") {
 		def = ""
 	}
 	return out, def, nil

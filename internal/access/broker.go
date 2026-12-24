@@ -91,7 +91,7 @@ func (b *Broker) run(ctx context.Context, i Identity, a authorization, id string
 		go b.watch(op, cancel, i, a)
 		err = b.execute(op, i, a, &out)
 	}
-	if err != nil {
+	if err != nil && out.State != "indeterminate" {
 		out.Result = ""
 		out.State = "failed"
 	}
@@ -104,7 +104,12 @@ func (b *Broker) run(ctx context.Context, i Identity, a authorization, id string
 		if e := tx.GetContext(finish, &state, "SELECT state FROM access_uses WHERE id=?", id); e != nil {
 			return ErrUnavailable
 		}
-		if state == "stopping" {
+		if a.Delivery == "isolated" && (out.State == "delivered" || out.State == "completed") {
+			if _, e := tx.ExecContext(finish, "INSERT INTO access_deliveries(use_id,version,received,consumed) VALUES(?,?,1,?)", id, a.Version, out.State == "completed"); e != nil {
+				return ErrUnavailable
+			}
+		}
+		if state == "stopping" && out.State != "indeterminate" {
 			out.State = "stopped"
 			out.Result = ""
 			err = ErrDenied
@@ -147,6 +152,9 @@ func (b *Broker) recheck(ctx context.Context, i Identity, a authorization) error
 	})
 }
 func (b *Broker) execute(ctx context.Context, i Identity, a authorization, out *Receipt) error {
+	if a.Delivery == "isolated" {
+		return b.deliver(ctx, i, a, out)
+	}
 	if a.Operation != "codex.version" || a.Delivery != "mediated" || b.executor == nil || b.vault == nil {
 		return ErrDenied
 	}

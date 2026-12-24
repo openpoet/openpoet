@@ -32,6 +32,7 @@ type Grant struct {
 type Broker struct {
 	active   sync.Map // use ID -> cancellation function
 	executor Executor
+	receiver Receiver
 	db       *database.DB
 	vault    Vault
 	now      func() time.Time
@@ -69,4 +70,16 @@ func (b *Broker) write(ctx context.Context, f func(*sqlx.Tx) error) error {
 		return ErrUnavailable
 	}
 	return nil
+}
+
+// Connectors must be supplied by the installer, never by a request.
+type Connectors struct {
+	Executor Executor
+	Receiver Receiver
+}
+
+func NewWithConnectors(db *database.DB, vault Vault, now func() time.Time, c Connectors) *Broker {
+	b := New(db, vault, now)
+	b.executor, b.receiver = c.Executor, c.Receiver
+	return b
 }

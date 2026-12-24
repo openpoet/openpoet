@@ -329,7 +329,7 @@ func (m *Manager) StartSession(ctx context.Context, project *database.Project, e
 	m.sessions[sessionID] = rs
 	m.mu.Unlock()
 
-	if err := runner.Start(sessionCtx); err != nil {
+	if err := m.startWithLaunchPolicy(sessionCtx, project, runner); err != nil {
 		cancel()
 		m.mu.Lock()
 		delete(m.sessions, sessionID)
@@ -575,7 +575,7 @@ func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, 
 	m.sessions[sessionID] = rs
 	m.mu.Unlock()
 
-	if err := runner.Start(sessionCtx); err != nil {
+	if err := m.startWithLaunchPolicy(sessionCtx, project, runner); err != nil {
 		cancel()
 		m.mu.Lock()
 		delete(m.sessions, sessionID)
@@ -1790,6 +1790,10 @@ func (m *Manager) ScanOutputForAttention(sessionID string, data []byte) {
 // mcpToken, when non-empty, is passed to the injected mcp-serve subprocess so
 // its API calls carry verified session identity.
 func (m *Manager) buildMCPConfigJSON(ctx context.Context, project *database.Project, sessionID, mcpToken string) (string, error) {
+	managed, err := m.db.ManagedSources(ctx, project.ID)
+	if err != nil {
+		return "", err
+	}
 	mcpServers := make(map[string]interface{})
 	m.mu.RLock()
 	decrypt := m.secretDecrypt
@@ -1802,6 +1806,9 @@ func (m *Manager) buildMCPConfigJSON(ctx context.Context, project *database.Proj
 	}
 	targetsWindows := project.TargetsWindows()
 	for _, server := range servers {
+		if managed.Contains(server.Name) {
+			continue
+		}
 		rawCommand, rawArgs, rawEnv := server.PartsFor(targetsWindows)
 		command, args, env, decodeErr := resolveSessionMCPParts(server.Name, rawCommand, rawArgs, rawEnv, decrypt)
 		if decodeErr != nil {
@@ -1830,6 +1837,9 @@ func (m *Manager) buildMCPConfigJSON(ctx context.Context, project *database.Proj
 		log.Printf("Warning: failed to list project MCP servers: %v", err)
 	}
 	for _, server := range projectServers {
+		if managed.Contains(server.Name) {
+			continue
+		}
 		command, args, env, decodeErr := resolveSessionMCPParts(server.Name, server.Command, server.Args, server.Env, decrypt)
 		if decodeErr != nil {
 			return "", decodeErr
@@ -2100,7 +2110,7 @@ func (m *Manager) StartRemoteSession(ctx context.Context, project *database.Proj
 	m.sessions[sessionID] = rs
 	m.mu.Unlock()
 
-	if err := runner.Start(sessionCtx); err != nil {
+	if err := m.startWithLaunchPolicy(sessionCtx, project, runner); err != nil {
 		cancel()
 		m.mu.Lock()
 		delete(m.sessions, sessionID)
@@ -2126,4 +2136,18 @@ func (m *Manager) StartRemoteSession(ctx context.Context, project *database.Proj
 	go m.monitorSession(sessionID, rs)
 
 	return session, nil
+}
+
+func (m *Manager) startWithLaunchPolicy(ctx context.Context, project *database.Project, runner Runner) error {
+	managed, err := m.db.ManagedSources(ctx, project.ID)
+	if err != nil {
+		return fmt.Errorf("check launch policy: %w", err)
+	}
+	switch r := runner.(type) {
+	case *LocalRunner:
+		r.privateLaunch = len(managed) > 0
+	case *RemoteRunner:
+		r.privateLaunch = len(managed) > 0
+	}
+	return runner.Start(ctx)
 }

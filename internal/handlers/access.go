@@ -28,12 +28,16 @@ func AccessLab(lab *access.Lab) http.Handler {
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Write(page)
-		case r.Method == "POST" && r.URL.Path == "/simulate":
+		case r.Method == "POST" && (r.URL.Path == "/simulate" || r.URL.Path == "/delivery"):
 			if r.Header.Get("Content-Type") != "application/json" {
 				w.WriteHeader(415)
 				return
 			}
-			d, err := lab.Request(r.Context(), lab.Session, lab.RequestData)
+			req := lab.RequestData
+			if r.URL.Path == "/delivery" {
+				req.Credential, req.Delivery, req.Operation, req.Purpose = "sample-input", "isolated", "service.deliver", "demo"
+			}
+			d, err := lab.Request(r.Context(), lab.Session, req)
 			if err != nil {
 				w.WriteHeader(403)
 				return
@@ -43,7 +47,7 @@ func AccessLab(lab *access.Lab) http.Handler {
 				json.NewEncoder(w).Encode(d)
 				return
 			}
-			u, err := lab.Use(r.Context(), lab.Session, access.Use{Scope: lab.RequestData.Scope, GrantID: d.ID, RequestID: r.Header.Get("Idempotency-Key")})
+			u, err := lab.Use(r.Context(), lab.Session, access.Use{Scope: req.Scope, GrantID: d.ID, RequestID: r.Header.Get("Idempotency-Key")})
 			if err != nil {
 				w.WriteHeader(409)
 				return

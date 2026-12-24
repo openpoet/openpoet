@@ -25,6 +25,7 @@ import (
 )
 
 type RemoteRunner struct {
+	privateLaunch bool
 	project       *database.Project
 	envVars       map[string]string
 	outputHandler func([]byte)
@@ -192,6 +193,11 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 		r.mcpConfigPath = files.MCPConfig
 		cmd = "sh " + shellQuote(files.Launcher)
 	} else {
+		if err := r.checkLauncherFailure(); err != nil {
+			session.Close()
+			client.Close()
+			return err
+		}
 		log.Printf("[remote] launcher upload failed, starting inline: %v", uerr)
 		// Using 'export' so env vars are inherited by the backend and its child processes.
 		// Prepend common binary paths so tools like claude are found in non-interactive SSH sessions
@@ -1118,4 +1124,11 @@ func init() {
 	SetRemoteRunnerFactory(func(project *database.Project, envVars map[string]string, outputHandler func([]byte), decryptFunc func(string, string) (string, error), cliArgs []string) (Runner, error) {
 		return NewRemoteRunner(project, envVars, outputHandler, decryptFunc, cliArgs)
 	})
+}
+
+func (r *RemoteRunner) checkLauncherFailure() error {
+	if r.privateLaunch {
+		return errors.New("private launch unavailable")
+	}
+	return nil
 }
