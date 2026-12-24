@@ -49,6 +49,9 @@ func (b *Broker) Capture(ctx context.Context, owner, id string, src io.Reader) e
 		if _, e = tx.ExecContext(ctx, "INSERT INTO access_versions(credential,version,handle,active) VALUES(?,?,?,1)", id, version+1, handle); e != nil {
 			return ErrUnavailable
 		}
+		if _, e = tx.ExecContext(ctx, "UPDATE access_auth_challenges SET closed_at=? WHERE credential=? AND closed_at IS NULL", b.now().Unix(), id); e != nil {
+			return ErrUnavailable
+		}
 		return b.audit(ctx, tx, "captured", Identity{Agent: owner}, authorization{Grant: Grant{Credential: id}, Version: version + 1}, "")
 	})
 	if err != nil {

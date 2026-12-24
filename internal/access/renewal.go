@@ -1,0 +1,219 @@
+package access
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
+)
+
+// A connector must verify the returned identity and effective permissions
+// with its provider. It transfers ownership of the material to the broker.
+type RefreshSpec struct {
+	Provider, Identity, Permission string
+	Scope                          Scope
+}
+type RefreshResult struct {
+	Identity, Permission, Channel string
+	ExpiresAt                     int64
+	Material                      []byte
+}
+type Refresher interface {
+	Refresh(context.Context, RefreshSpec) (RefreshResult, error)
+}
+
+var (
+	ErrTransient    = errors.New("transient provider failure")
+	ErrInteraction  = errors.New("private interaction required")
+	ErrInvalidGrant = errors.New("provider login no longer valid")
+)
+
+type claim struct {
+	a       authorization
+	spec    RefreshSpec
+	attempt string
+	tries   int
+}
+
+// Human login is never a fallback identity for machine operations.
+func (s *RefreshSpec) automatic() bool {
+	switch s.Provider {
+	case "google-workload":
+		s.Permission = "workload:" + s.Scope.Service
+	case "github-app":
+		s.Permission = "contents:read:" + s.Scope.Service
+	case "playwright-extension":
+		s.Permission = "profile:" + s.Scope.Service
+	default:
+		return false
+	}
+	return true
+}
+
+func (b *Broker) renew(ctx context.Context, i Identity, u Use) error {
+	op, stop := context.WithTimeout(ctx, 30*time.Second)
+	defer stop()
+	for {
+		var c claim
+		var wait bool
+		err := b.write(op, func(tx *sqlx.Tx) error {
+			a, err := b.authorize(op, tx, i, u.GrantID, u.Scope)
+			if err != ErrRenew {
+				return err
+			}
+			c.a = a
+			c.spec.Scope = a.Scope
+			if tx.QueryRowContext(op, "SELECT provider,identity FROM access_credentials WHERE id=?", a.Credential).Scan(&c.spec.Provider, &c.spec.Identity) != nil {
+				return ErrUnavailable
+			}
+			var state string
+			var next int64
+			err = tx.QueryRowContext(op, "SELECT state,next_at,tries FROM access_renewals WHERE credential=? AND version=?", a.Credential, a.Version).Scan(&state, &next, &c.tries)
+			if err != nil && err != sql.ErrNoRows {
+				return ErrUnavailable
+			}
+			now := b.now().Unix()
+			if state == "challenge" || state == "renewed" {
+				return ErrRenew
+			}
+			if state == "running" && next > now {
+				wait = true
+				return nil
+			}
+			if state == "retry" && next > now {
+				return ErrUnavailable
+			}
+			c.attempt = uuid.NewString()
+			c.tries++
+			_, err = tx.ExecContext(op, `INSERT INTO access_renewals(credential,version,attempt,state,next_at,tries,service,operation) VALUES(?,?,?,'running',?,?,?,?)
+ ON CONFLICT(credential,version) DO UPDATE SET attempt=excluded.attempt,state='running',next_at=excluded.next_at,tries=excluded.tries,service=excluded.service,operation=excluded.operation`, a.Credential, a.Version, c.attempt, now+45, c.tries, a.Service, a.Operation)
+			if err != nil {
+				return ErrUnavailable
+			}
+			return b.audit(op, tx, "renewing", i, a, "")
+		})
+		if err != nil {
+			return err
+		}
+		if !wait {
+			if c.attempt == "" {
+				return nil
+			}
+			return b.refreshClaim(op, i, c)
+		}
+		select {
+		case <-op.Done():
+			return ErrUnavailable
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
+}
+
+func (b *Broker) refreshClaim(ctx context.Context, i Identity, c claim) error {
+	var r RefreshResult
+	var reason string
+	var err error
+	v, writable := b.vault.(WritableVault)
+	if !c.spec.automatic() {
+		reason = "interactive"
+	}
+	if reason == "" {
+		if b.refresh == nil || !writable {
+			reason = "unavailable"
+		} else {
+			r, err = b.refresh.Refresh(ctx, c.spec)
+			defer clear(r.Material)
+			switch {
+			case errors.Is(err, ErrTransient) && c.tries < 4:
+				reason = "retry"
+			case errors.Is(err, ErrInvalidGrant):
+				reason = "invalid_grant"
+			case errors.Is(err, ErrInteraction):
+				reason = "interaction"
+			case err != nil:
+				reason = "unavailable"
+			case r.Channel != "private":
+				reason = "unsafe_channel"
+			case r.Identity != c.spec.Identity || r.Permission != c.spec.Permission:
+				reason = "identity_or_scope"
+			case len(r.Material) == 0 || len(r.Material) > 65536 || r.ExpiresAt <= b.now().Unix():
+				reason = "invalid_result"
+			}
+		}
+	}
+	handle := ""
+	if reason == "" && ctx.Err() == nil {
+		handle = uuid.NewString()
+		if v.Put(handle, r.Material) != nil {
+			reason = "retry"
+			handle = ""
+		}
+	}
+	finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer stop()
+	a := c.a
+	var outcome error
+	err = b.write(finish, func(tx *sqlx.Tx) error {
+		now := b.now().Unix()
+		var lease int64
+		if tx.GetContext(finish, &lease, "SELECT next_at FROM access_renewals WHERE credential=? AND version=? AND attempt=? AND state='running'", a.Credential, a.Version, c.attempt) != nil {
+			return ErrDenied
+		}
+		current, e := b.authorize(finish, tx, i, a.ID, a.Scope)
+		state, next := "renewed", int64(0)
+		var expiry any
+		switch {
+		case e != ErrRenew || current != a || ctx.Err() != nil || lease <= now:
+			state, outcome = "discarded", ErrDenied
+		case reason == "retry":
+			state, next, outcome = "retry", now+(1<<min(c.tries, 6)), ErrUnavailable
+		case reason != "":
+			state, outcome = "challenge", ErrRenew
+			_, e = tx.ExecContext(finish, `INSERT INTO access_auth_challenges(id,credential,version,reason,opened_at) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`, uuid.NewString(), a.Credential, a.Version, reason, now)
+			if e != nil {
+				return ErrUnavailable
+			}
+		default:
+			if handle == "" || r.ExpiresAt <= now {
+				return ErrUnavailable
+			}
+			if _, e = tx.ExecContext(finish, "UPDATE access_versions SET active=0 WHERE credential=? AND version=?", a.Credential, a.Version); e != nil {
+				return ErrUnavailable
+			}
+			if _, e = tx.ExecContext(finish, "INSERT INTO access_versions(credential,version,active,handle,expires_at) VALUES(?,?,1,?,?)", a.Credential, a.Version+1, handle, r.ExpiresAt); e != nil {
+				return ErrUnavailable
+			}
+			expiry = r.ExpiresAt
+		}
+		if _, e = tx.ExecContext(finish, "UPDATE access_renewals SET state=?,next_at=?,expires_at=? WHERE attempt=?", state, next, expiry, c.attempt); e != nil {
+			return ErrUnavailable
+		}
+		if outcome == nil {
+			a.Version++
+		}
+		return b.audit(finish, tx, state, i, a, "")
+	})
+	if (err != nil || outcome != nil) && handle != "" {
+		v.Forget(handle)
+	}
+	if err != nil {
+		return err
+	}
+	return outcome
+}
+
+type Challenge struct {
+	ID, Credential, Reason string
+	Opened                 int64
+}
+
+func (b *Broker) Challenges(ctx context.Context, owner string) ([]Challenge, error) {
+	out := []Challenge{}
+	err := b.db.Reader().SelectContext(ctx, &out, `SELECT h.id,h.credential,h.reason,h.opened_at opened FROM access_auth_challenges h
+ JOIN access_credentials c ON c.id=h.credential JOIN access_principals p ON p.id=c.owner
+ WHERE p.id=? AND p.kind='owner' AND p.enabled=1 AND h.closed_at IS NULL ORDER BY h.opened_at`, owner)
+	return out, err
+}

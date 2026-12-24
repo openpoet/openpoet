@@ -18,6 +18,7 @@ type Provider interface {
 	Use(context.Context, Identity, Use) (Receipt, error)
 	Receipt(context.Context, Identity, string) (Receipt, error)
 	List(context.Context, string, Identity) ([]AccessRow, error)
+	Challenges(context.Context, string) ([]Challenge, error)
 	History(context.Context, string, int64) ([]Event, error)
 	Decide(context.Context, string, string, bool) error
 	Revoke(context.Context, string, string) (int, error)
@@ -81,7 +82,7 @@ func NewHandler(p Provider, auth Authenticate) http.Handler {
 			return []string{"emergency.revoke"}, nil
 		}
 		if c.Owner != "" {
-			return []string{"decide", "revoke", "events"}, nil
+			return []string{"decide", "revoke", "events", "challenges"}, nil
 		}
 		return []string{"access-requests", "uses"}, nil
 	})
@@ -138,6 +139,12 @@ func NewHandler(p Provider, auth Authenticate) http.Handler {
 			return nil, ErrDenied
 		}
 		return p.List(r.Context(), c.Owner, c.Identity)
+	})
+	route("GET /v1/challenges", func(c Caller, r *http.Request) (any, error) {
+		if c.Owner == "" {
+			return nil, ErrDenied
+		}
+		return p.Challenges(r.Context(), c.Owner)
 	})
 	route("GET /v1/events", func(c Caller, r *http.Request) (any, error) {
 		if c.Owner == "" {

@@ -23,6 +23,9 @@ type Use struct {
 }
 
 func (b *Broker) Use(ctx context.Context, i Identity, u Use) (Receipt, error) {
+	return b.use(ctx, i, u, true)
+}
+func (b *Broker) use(ctx context.Context, i Identity, u Use, mayRenew bool) (Receipt, error) {
 	if !i.valid() || !u.Scope.valid() || !valid(u.GrantID, u.RequestID) {
 		return Receipt{}, ErrDenied
 	}
@@ -57,6 +60,12 @@ func (b *Broker) Use(ctx context.Context, i Identity, u Use) (Receipt, error) {
 	})
 	if err != nil {
 		return Receipt{}, err
+	}
+	if decision == ErrRenew && mayRenew {
+		if err := b.renew(ctx, i, u); err != nil {
+			return Receipt{}, err
+		}
+		return b.use(ctx, i, u, false)
 	}
 	if !fresh {
 		return out, decision

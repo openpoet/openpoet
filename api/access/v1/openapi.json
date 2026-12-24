@@ -351,6 +351,43 @@
           }
         }
       }
+    },
+    "/v1/challenges": {
+      "get": {
+        "description": "Owner only. Pending private challenges contain no login URL or payload.",
+        "responses": {
+          "200": {
+            "description": "Pending challenges",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "ID": {
+                        "type": "string"
+                      },
+                      "Credential": {
+                        "type": "string"
+                      },
+                      "Reason": {
+                        "type": "string"
+                      },
+                      "Opened": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
     }
   }
 }

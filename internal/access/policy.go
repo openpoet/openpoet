@@ -34,7 +34,9 @@ const scopeSQL = `SELECT h.owner,h.id,h.environment,h.os,t.id,t.verified_key,r.a
  JOIN access_principals client ON client.id=? AND client.kind='client' AND client.enabled=1
  JOIN access_permissions x ON x.principal=agent.id AND x.service=s.id AND x.operation=?
  JOIN access_permissions y ON y.principal=client.id AND y.service=s.id AND y.operation=x.operation
- WHERE s.project=? AND s.id=? AND c.id=?`
+ WHERE s.project=? AND s.id=? AND c.id=?
+ AND NOT EXISTS(SELECT 1 FROM access_renewals z WHERE z.credential=v.credential AND z.state='renewed'
+ AND z.version+1=v.version AND (z.service<>s.id OR z.operation<>x.operation))`
 
 func resolve(ctx context.Context, tx *sqlx.Tx, g Grant) (authorization, error) {
 	var a authorization

@@ -48,12 +48,16 @@
             const result = path && await request(path, body);
             const rows = await request('v1/grants');
             const activity = await request('v1/events');
+            const challenges = await request('v1/challenges');
+            document.querySelector('#challenges').replaceChildren(...challenges.map(c => element('p',
+                [date(c.Opened), c.Credential, c.Reason, 'Private verification required'].join(' · '))));
             grants.replaceChildren(...rows.map(card));
             events.replaceChildren(...activity.reverse().map(e => element('li',
                 [date(e.At), e.Kind, e.Actor, e.Session, e.Operation, e.Service, e.Purpose, e.UseID].filter(Boolean).join(' · '))));
             status.textContent = result?.Result || result?.State || (result?.Pending ? 'Stopping' : 'Up to date');
         } catch {
             status.textContent = 'Unable to confirm the current state. Refresh before retrying.';
+            document.querySelector('#challenges').replaceChildren();
             grants.replaceChildren();
             events.replaceChildren();
         } finally {
