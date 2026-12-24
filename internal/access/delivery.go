@@ -81,6 +81,7 @@ func (b *Broker) deliver(ctx context.Context, i Identity, a authorization, out *
 	if err != nil || bound != 1 || b.receiver.Verify(ctx, a.Destination) != nil {
 		return ErrDenied
 	}
+	dispatched := false
 	var proof DeliveryProof
 	err = b.vault.With(ctx, a.handle, func(p []byte) error {
 		if err := b.write(ctx, func(tx *sqlx.Tx) error {
@@ -98,10 +99,17 @@ func (b *Broker) deliver(ctx context.Context, i Identity, a authorization, out *
 			return err
 		}
 		var e error
+		dispatched = true
 		proof, e = b.receiver.Deliver(ctx, a.Destination, out.ID, bytes.NewReader(p))
 		return e
 	})
-	if err != nil || !proof.Received {
+	if !dispatched {
+		if ctx.Err() != nil || err == ErrDenied {
+			return ErrDenied
+		}
+		return ErrUnavailable
+	}
+	if !proof.Received {
 		out.State = "indeterminate"
 		return ErrUnavailable
 	}
