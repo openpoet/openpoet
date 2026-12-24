@@ -94,7 +94,7 @@ func (b *Broker) deliver(ctx context.Context, i Identity, a authorization, out *
 			if e != nil {
 				return ErrUnavailable
 			}
-			_, e = tx.ExecContext(ctx, "INSERT INTO access_recycles(use_id,destination) VALUES(?,?)", out.ID, string(raw))
+			_, e = tx.ExecContext(ctx, "INSERT INTO access_recycles(use_id,destination,grant_id,version,device) VALUES(?,?,?,?,(SELECT device FROM access_device_sessions WHERE session=?))", out.ID, string(raw), a.ID, a.Version, i.Session)
 			return e
 		}); err != nil {
 			return err
@@ -164,9 +164,9 @@ func (b *Broker) recycle(ctx context.Context, grant string) (int, error) {
 		ID, Destination, Actor, Client, Session, Credential, Operation, Purpose string
 		Version, Revision                                                       int64
 	}
-	if err := b.db.Reader().SelectContext(ctx, &rows, `SELECT u.id,r.destination,u.actor,u.client,u.session,g.credential,g.operation,g.purpose,u.version,u.revision
- FROM access_recycles r JOIN access_uses u ON u.id=r.use_id JOIN access_grants g ON g.id=u.grant_id WHERE g.id=? AND (g.revoked_at IS NOT NULL OR r.recall=1)
- AND r.discarded_at IS NULL AND u.state NOT IN ('queued','running','stopping')`, grant); err != nil {
+	if err := b.db.Reader().SelectContext(ctx, &rows, `SELECT r.use_id id,r.destination,g.consumer actor,g.client,coalesce(u.session,'') session,g.credential,g.operation,g.purpose,r.version,g.revision
+ FROM access_recycles r LEFT JOIN access_uses u ON u.id=r.use_id JOIN access_grants g ON g.id=r.grant_id WHERE g.id=? AND (g.revoked_at IS NOT NULL OR r.recall=1)
+ AND r.discarded_at IS NULL AND coalesce(u.state,'') NOT IN ('queued','running','stopping')`, grant); err != nil {
 		return 0, ErrUnavailable
 	}
 	var warning error
@@ -193,8 +193,9 @@ func (b *Broker) recycle(ctx context.Context, grant string) (int, error) {
 		}
 	}
 	var n int
-	if e := b.db.Reader().GetContext(ctx, &n, `SELECT count(*) FROM access_uses u LEFT JOIN access_recycles r ON r.use_id=u.id
- WHERE u.grant_id=? AND (u.state='stopping' OR (r.use_id IS NOT NULL AND r.discarded_at IS NULL AND (r.recall=1 OR EXISTS(SELECT 1 FROM access_grants WHERE id=u.grant_id AND revoked_at IS NOT NULL))))`, grant); e != nil {
+	if e := b.db.Reader().GetContext(ctx, &n, `SELECT (SELECT count(*) FROM access_uses WHERE grant_id=?1 AND state='stopping')
+ + (SELECT count(*) FROM access_recycles r JOIN access_grants g ON g.id=r.grant_id LEFT JOIN access_uses u ON u.id=r.use_id
+ WHERE g.id=?1 AND r.discarded_at IS NULL AND coalesce(u.state,'')<>'stopping' AND (r.recall=1 OR g.revoked_at IS NOT NULL))`, grant); e != nil {
 		return 0, ErrUnavailable
 	}
 	return n, warning
@@ -228,8 +229,8 @@ func (b *Broker) discardFailure(ctx context.Context, id string) error {
 }
 func (b *Broker) discardEvent(ctx context.Context, tx *sqlx.Tx, id, owner, kind, reason string) error {
 	var a authorization
-	if tx.QueryRowContext(ctx, `SELECT g.id,g.granted_by,g.project,g.service,g.credential,g.operation,g.revision,u.version
- FROM access_recycles r JOIN access_uses u ON u.id=r.use_id JOIN access_grants g ON g.id=u.grant_id
+	if tx.QueryRowContext(ctx, `SELECT g.id,g.granted_by,g.project,g.service,g.credential,g.operation,g.revision,r.version
+ FROM access_recycles r LEFT JOIN access_uses u ON u.id=r.use_id JOIN access_grants g ON g.id=r.grant_id
  JOIN access_principals p ON p.id=g.granted_by AND p.kind='owner' AND p.enabled=1
  WHERE r.use_id=? AND r.warned_at IS NOT NULL AND r.discarded_at IS NULL AND (r.recall=1 OR g.revoked_at IS NOT NULL)`, id).Scan(&a.ID, &a.Owner, &a.Project, &a.Service, &a.Credential, &a.Operation, &a.Revision, &a.Version) != nil || owner != "" && owner != a.Owner {
 		return ErrDenied

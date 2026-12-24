@@ -85,7 +85,10 @@ func (b *Broker) Cut(ctx context.Context, actor string, c Cut) (int, error) {
 					return ErrUnavailable
 				}
 			}
-			if tx.SelectContext(ctx, &grants, "SELECT DISTINCT grant_id FROM access_uses WHERE session IN ("+sessions+")", c.Target, actor) != nil {
+			if _, e := tx.ExecContext(ctx, "UPDATE access_recycles SET recall=1 WHERE device=? AND grant_id IN (SELECT id FROM access_grants WHERE granted_by=?)", c.Target, actor); e != nil {
+				return ErrUnavailable
+			}
+			if tx.SelectContext(ctx, &grants, "SELECT DISTINCT grant_id FROM access_uses WHERE session IN ("+sessions+") UNION SELECT grant_id FROM access_recycles WHERE device=? AND grant_id IN (SELECT id FROM access_grants WHERE granted_by=?)", c.Target, actor, c.Target, actor) != nil {
 				return ErrUnavailable
 			}
 		default:

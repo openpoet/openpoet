@@ -107,7 +107,7 @@ func Restore(ctx context.Context, db *database.DB, v Vault, now func() time.Time
 				}
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE access_recycles SET recall=1 WHERE use_id IN (SELECT u.id FROM access_uses u JOIN access_device_sessions d USING(session) JOIN access_cuts c ON c.scope='device' AND c.owner=d.owner AND c.target=d.device)`); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE access_recycles SET recall=1 WHERE EXISTS(SELECT 1 FROM access_cuts c JOIN access_grants g ON c.owner=g.granted_by WHERE c.scope='device' AND c.target=access_recycles.device AND g.id=access_recycles.grant_id) OR use_id IN (SELECT u.id FROM access_uses u JOIN access_device_sessions d USING(session) JOIN access_cuts c ON c.scope='device' AND c.owner=d.owner AND c.target=d.device)`); err != nil {
 			return ErrUnavailable
 		}
 		for _, digest := range m.Intents {

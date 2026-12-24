@@ -32,9 +32,9 @@ func (b *Broker) Prune(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE access_chain SET anchor=coalesce((SELECT seal FROM access_events WHERE at<? ORDER BY seq DESC LIMIT 1),anchor) WHERE id=1`, cutoff); err != nil {
 			return ErrUnavailable
 		}
-		const oldUses = "SELECT id FROM access_uses WHERE started_at<? AND state NOT IN ('queued','running','stopping') AND NOT EXISTS(SELECT 1 FROM access_recycles r WHERE r.use_id=access_uses.id AND r.discarded_at IS NULL)"
+		const oldUses = "SELECT id FROM access_uses WHERE started_at<? AND state NOT IN ('queued','running','stopping')"
 		for _, q := range []string{
-			"DELETE FROM access_recycles WHERE use_id IN (" + oldUses + ")",
+			"DELETE FROM access_recycles WHERE discarded_at<?",
 			"DELETE FROM access_deliveries WHERE use_id IN (" + oldUses + ")",
 			"DELETE FROM access_receipts WHERE use_id IN (" + oldUses + ")",
 			"DELETE FROM access_uses WHERE id IN (" + oldUses + ")",
@@ -70,9 +70,8 @@ func (b *Broker) Prune(ctx context.Context) error {
 	// idempotent so an interrupted sweep can be retried outside the writer.
 	var refs []string
 	if b.db.Reader().SelectContext(ctx, &refs, `SELECT v.handle FROM access_versions v WHERE v.active=0 AND NOT EXISTS(
- SELECT 1 FROM access_uses u JOIN access_grants g ON g.id=u.grant_id LEFT JOIN access_recycles r ON r.use_id=u.id
- WHERE g.credential=v.credential AND u.version=v.version AND (u.state IN ('queued','running','stopping')
- OR (r.use_id IS NOT NULL AND r.discarded_at IS NULL)))`) != nil {
+ SELECT 1 FROM access_uses u JOIN access_grants g ON g.id=u.grant_id
+ WHERE g.credential=v.credential AND u.version=v.version AND u.state IN ('queued','running','stopping'))`) != nil {
 		return ErrUnavailable
 	}
 	for _, ref := range refs {
@@ -94,7 +93,7 @@ func (b *Broker) RunMaintenance(ctx context.Context, interval time.Duration, rep
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		var ids []string
-		err := b.db.Reader().SelectContext(ctx, &ids, `SELECT DISTINCT g.id FROM access_grants g JOIN access_uses u ON u.grant_id=g.id JOIN access_recycles r ON r.use_id=u.id WHERE (g.revoked_at IS NOT NULL OR r.recall=1) AND r.discarded_at IS NULL`)
+		err := b.db.Reader().SelectContext(ctx, &ids, `SELECT DISTINCT g.id FROM access_grants g JOIN access_recycles r ON r.grant_id=g.id WHERE (g.revoked_at IS NOT NULL OR r.recall=1) AND r.discarded_at IS NULL`)
 		if err == nil {
 			for _, id := range ids {
 				op, stop := context.WithTimeout(ctx, 10*time.Second)
