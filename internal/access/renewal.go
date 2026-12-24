@@ -35,11 +35,21 @@ var (
 	ErrInvalidGrant = errors.New("provider login no longer valid")
 )
 
+// SingleUse providers cannot safely retry after an ambiguous response.
+// Require private recovery rather than replaying consumed inputs.
+type SingleUseProvider interface{ SingleUse() bool }
+
+func (b *Broker) singleUse() bool {
+	p, ok := b.refresh.(SingleUseProvider)
+	return ok && p.SingleUse()
+}
+
 type claim struct {
-	a       authorization
-	spec    RefreshSpec
-	attempt string
-	tries   int
+	uncertain bool
+	a         authorization
+	spec      RefreshSpec
+	attempt   string
+	tries     int
 }
 
 // Human login is never a fallback identity for machine operations.
@@ -79,7 +89,7 @@ func (b *Broker) renew(ctx context.Context, i Identity, u Use) error {
 	defer stop()
 	for {
 		var c claim
-		var wait bool
+		var wait time.Duration
 		err := b.write(op, func(tx *sqlx.Tx) error {
 			a, err := b.authorize(op, tx, i, u.GrantID, u.Scope)
 			if err != ErrRenew {
@@ -105,12 +115,13 @@ func (b *Broker) renew(ctx context.Context, i Identity, u Use) error {
 				return ErrRenew
 			}
 			if state == "running" && next > now {
-				wait = true
+				wait = time.Duration(next-now) * time.Second
 				return nil
 			}
-			if state == "retry" && next > now {
+			if (state == "retry" || state == "discarded") && next > now {
 				return ErrUnavailable
 			}
+			c.uncertain = (state == "running" || state == "discarded") && b.singleUse()
 			c.attempt = uuid.NewString()
 			c.tries++
 			_, err = tx.ExecContext(op, `INSERT INTO access_renewals(credential,version,attempt,state,next_at,tries,service,operation) VALUES(?,?,?,'running',?,?,?,?)
@@ -123,16 +134,28 @@ func (b *Broker) renew(ctx context.Context, i Identity, u Use) error {
 		if err != nil {
 			return err
 		}
-		if !wait {
+		if wait == 0 {
 			if c.attempt == "" {
 				return nil
 			}
 			return b.refreshClaim(op, i, c)
 		}
-		select {
-		case <-op.Done():
-			return ErrUnavailable
-		case <-time.After(30 * time.Millisecond):
+		// Wait on the read pool. Only re-enter the writer once the
+		// observed generation has completed or its lease has expired.
+		deadline := time.Now().Add(wait)
+		for time.Now().Before(deadline) {
+			select {
+			case <-op.Done():
+				return ErrUnavailable
+			case <-time.After(100 * time.Millisecond):
+			}
+			var running int
+			if b.db.Reader().GetContext(op, &running, `SELECT count(*) FROM access_renewals r JOIN access_versions v ON v.credential=r.credential AND v.version=r.version AND v.active=1 WHERE r.credential=? AND r.version=? AND r.state='running'`, c.a.Credential, c.a.Version) != nil {
+				return ErrUnavailable
+			}
+			if running == 0 {
+				break
+			}
 		}
 	}
 }
@@ -142,7 +165,9 @@ func (b *Broker) refreshClaim(ctx context.Context, i Identity, c claim) error {
 	var reason string
 	var err error
 	v, writable := b.vault.(WritableVault)
-	if !c.spec.automatic() {
+	if c.uncertain || c.tries > 4 {
+		reason = "recovery_required"
+	} else if !c.spec.automatic() {
 		reason = "interactive"
 	}
 	if reason == "" {
@@ -154,7 +179,7 @@ func (b *Broker) refreshClaim(ctx context.Context, i Identity, c claim) error {
 			r, err = b.refresh.Refresh(ctx, spec)
 			defer clear(r.Material)
 			switch {
-			case errors.Is(err, ErrTransient) && c.tries < 4:
+			case err != nil && !b.singleUse() && !errors.Is(err, ErrInvalidGrant) && !errors.Is(err, ErrInteraction) && !errors.Is(err, ErrDenied) && c.tries < 4:
 				reason = "retry"
 			case errors.Is(err, ErrInvalidGrant):
 				reason = "invalid_grant"
@@ -195,7 +220,13 @@ func (b *Broker) refreshClaim(ctx context.Context, i Identity, c claim) error {
 		var expiry any
 		switch {
 		case scopeErr != nil || !slices.Equal(scopes, c.spec.Operations) || e != ErrRenew || current != a || ctx.Err() != nil || lease <= now:
-			state, outcome = "discarded", ErrDenied
+			state, next, outcome = "discarded", now+(1<<min(c.tries, 6)), ErrDenied
+			if b.singleUse() && current.Version == a.Version {
+				state = "challenge"
+				if _, e = tx.ExecContext(finish, `INSERT INTO access_auth_challenges(id,credential,version,reason,opened_at) VALUES(?,?,?,'rotation_uncertain',?) ON CONFLICT DO NOTHING`, uuid.NewString(), a.Credential, a.Version, now); e != nil {
+					return ErrUnavailable
+				}
+			}
 		case reason == "retry":
 			state, next, outcome = "retry", now+(1<<min(c.tries, 6)), ErrUnavailable
 		case reason != "":
