@@ -263,7 +263,7 @@ func Run(args []string) {
 		if agent.sessionID != "" {
 			agent.cancelSession()
 		}
-		agent.postHookEvent("mode_changed", map[string]interface{}{"mode": "idle"})
+		agent.postHookEvent("mode_changed", map[string]interface{}{"mode": "idle", "turn_status": "cancelled"})
 		agent.stop()
 		cancel()
 		os.Exit(0)
@@ -369,15 +369,18 @@ func Run(args []string) {
 		result, err := agent.prompt(ctx, input)
 		// Flush any trailing tool tracking (last tool before prompt completed)
 		agent.emitPostToolUse()
+		turnStatus := "completed"
 		if err != nil {
+			turnStatus = "failed"
 			fmt.Printf("\r\n%sError: %s%s\r\n\r\n", colorRed, err, colorReset)
 		} else if result != nil && result.StopReason == "cancelled" {
+			turnStatus = "interrupted"
 			fmt.Printf("\r\n%s(cancelled)%s\r\n\r\n", colorYellow, colorReset)
 		} else {
 			fmt.Printf("\r\n")
 		}
 
-		agent.postHookEvent("mode_changed", map[string]interface{}{"mode": "idle"})
+		agent.postHookEvent("mode_changed", map[string]interface{}{"mode": "idle", "turn_status": turnStatus})
 	}
 
 done:

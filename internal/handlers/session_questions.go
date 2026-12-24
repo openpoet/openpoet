@@ -388,7 +388,8 @@ func (g *promptCardGate) forget(sessionID string) {
 // startSessionQuestionMonitor publishes platform.session.awaiting_input when
 // a session starts waiting on a question and platform.session.input_resolved
 // when it stops, so automation clients can react without polling every
-// session. Consumers read the question itself with sessions.get.
+// session. Consumers read the question itself with sessions.get. The same
+// look feeds the typed events (sessionMilestones).
 func (a *API) startSessionQuestionMonitor(questions platformSessionQuestions, effects application.SessionEffects) {
 	if a.sessionMgr == nil || effects == nil {
 		return
@@ -401,6 +402,10 @@ func (a *API) startSessionQuestionMonitor(questions platformSessionQuestions, ef
 			ticker := time.NewTicker(questionMonitorInterval)
 			defer ticker.Stop()
 			reconciled := false
+			var milestones *sessionMilestones
+			if a.hookHandler != nil {
+				milestones = a.hookHandler.milestones
+			}
 			for range ticker.C {
 				ctx := context.Background()
 				running := make(map[string]bool)
@@ -408,6 +413,9 @@ func (a *API) startSessionQuestionMonitor(questions platformSessionQuestions, ef
 					running[id] = true
 					current := ""
 					q, _ := questions.PendingQuestion(ctx, id)
+					if milestones != nil {
+						milestones.observeInput(id, q)
+					}
 					if q != nil {
 						current = q.ID
 					}
@@ -440,6 +448,10 @@ func (a *API) startSessionQuestionMonitor(questions platformSessionQuestions, ef
 						gate.forget(id)
 						a.syncDecisionPrompt(ctx, id, nil)
 					}
+				}
+				if milestones != nil {
+					milestones.dropEndedInputs(running)
+					milestones.checkScreens()
 				}
 				if !reconciled {
 					reconciled = true

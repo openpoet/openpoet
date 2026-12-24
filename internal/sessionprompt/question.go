@@ -107,6 +107,28 @@ func IsOwnerDecision(q *Question) bool {
 	return false
 }
 
+// What a pending question asks for (RequestKind).
+const (
+	RequestQuestion = "question" // an answer: the agent's question, a menu, a y/n
+	RequestApproval = "approval" // a yes to something the agent wants to do
+)
+
+// RequestKind reduces a question's kind to whether the session waits for an
+// answer or for an approval. A kind it does not know is a question, unless
+// one of its options grants a permission.
+func RequestKind(q *Question) string {
+	switch q.Kind {
+	case KindToolPermission, KindPlanApproval, KindWorkspaceTrust, KindBypassPermissions:
+		return RequestApproval
+	}
+	for _, option := range q.Options {
+		if option.GrantsPermission {
+			return RequestApproval
+		}
+	}
+	return RequestQuestion
+}
+
 // HashID derives a stable question id from its content, so the same dialog
 // keeps its id across repaints and a different dialog never reuses it.
 func HashID(prefix string, parts ...string) string {

@@ -172,6 +172,9 @@ type HookHandler struct {
 	bootID            string                       // part of every turn token, so a token never survives a restart
 	permissionTimeout time.Duration                // how long a permission request waits for an answer (590 s)
 	inputs            *sessioninput.Tracker        // who wrote each session's last accepted prompt
+	// milestones publishes the typed session events (needs_input,
+	// input_resolved, run_settled).
+	milestones *sessionMilestones
 }
 
 // ACPUsageInfo holds Copilot ACP usage tracking data for a session.
@@ -215,6 +218,7 @@ func NewHookHandler(hub *websocket.Hub, notifService *notifications.Service, ses
 		bootID:            newHookBootID(),
 		permissionTimeout: 590 * time.Second,
 		inputs:            sessioninput.NewTracker(),
+		milestones:        newSessionMilestones(),
 	}
 }
 
@@ -442,6 +446,17 @@ func (h *HookHandler) setSessionTurn(sessionID string, open bool, reason string,
 		shortID = shortID[:8]
 	}
 	log.Printf("[hooks] Turn %s: session=%s (%s)", map[bool]string{true: "opened", false: "closed"}[open], shortID, reason)
+}
+
+// persistTurn hands the session's current turn to the observer again.
+func (h *HookHandler) persistTurn(sessionID string) {
+	h.mu.Lock()
+	turn, known := h.turns[sessionID]
+	observer := h.turnObserver
+	h.mu.Unlock()
+	if known && observer != nil {
+		observer(sessionID, turn)
+	}
 }
 
 // recordPermissionMode keeps a Claude Code hook event's permission_mode as the
@@ -727,6 +742,11 @@ func (h *HookHandler) HandlePermission(w http.ResponseWriter, r *http.Request) {
 	case resp := <-responseCh:
 		// User responded
 		cancel()
+		if resp.Behavior == "passthrough" {
+			h.milestones.noteInput(sessionID, hookQuestionID(sessionID, parked.createdAt), inputDismissed)
+		} else {
+			h.milestones.noteInput(sessionID, hookQuestionID(sessionID, parked.createdAt), inputAnswered)
+		}
 		dropParked()
 
 		// Mark session notifications as read and cancel push
@@ -908,6 +928,9 @@ func (h *HookHandler) HandlePermission(w http.ResponseWriter, r *http.Request) {
 	case <-ctx.Done():
 		// Timeout or context cancelled
 		timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+		if timedOut {
+			h.milestones.noteInput(sessionID, hookQuestionID(sessionID, parked.createdAt), inputTimeout)
+		}
 		dropParked()
 		cancel()
 		if timedOut {
@@ -1321,6 +1344,8 @@ func (h *HookHandler) preToolUseVerdict(ctx context.Context, sessionID string, h
 		h.OnToolEvent(sessionID, "PreToolUse", hookEvent)
 	}
 
+	h.milestones.touch(sessionID)
+
 	deny, reason := false, ""
 	if h.GatePreToolUse != nil {
 		deny, reason = h.GatePreToolUse(ctx, sessionID, toolName, toolInput)
@@ -1470,6 +1495,7 @@ func (h *HookHandler) applyHookEvent(sessionID, backend string, hookEvent map[st
 
 	h.recordPermissionMode(sessionID, hookEvent)
 	h.noteHookEvent(sessionID, eventName, hookEvent)
+	h.milestones.observeHook(sessionID, backend, eventName, hookEvent, emittedAt)
 	h.trackTurnFromEvent(sessionID, eventName, hookEvent, emittedAt)
 	h.observeSessionInput(sessionID, eventName, hookEvent)
 
@@ -1850,6 +1876,7 @@ func (h *HookHandler) GetACPUsage(sessionID string) *ACPUsageInfo {
 
 // ClearSession removes all state for a session (call when session ends)
 func (h *HookHandler) ClearSession(sessionID string) {
+	h.milestones.sessionEnded(sessionID)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.alwaysAllow, sessionID)

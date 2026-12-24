@@ -70,12 +70,14 @@ type sessionInfo struct {
 }
 
 type ingestMsg struct {
-	kind      string // "touch" | "turn"
+	kind      string // "touch" | "turn" | "milestone"
 	sessionID string
 	tool      string
 	touches   []Touch
 	excerpt   string                  // turn: the start of the agent's last message
 	lastInput *sessioninput.LastInput // turn: who wrote the prompt it answered
+	eventType string                  // milestone: the event to append
+	body      map[string]any          // milestone: its payload, project_id aside
 	ts        time.Time
 }
 
@@ -375,6 +377,10 @@ func (c *Coordinator) indexLoop() {
 }
 
 func (c *Coordinator) process(msg ingestMsg) {
+	if msg.kind == "milestone" {
+		c.processMilestone(msg)
+		return
+	}
 	si := c.session(msg.sessionID)
 	if si == nil {
 		return

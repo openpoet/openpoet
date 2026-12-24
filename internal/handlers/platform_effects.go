@@ -49,8 +49,20 @@ func (e *platformEffects) PublishSessionChange(ctx context.Context, change appli
 			fields["last_input"] = last
 		}
 	}
+	if action == "input_answered" {
+		if milestones := e.milestones(); milestones != nil {
+			milestones.noteInputActor(change.ID, change.Actor)
+		}
+	}
 	e.broadcastStateUpdate("session", action, aggregateID)
 	e.auditPayload(ctx, "session", action, aggregateID, change.Actor, fields)
+}
+
+func (e *platformEffects) milestones() *sessionMilestones {
+	if e.api == nil || e.api.hookHandler == nil {
+		return nil
+	}
+	return e.api.hookHandler.milestones
 }
 
 func (e *platformEffects) PublishSessionWatcherChange(ctx context.Context, change application.SessionWatcherChange) {
@@ -76,6 +88,9 @@ func (e *platformEffects) PublishGitMutation(ctx context.Context, change applica
 }
 
 func (e *platformEffects) PublishHookResponse(ctx context.Context, change application.HookResponseChange) {
+	if milestones := e.milestones(); milestones != nil && change.Action == "permission_responded" {
+		milestones.noteInputActor(change.SessionID, change.Actor)
+	}
 	e.publish(ctx, "hook_response", change.Action, change.SessionID, change.Actor)
 }
 
@@ -166,6 +181,9 @@ func (e *platformEffects) RecordSessionClosure(ctx context.Context, closure appl
 // on what evidence and under which authorization: in the event outbox and in
 // the linked task's history.
 func (e *platformEffects) RecordSessionTurnReconciliation(ctx context.Context, record application.SessionTurnReconciliation) {
+	if milestones := e.milestones(); milestones != nil && record.Outcome == "reconciled" {
+		milestones.settleReconciled(record.SessionID, record.Evidence)
+	}
 	fields := map[string]any{
 		"action": "turn_reconcile_recorded", "outcome": record.Outcome, "evidence": record.Evidence,
 		"turn_token": record.TurnToken, "reason": record.Reason,

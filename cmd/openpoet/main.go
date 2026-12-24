@@ -461,7 +461,8 @@ func main() {
 
 	// Conflict radar (Phase 1, observe-only): taps the hook firehose, keeps an
 	// in-memory claim index, and emits conflict.detected / session.awaiting_input
-	// / session.turn_completed to the durable outbox. It never denies anything.
+	// / session.turn_completed (and the typed session.needs_input /
+	// input_resolved / run_settled) to the durable outbox. It never denies anything.
 	coord := coordinator.New(db)
 	coord.OnEscalate = func(inc coordinator.Incident) {
 		ctx := context.Background()
@@ -523,6 +524,7 @@ func main() {
 	hookHandler.OnTurnBoundary = api.ObserveTurnBoundary
 	hookHandler.OnAttention = coord.RecordAttention
 	sessionMgr.OnSessionAttention = coord.RecordAttention
+	hookHandler.SetMilestoneSink(coord)
 	// Phase 3: the radar's first synchronous hand — deny a write permission
 	// when the file is contested by another live session, and drop the denied
 	// session's claim so it cannot mutually lock out the real holder.

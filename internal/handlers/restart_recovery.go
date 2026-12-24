@@ -7,6 +7,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"openpoet/internal/application"
@@ -29,6 +30,9 @@ const (
 	deployWatchInterval   = 5 * time.Second
 	settingDeployRestart  = "deploy.last_restart_key"
 	settingDeployReported = "deploy.last_reported_id"
+	// turnReasonContinuation marks a turn a restart cut whose continuation
+	// prompt has not landed yet.
+	turnReasonContinuation = "continuation_pending"
 )
 
 // restartRecovery resumes the work a server restart interrupted. It keeps
@@ -58,11 +62,19 @@ type restartRecovery struct {
 	pendingQuestion func(ctx context.Context, sessionID string) bool
 	publish         func(ctx context.Context, domain, action, aggregateID string, fields map[string]any)
 
+	// turnReason is the reason a turn is stored with (default: its own).
+	turnReason func(sessionID string, turn application.SessionTurnState) string
+	// settleOpen publishes the end of what the previous process left open:
+	// the questions and runs of the sessions about to be restored.
+	settleOpen func(ctx context.Context, before time.Time, sessions []database.Session, states map[string]database.SessionRestartState)
+
 	// pollInterval is how often waits re-check; tests shorten it.
 	pollInterval time.Duration
 
 	mu     sync.Mutex // serializes persistence with the shutdown snapshot
 	frozen bool
+	// stopping mirrors frozen for readers that must not take mu.
+	stopping atomic.Bool
 
 	deployMu sync.Mutex // one deploy report at a time (boot and watcher)
 	// resumed holds sessions whose continuation prompt already carries the
@@ -87,6 +99,13 @@ func newRestartRecovery(db *database.DB, recordPath string) *restartRecovery {
 	}
 }
 
+func (r *restartRecovery) storedReason(sessionID string, turn application.SessionTurnState) string {
+	if r.turnReason == nil {
+		return turn.Reason
+	}
+	return r.turnReason(sessionID, turn)
+}
+
 // PersistTurn records a turn change as it happens, so even a crash (no
 // graceful shutdown) leaves the last known state behind. After the shutdown
 // snapshot it is a no-op: agents killed by the shutdown fire SessionEnd, and
@@ -106,7 +125,7 @@ func (r *restartRecovery) PersistTurn(sessionID string, turn application.Session
 		}
 		delete(r.pendingContinuation, sessionID)
 	}
-	if err := r.db.SaveSessionTurnState(context.Background(), sessionID, turn.Open, turn.Since, turn.Reason); err != nil {
+	if err := r.db.SaveSessionTurnState(context.Background(), sessionID, turn.Open, turn.Since, r.storedReason(sessionID, turn)); err != nil {
 		log.Printf("[Restart] could not persist turn of %s: %v", shortSessionID(sessionID), err)
 	}
 }
@@ -127,7 +146,7 @@ func (r *restartRecovery) PersistAwaitingInput(sessionID string, awaiting bool) 
 		return
 	}
 	_ = r.db.SaveSessionRestartState(context.Background(), database.SessionRestartState{
-		SessionID: sessionID, TurnOpen: turn.Open, TurnReason: turn.Reason, AwaitingInput: awaiting,
+		SessionID: sessionID, TurnOpen: turn.Open, TurnReason: r.storedReason(sessionID, turn), AwaitingInput: awaiting,
 		TurnSince: sql.NullTime{Time: turn.Since, Valid: !turn.Since.IsZero()},
 	})
 }
@@ -141,6 +160,7 @@ func (r *restartRecovery) SnapshotForShutdown(sessionIDs []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.frozen = true
+	r.stopping.Store(true)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	open := 0
@@ -159,7 +179,7 @@ func (r *restartRecovery) SnapshotForShutdown(sessionIDs []string) {
 			open++
 		}
 		if err := r.db.SaveSessionRestartState(ctx, database.SessionRestartState{
-			SessionID: id, TurnOpen: turn.Open, TurnReason: turn.Reason, AwaitingInput: awaiting,
+			SessionID: id, TurnOpen: turn.Open, TurnReason: r.storedReason(id, turn), AwaitingInput: awaiting,
 			TurnSince: sql.NullTime{Time: turn.Since, Valid: !turn.Since.IsZero()},
 		}); err != nil {
 			log.Printf("[Restart] could not snapshot %s: %v", shortSessionID(id), err)
@@ -209,6 +229,9 @@ func (r *restartRecovery) RunBoot(ctx context.Context, sessions []database.Sessi
 		log.Printf("[Restart] turn states unavailable, nothing will be resumed: %v", err)
 		states = map[string]database.SessionRestartState{}
 	}
+	if r.settleOpen != nil {
+		r.settleOpen(ctx, r.bootAt, sessions, states)
+	}
 	cause, record := r.restartCause(ctx)
 	deployID := ""
 	if record != nil {
@@ -231,7 +254,7 @@ func (r *restartRecovery) RunBoot(ctx context.Context, sessions []database.Sessi
 			r.mu.Lock()
 			r.pendingContinuation[sess.ID] = true
 			r.mu.Unlock()
-			state.TurnReason = "continuation_pending"
+			state.TurnReason = turnReasonContinuation
 			_ = r.db.SaveSessionRestartState(ctx, state)
 		} else {
 			_ = r.db.DeleteSessionRestartState(ctx, sess.ID)

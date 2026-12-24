@@ -288,3 +288,18 @@ func TestDetectNumberedMenuDropsQuestionLinesAtLabelColumn(t *testing.T) {
 		t.Fatalf("text = %q", q.Text)
 	}
 }
+
+func TestRequestKind(t *testing.T) {
+	for kind, want := range map[string]string{
+		KindToolPermission: RequestApproval, KindPlanApproval: RequestApproval,
+		KindWorkspaceTrust: RequestApproval, KindBypassPermissions: RequestApproval,
+		KindAskUserQuestion: RequestQuestion, KindConfirm: RequestQuestion, KindSelection: RequestQuestion, "added_later": RequestQuestion,
+	} {
+		if got := RequestKind(&Question{Kind: kind}); got != want {
+			t.Errorf("RequestKind(%s) = %s, want %s", kind, got, want)
+		}
+	}
+	if got := RequestKind(&Question{Kind: "added_later", Options: []Option{{Index: 1, GrantsPermission: true}}}); got != RequestApproval {
+		t.Errorf("a menu that grants a permission = %s", got)
+	}
+}

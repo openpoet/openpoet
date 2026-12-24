@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"time"
 
 	"openpoet/internal/application"
 	"openpoet/internal/automation"
@@ -270,6 +271,31 @@ func (a *API) configureRestartRecovery(services PlatformServices, questions plat
 	recovery.publish = func(ctx context.Context, domain, action, aggregateID string, fields map[string]any) {
 		effects.auditPayload(ctx, domain, action, nonEmptyAggregateID(aggregateID), application.Actor{Type: "system", ID: "restart-recovery"}, fields)
 	}
+	milestones := services.HookHandler.milestones
+	recovery.turnReason = milestones.turnReason
+	recovery.settleOpen = func(ctx context.Context, before time.Time, sessions []database.Session, states map[string]database.SessionRestartState) {
+		unresolved, err := services.DB.ListUnresolvedInputEvents(ctx, before)
+		if err != nil {
+			log.Printf("[Milestones] questions left open by the restart unavailable: %v", err)
+		}
+		milestones.settleRestart(unresolved, sessions, states)
+	}
+	milestones.mu.Lock()
+	milestones.shuttingDown = recovery.stopping.Load
+	milestones.lastInput = services.HookHandler.LastSessionInput
+	milestones.persistTurn = services.HookHandler.persistTurn
+	milestones.screen = services.SessionManager.ScreenText
+	milestones.transcript = services.StructuredView.ReadSessionTranscript
+	milestones.status = func(sessionID string) string {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		sess, err := services.DB.GetSession(ctx, sessionID)
+		if err != nil || sess == nil {
+			return ""
+		}
+		return sess.Status
+	}
+	milestones.mu.Unlock()
 	services.HookHandler.setTurnObserver(recovery.PersistTurn)
 	a.platformMu.Lock()
 	a.restartRecovery = recovery
