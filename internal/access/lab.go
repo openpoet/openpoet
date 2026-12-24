@@ -101,3 +101,4 @@ func (exampleReceiver) Deliver(ctx context.Context, d Destination, id string, r 
 	}
 	return DeliveryProof{true, true}, nil
 }
+func (exampleReceiver) Recycle(context.Context, Destination, string) error { return nil }

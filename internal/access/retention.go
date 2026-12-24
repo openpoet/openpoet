@@ -25,8 +25,9 @@ func (b *Broker) Prune(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE access_retention_checkpoints SET watermark=max(watermark,coalesce((SELECT max(seq) FROM access_events),0)),pruned_before=? WHERE id=1`, cutoff); err != nil {
 			return ErrUnavailable
 		}
-		const oldUses = "SELECT id FROM access_uses WHERE started_at<? AND state NOT IN ('queued','running','stopping')"
+		const oldUses = "SELECT id FROM access_uses WHERE started_at<? AND state NOT IN ('queued','running','stopping') AND NOT EXISTS(SELECT 1 FROM access_recycles r WHERE r.use_id=access_uses.id AND r.discarded_at IS NULL)"
 		for _, q := range []string{
+			"DELETE FROM access_recycles WHERE use_id IN (" + oldUses + ")",
 			"DELETE FROM access_deliveries WHERE use_id IN (" + oldUses + ")",
 			"DELETE FROM access_receipts WHERE use_id IN (" + oldUses + ")",
 			"DELETE FROM access_uses WHERE id IN (" + oldUses + ")",

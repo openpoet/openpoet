@@ -106,3 +106,4 @@ func TestPrivateDelivery(t *testing.T) {
 		t.Fatal("material in sqlite")
 	}
 }
+func (*testReceiver) Recycle(context.Context, Destination, string) error { return nil }

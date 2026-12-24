@@ -3,6 +3,7 @@ package access
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 
 	"github.com/google/uuid"
@@ -62,9 +63,11 @@ func (b *Broker) Capture(ctx context.Context, owner, id string, src io.Reader) e
 
 // Receiver is an installation-controlled connector. Verify must establish
 // an isolated, authenticated channel pinned to this exact destination.
-// Deliver returns only after the isolated process has discarded the input.
+// Recycle is idempotent by use ID. A nil error attests destruction of
+// the input and termination of any derived process or session.
 type Receiver interface {
 	Verify(context.Context, Destination) error
+	Recycle(context.Context, Destination, string) error
 	Deliver(context.Context, Destination, string, io.Reader) (DeliveryProof, error)
 }
 type DeliveryProof struct{ Received, Consumed bool }
@@ -80,8 +83,19 @@ func (b *Broker) deliver(ctx context.Context, i Identity, a authorization, out *
 	}
 	var proof DeliveryProof
 	err = b.vault.With(ctx, a.handle, func(p []byte) error {
-		if b.recheck(ctx, i, a) != nil {
-			return ErrDenied
+		if err := b.write(ctx, func(tx *sqlx.Tx) error {
+			current, e := b.authorize(ctx, tx, i, a.ID, a.Scope)
+			if e != nil || current != a {
+				return ErrDenied
+			}
+			raw, e := json.Marshal(a.Destination)
+			if e != nil {
+				return ErrUnavailable
+			}
+			_, e = tx.ExecContext(ctx, "INSERT INTO access_recycles(use_id,destination) VALUES(?,?)", out.ID, string(raw))
+			return e
+		}); err != nil {
+			return err
 		}
 		var e error
 		proof, e = b.receiver.Deliver(ctx, a.Destination, out.ID, bytes.NewReader(p))
@@ -119,4 +133,43 @@ func (b *Broker) BindDelivery(ctx context.Context, owner, service, credential, r
 		}
 		return b.audit(ctx, tx, "bound", Identity{Agent: owner}, authorization{Grant: Grant{Credential: credential, Scope: Scope{Project: project, Service: service}}}, "")
 	})
+}
+
+// Recycle only after dispatch has settled. The pinned destination is the
+// original recipient, even if the current route or permission has changed.
+func (b *Broker) recycle(ctx context.Context, grant string) (int, error) {
+	var rows []struct {
+		ID, Destination, Actor, Client, Session, Credential, Operation, Purpose string
+		Version, Revision                                                       int64
+	}
+	if err := b.db.Reader().SelectContext(ctx, &rows, `SELECT u.id,r.destination,u.actor,u.client,u.session,g.credential,g.operation,g.purpose,u.version,u.revision
+ FROM access_recycles r JOIN access_uses u ON u.id=r.use_id JOIN access_grants g ON g.id=u.grant_id WHERE g.id=? AND g.revoked_at IS NOT NULL
+ AND r.discarded_at IS NULL AND u.state NOT IN ('queued','running','stopping')`, grant); err != nil {
+		return 0, ErrUnavailable
+	}
+	for _, row := range rows {
+		var d Destination
+		if b.receiver == nil || json.Unmarshal([]byte(row.Destination), &d) != nil || b.receiver.Recycle(ctx, d, row.ID) != nil {
+			continue
+		}
+		if e := b.write(ctx, func(tx *sqlx.Tx) error {
+			res, e := tx.ExecContext(ctx, "UPDATE access_recycles SET discarded_at=? WHERE use_id=? AND discarded_at IS NULL", b.now().Unix(), row.ID)
+			if e != nil {
+				return ErrUnavailable
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return nil
+			}
+			a := authorization{Grant: Grant{ID: grant, Credential: row.Credential, Scope: Scope{d.Project, d.Service, row.Operation, row.Purpose}}, Destination: d, Version: row.Version, Revision: row.Revision}
+			return b.audit(ctx, tx, "discarded", Identity{row.Actor, row.Client, row.Session}, a, row.ID)
+		}); e != nil {
+			return 0, e
+		}
+	}
+	var n int
+	if e := b.db.Reader().GetContext(ctx, &n, `SELECT count(*) FROM access_uses u LEFT JOIN access_recycles r ON r.use_id=u.id
+ WHERE u.grant_id=? AND (u.state='stopping' OR (r.use_id IS NOT NULL AND r.discarded_at IS NULL))`, grant); e != nil {
+		return 0, ErrUnavailable
+	}
+	return n, nil
 }

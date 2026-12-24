@@ -105,6 +105,7 @@ func (b *Broker) run(ctx context.Context, i Identity, a authorization, id string
 		out.State = "failed"
 	}
 	cancel()
+	recycle := false
 	// A lost client must not prevent recording the outcome.
 	finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer stop()
@@ -118,8 +119,14 @@ func (b *Broker) run(ctx context.Context, i Identity, a authorization, id string
 				return ErrUnavailable
 			}
 		}
-		if state == "stopping" && out.State != "indeterminate" {
-			out.State = "stopped"
+		if state == "stopping" {
+			recycle = a.Delivery == "isolated"
+			if out.State != "delivered" && out.State != "completed" && out.State != "indeterminate" {
+				out.State = "stopped"
+			}
+			if !recycle && out.State == "completed" {
+				out.State = "stopped"
+			}
 			out.Result = ""
 			err = ErrDenied
 		}
@@ -132,6 +139,9 @@ func (b *Broker) run(ctx context.Context, i Identity, a authorization, id string
 		return b.audit(finish, tx, out.State, i, a, id)
 	}); e != nil {
 		return Receipt{ID: id, State: "indeterminate"}, ErrUnavailable
+	}
+	if recycle {
+		_, _ = b.recycle(finish, a.ID)
 	}
 	return out, err
 }
@@ -236,5 +246,5 @@ func (b *Broker) Revoke(ctx context.Context, actor, id string) (int, error) {
 			c.(context.CancelFunc)()
 		}
 	}
-	return len(pending), nil
+	return b.recycle(ctx, id)
 }

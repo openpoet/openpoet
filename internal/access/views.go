@@ -24,7 +24,7 @@ func (b *Broker) List(ctx context.Context, owner string, i Identity) ([]AccessRo
 	rows := []AccessRow{}
 	err := b.db.Reader().SelectContext(ctx, &rows, `WITH items AS (
  SELECT g.id,g.granted_by owner,g.consumer,g.client,g.service,g.operation,g.purpose,g.delivery,g.credential,g.project,g.issued_at created,
- CASE WHEN g.revoked_at IS NULL THEN 'approved' WHEN EXISTS(SELECT 1 FROM access_uses WHERE grant_id=g.id AND state='stopping') THEN 'stopping' ELSE 'revoked' END state,
+ CASE WHEN g.revoked_at IS NULL THEN 'approved' WHEN EXISTS(SELECT 1 FROM access_uses u LEFT JOIN access_recycles r ON r.use_id=u.id WHERE u.grant_id=g.id AND (u.state='stopping' OR (r.use_id IS NOT NULL AND r.discarded_at IS NULL))) THEN 'stopping' ELSE 'revoked' END state,
  coalesce((SELECT session FROM access_uses WHERE grant_id=g.id ORDER BY rowid DESC LIMIT 1),'') session,
  coalesce((SELECT max(started_at) FROM access_uses WHERE grant_id=g.id),0) lastuse,
  (SELECT count(*) FROM access_uses WHERE grant_id=g.id AND state IN ('queued','running','stopping')) active
