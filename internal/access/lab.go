@@ -6,8 +6,10 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
+	"time"
 
 	"openpoet/internal/database"
 )
@@ -81,8 +83,15 @@ func NewLab(ctx context.Context) (*Lab, error) {
 	if err = b.Capture(ctx, "owner", "sample-input", bytes.NewReader(sample[:])); err != nil {
 		return nil, err
 	}
+	worker, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.RunMaintenance(worker, time.Hour, func(error) { log.Print("[access] maintenance failed") })
+	}()
+	shutdown := func() { stop(); <-done; closeLab() }
 	ok = true
-	return &Lab{b, session, Request{Scope{p.ID, "cli", "codex.version", "compatibility"}, "demo-key", "mediated"}, closeLab}, nil
+	return &Lab{b, session, Request{Scope{p.ID, "cli", "codex.version", "compatibility"}, "demo-key", "mediated"}, shutdown}, nil
 }
 
 // This in-process stand-in only accepts the lab's invented destination.
