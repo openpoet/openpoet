@@ -15,6 +15,8 @@ import (
 	"net/url"
 	"openpoet/internal/database"
 	"openpoet/internal/sshauth"
+	"os"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,12 +27,15 @@ import (
 )
 
 type RemoteRunner struct {
-	project       *database.Project
-	envVars       map[string]string
-	outputHandler func([]byte)
-	decryptFunc   func(string, string) (string, error)
-	cliArgs       []string
-	backend       BackendStrategy
+	privateLaunch    bool
+	registeredRoot   string
+	protectedSources database.ManagedSources
+	project          *database.Project
+	envVars          map[string]string
+	outputHandler    func([]byte)
+	decryptFunc      func(string, string) (string, error)
+	cliArgs          []string
+	backend          BackendStrategy
 
 	mu                     sync.Mutex
 	client                 *ssh.Client
@@ -94,6 +99,19 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 	r.isWindows = isWindowsServer(client)
 	log.Printf("[remote] SSH connection established to %s (server=%s, windows=%v)", addr, client.ServerVersion(), r.isWindows)
 
+	if r.privateLaunch {
+		sc, e := sftp.NewClient(client)
+		if e != nil {
+			client.Close()
+			return database.ErrUnsafeConfig
+		}
+		e = r.checkRemoteSources(sc)
+		sc.Close()
+		if e != nil {
+			client.Close()
+			return database.ErrUnsafeConfig
+		}
+	}
 	// Set up reverse tunnel so remote bridge.sh can reach local OpenPoet
 	r.setupReverseTunnel(client)
 	if err := r.setupProviderTunnel(client); err != nil {
@@ -246,6 +264,10 @@ func (r *RemoteRunner) uploadPOSIXLauncher(client *ssh.Client, backendCommand st
 		if err == nil {
 			return files, nil
 		}
+	}
+	// Protected launches require SFTP for both inspection and upload.
+	if refusal := r.checkLauncherFailure(); refusal != nil {
+		return remoteLaunchFiles{}, refusal
 	}
 	log.Printf("[remote] SFTP launcher upload failed, using the shell: %v", err)
 	return writePOSIXLaunchFiles(shellLaunchWriter(client), r.envVars, r.project.Path, backendCommand, r.cliArgs, claudeResume)
@@ -1115,4 +1137,63 @@ func init() {
 	SetRemoteRunnerFactory(func(project *database.Project, envVars map[string]string, outputHandler func([]byte), decryptFunc func(string, string) (string, error), cliArgs []string) (Runner, error) {
 		return NewRemoteRunner(project, envVars, outputHandler, decryptFunc, cliArgs)
 	})
+}
+
+func (r *RemoteRunner) checkLauncherFailure() error {
+	if r.privateLaunch {
+		return errors.New("private launch unavailable")
+	}
+	return nil
+}
+
+func (r *RemoteRunner) checkRemoteSources(sc *sftp.Client) error {
+	read := func(name string) ([]byte, error) {
+		f, err := sc.Open(name)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		raw, err := io.ReadAll(io.LimitReader(f, 4<<20))
+		if len(raw) >= 4<<20 {
+			return nil, database.ErrUnsafeConfig
+		}
+		return raw, err
+	}
+	project := strings.TrimRight(r.project.Path, "/")
+	if err := r.protectedSources.CheckConfig(read(project + "/.mcp.json")); err != nil {
+		return err
+	}
+	home, e := sc.Getwd()
+	if e != nil || home == "" {
+		return database.ErrUnsafeConfig
+	}
+	for _, dir := range []string{home, r.envVars["HOME"], r.envVars["CLAUDE_CONFIG_DIR"]} {
+		if dir == "" {
+			continue
+		}
+		if !strings.HasPrefix(dir, "/") {
+			dir = project + "/" + dir
+		}
+		raw, err := read(strings.TrimRight(dir, "/") + "/.claude.json")
+		if r.protectedSources.CheckWorkspaceConfig([]string{project, r.registeredRoot}, raw, err, func(name string) (string, error) {
+			real, e := sc.RealPath(name)
+			if e != nil {
+				return "", e
+			}
+			// Some SFTP servers only normalize dot segments. Reject unresolved links.
+			for part := real; part != "/" && part != "."; part = path.Dir(part) {
+				info, e := sc.Lstat(part)
+				if e != nil {
+					return "", e
+				}
+				if info.Mode()&os.ModeSymlink != 0 {
+					return "", database.ErrUnsafeConfig
+				}
+			}
+			return real, nil
+		}) != nil {
+			return database.ErrUnsafeConfig
+		}
+	}
+	return nil
 }

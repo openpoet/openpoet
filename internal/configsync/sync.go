@@ -264,7 +264,9 @@ func (cs *ConfigSyncer) syncToLocalMode(ctx context.Context, project *database.P
 	// Auto-detect: import MCP servers from .mcp.json.
 	// WRITE-BACK half — never runs against a workspace lane.
 	if !materializeOnly {
-		cs.importMCPsFromDisk(ctx, projectPath, project)
+		if err := cs.importMCPsFromDisk(ctx, projectPath, project); err != nil {
+			return err
+		}
 	}
 
 	// MCP servers are passed via --mcp-config CLI flag at session start.
@@ -340,7 +342,9 @@ func (cs *ConfigSyncer) syncToLocalCopilot(ctx context.Context, project *databas
 	cs.reportProgress(project.ID, "skills", "done", "Skills synced to copilot-instructions.md")
 
 	// Auto-detect MCP servers from .mcp.json
-	cs.importMCPsFromDisk(ctx, projectPath, project)
+	if err := cs.importMCPsFromDisk(ctx, projectPath, project); err != nil {
+		return err
+	}
 	cs.reportProgress(project.ID, "mcps", "done", "MCP servers configured via CLI flag at session start")
 
 	// Sync AGENTS.md / CLAUDE.md ↔ memory doc (keep newest)
@@ -410,7 +414,9 @@ func (cs *ConfigSyncer) syncToRemote(ctx context.Context, project *database.Proj
 	cs.reportProgress(project.ID, "skills", "done", "Skills synced")
 
 	// Auto-detect: import MCP servers from remote .mcp.json
-	cs.importMCPsFromRemote(ctx, sftpClient, project.Path, project)
+	if err := cs.importMCPsFromRemote(ctx, sftpClient, project.Path, project); err != nil {
+		return err
+	}
 
 	// MCP servers are passed via --mcp-config CLI flag at session start.
 	cs.reportProgress(project.ID, "mcps", "done", "MCP servers configured via CLI flag at session start")
@@ -481,7 +487,9 @@ func (cs *ConfigSyncer) syncToRemoteCodex(ctx context.Context, project *database
 	}
 	cs.reportProgress(project.ID, "skills", "done", "Codex skills synced to remote .agents/skills")
 
-	cs.importMCPsFromRemote(ctx, sftpClient, project.Path, project)
+	if err := cs.importMCPsFromRemote(ctx, sftpClient, project.Path, project); err != nil {
+		return err
+	}
 	cs.reportProgress(project.ID, "mcps", "running", "Writing remote .codex/config.toml...")
 	if err := cs.writeCodexConfigRemote(ctx, sftpClient, filepath.Join(codexDir, "config.toml"), project); err != nil {
 		cs.reportProgress(project.ID, "mcps", "error", err.Error())
@@ -548,7 +556,9 @@ func (cs *ConfigSyncer) syncToRemoteOpenCode(ctx context.Context, project *datab
 	}
 	cs.reportProgress(project.ID, "skills", "done", "OpenCode skills synced to remote .opencode/skills")
 
-	cs.importMCPsFromRemote(ctx, sftpClient, project.Path, project)
+	if err := cs.importMCPsFromRemote(ctx, sftpClient, project.Path, project); err != nil {
+		return err
+	}
 	cs.reportProgress(project.ID, "mcps", "running", "Writing remote opencode.json...")
 	if err := cs.writeOpenCodeConfigRemote(ctx, sftpClient, filepath.Join(project.Path, "opencode.json"), project); err != nil {
 		cs.reportProgress(project.ID, "mcps", "error", err.Error())
@@ -975,8 +985,15 @@ func (cs *ConfigSyncer) importSkillsFromDisk(ctx context.Context, skillsDir stri
 // any MCP servers not already in the database as project-scoped servers.
 // For existing project-scoped MCPs, updates the DB record if the file is newer.
 func (cs *ConfigSyncer) importMCPsFromDisk(ctx context.Context, projectPath string, project *database.Project) error {
+	managed, err := cs.db.ManagedSources(ctx, project.ID)
+	if err != nil {
+		return err
+	}
 	mcpPath := filepath.Join(projectPath, ".mcp.json")
 	raw, err := os.ReadFile(mcpPath)
+	if e := managed.CheckConfig(raw, err); e != nil {
+		return e
+	}
 	if err != nil {
 		return nil // file doesn't exist, nothing to import
 	}
@@ -1016,6 +1033,9 @@ func (cs *ConfigSyncer) importMCPsFromDisk(ctx context.Context, projectPath stri
 	imported := 0
 	updated := 0
 	for name, rawServer := range mcpConfig.MCPServers {
+		if managed.Contains(name) {
+			continue
+		}
 		var server struct {
 			Command string            `json:"command"`
 			Args    []string          `json:"args"`
@@ -1172,13 +1192,20 @@ func (cs *ConfigSyncer) importSkillsFromRemote(ctx context.Context, sftpClient *
 // and imports untracked MCP servers as project-scoped servers.
 // For existing project-scoped MCPs, updates the DB record if the file is newer.
 func (cs *ConfigSyncer) importMCPsFromRemote(ctx context.Context, sftpClient *sftp.Client, projectPath string, project *database.Project) error {
+	managed, err := cs.db.ManagedSources(ctx, project.ID)
+	if err != nil {
+		return err
+	}
 	mcpPath := filepath.Join(projectPath, ".mcp.json")
 	f, err := sftpClient.Open(mcpPath)
 	if err != nil {
-		return nil
+		return managed.CheckConfig(nil, err)
 	}
 	raw, err := io.ReadAll(f)
 	f.Close()
+	if e := managed.CheckConfig(raw, err); e != nil {
+		return e
+	}
 	if err != nil {
 		return nil
 	}
@@ -1213,6 +1240,9 @@ func (cs *ConfigSyncer) importMCPsFromRemote(ctx context.Context, sftpClient *sf
 	imported := 0
 	updated := 0
 	for name, rawServer := range mcpConfig.MCPServers {
+		if managed.Contains(name) {
+			continue
+		}
 		var server struct {
 			Command string            `json:"command"`
 			Args    []string          `json:"args"`
@@ -1502,7 +1532,9 @@ func (cs *ConfigSyncer) syncToLocalACP(ctx context.Context, project *database.Pr
 	cs.reportProgress(project.ID, "skills", "done", "Skills synced to instructions.md")
 
 	// Auto-detect MCP servers from .mcp.json
-	cs.importMCPsFromDisk(ctx, projectPath, project)
+	if err := cs.importMCPsFromDisk(ctx, projectPath, project); err != nil {
+		return err
+	}
 	cs.reportProgress(project.ID, "mcps", "done", "MCP servers configured at session start")
 
 	// Sync AGENTS.md / CLAUDE.md ↔ memory doc (keep newest)
@@ -1541,7 +1573,9 @@ func (cs *ConfigSyncer) syncToLocalCodex(ctx context.Context, project *database.
 	}
 	cs.reportProgress(project.ID, "skills", "done", "Skills synced to .agents/skills")
 
-	cs.importMCPsFromDisk(ctx, projectPath, project)
+	if err := cs.importMCPsFromDisk(ctx, projectPath, project); err != nil {
+		return err
+	}
 	cs.reportProgress(project.ID, "mcps", "running", "Writing .codex/config.toml...")
 	if err := cs.writeCodexConfigLocal(ctx, filepath.Join(codexDir, "config.toml"), project); err != nil {
 		cs.reportProgress(project.ID, "mcps", "error", err.Error())
@@ -1600,7 +1634,9 @@ func (cs *ConfigSyncer) syncToLocalOpenCode(ctx context.Context, project *databa
 	}
 	cs.reportProgress(project.ID, "skills", "done", "Skills synced to .opencode/skills")
 
-	cs.importMCPsFromDisk(ctx, projectPath, project)
+	if err := cs.importMCPsFromDisk(ctx, projectPath, project); err != nil {
+		return err
+	}
 	cs.reportProgress(project.ID, "mcps", "running", "Writing opencode.json...")
 	if err := cs.writeOpenCodeConfigLocal(ctx, filepath.Join(projectPath, "opencode.json"), project); err != nil {
 		cs.reportProgress(project.ID, "mcps", "error", err.Error())
@@ -1976,6 +2012,18 @@ func (cs *ConfigSyncer) writeOpenCodeConfigRemote(ctx context.Context, sftpClien
 }
 
 func (cs *ConfigSyncer) mergeOpenCodeConfig(ctx context.Context, config map[string]interface{}, project *database.Project) error {
+	if entries, ok := config["mcp"].(map[string]interface{}); ok {
+		managed, err := cs.db.ManagedSources(ctx, project.ID)
+		if err != nil {
+			return err
+		}
+		for name := range entries {
+			if managed.Contains(name) {
+				delete(entries, name)
+			}
+		}
+	}
+
 	oc := parseOpenCodeSyncConfig(project.BackendConfig)
 	if _, ok := config["$schema"]; !ok {
 		config["$schema"] = "https://opencode.ai/config.json"
@@ -2002,6 +2050,10 @@ func (cs *ConfigSyncer) mergeOpenCodeConfig(ctx context.Context, config map[stri
 }
 
 func (cs *ConfigSyncer) buildOpenCodeMCPConfig(ctx context.Context, project *database.Project) (map[string]interface{}, error) {
+	managed, err := cs.db.ManagedSources(ctx, project.ID)
+	if err != nil {
+		return nil, err
+	}
 	entries := make(map[string]codexMCPConfigEntry)
 
 	servers, err := cs.db.ListEnabledMCPServers(ctx)
@@ -2010,7 +2062,13 @@ func (cs *ConfigSyncer) buildOpenCodeMCPConfig(ctx context.Context, project *dat
 	} else {
 		targetsWindows := project.TargetsWindows()
 		for _, server := range servers {
+			if managed.Excluded(server.Name) {
+				continue
+			}
 			rawCommand, rawArgs, rawEnv := server.PartsFor(targetsWindows)
+			if managed.Template(server.Name) {
+				rawEnv = database.TemplateEnvironment(rawEnv)
+			}
 			entry, decodeErr := cs.mcpConfigFromParts(server.Name, rawCommand, rawArgs, rawEnv)
 			if decodeErr != nil {
 				return nil, decodeErr
@@ -2027,6 +2085,12 @@ func (cs *ConfigSyncer) buildOpenCodeMCPConfig(ctx context.Context, project *dat
 		log.Printf("Warning: failed to list project MCP servers for OpenCode config: %v", err)
 	} else {
 		for _, server := range projectServers {
+			if managed.Excluded(server.Name) {
+				continue
+			}
+			if managed.Template(server.Name) {
+				server.Env = database.TemplateEnvironment(server.Env)
+			}
 			entry, decodeErr := cs.mcpConfigFromParts(server.Name, server.Command, server.Args, server.Env)
 			if decodeErr != nil {
 				return nil, decodeErr
@@ -2036,6 +2100,9 @@ func (cs *ConfigSyncer) buildOpenCodeMCPConfig(ctx context.Context, project *dat
 	}
 	if err := cs.applyBrowserProfiles(ctx, project, entries); err != nil {
 		return nil, err
+	}
+	if managed.Template("playwright") {
+		delete(entries, "playwright")
 	}
 
 	names := make([]string, 0, len(entries))
@@ -2266,6 +2333,10 @@ export const OpenPoetPlugin = async () => {
 `
 
 func (cs *ConfigSyncer) buildCodexConfigTOML(ctx context.Context, project *database.Project) (string, error) {
+	managed, err := cs.db.ManagedSources(ctx, project.ID)
+	if err != nil {
+		return "", err
+	}
 	entries := make(map[string]codexMCPConfigEntry)
 
 	servers, err := cs.db.ListEnabledMCPServers(ctx)
@@ -2274,7 +2345,13 @@ func (cs *ConfigSyncer) buildCodexConfigTOML(ctx context.Context, project *datab
 	}
 	targetsWindows := project.TargetsWindows()
 	for _, server := range servers {
+		if managed.Excluded(server.Name) {
+			continue
+		}
 		rawCommand, rawArgs, rawEnv := server.PartsFor(targetsWindows)
+		if managed.Template(server.Name) {
+			rawEnv = database.TemplateEnvironment(rawEnv)
+		}
 		entry, decodeErr := cs.mcpConfigFromParts(server.Name, rawCommand, rawArgs, rawEnv)
 		if decodeErr != nil {
 			return "", decodeErr
@@ -2290,6 +2367,12 @@ func (cs *ConfigSyncer) buildCodexConfigTOML(ctx context.Context, project *datab
 		log.Printf("Warning: failed to list project MCP servers for Codex config: %v", err)
 	}
 	for _, server := range projectServers {
+		if managed.Excluded(server.Name) {
+			continue
+		}
+		if managed.Template(server.Name) {
+			server.Env = database.TemplateEnvironment(server.Env)
+		}
 		entry, decodeErr := cs.mcpConfigFromParts(server.Name, server.Command, server.Args, server.Env)
 		if decodeErr != nil {
 			return "", decodeErr
@@ -2298,6 +2381,9 @@ func (cs *ConfigSyncer) buildCodexConfigTOML(ctx context.Context, project *datab
 	}
 	if err := cs.applyBrowserProfiles(ctx, project, entries); err != nil {
 		return "", err
+	}
+	if managed.Template("playwright") {
+		delete(entries, "playwright")
 	}
 
 	var sb strings.Builder

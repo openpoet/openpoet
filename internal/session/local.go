@@ -15,6 +15,7 @@ import (
 )
 
 type LocalRunner struct {
+	privateLaunch bool
 	workDir       string
 	envVars       map[string]string
 	outputHandler func([]byte)
@@ -109,13 +110,9 @@ func (r *LocalRunner) Start(ctx context.Context) error {
 			args = claudeFreshArgs(args, idx)
 		}
 	}
-	if runtime.GOOS != "windows" {
-		fileArgs, configPath, ferr := writeLocalMCPConfigFile(args)
-		if ferr != nil {
-			log.Printf("[local] MCP config file failed, passing it inline: %v", ferr)
-		} else {
-			args, r.mcpConfigPath = fileArgs, configPath
-		}
+	args, err = r.prepareLocalLaunch(runtime.GOOS, args)
+	if err != nil {
+		return err
 	}
 
 	// Create command using full path (avoids needing PATH in env)
@@ -293,4 +290,23 @@ func (r *LocalRunner) PID() int {
 
 func (r *LocalRunner) Done() <-chan struct{} {
 	return r.done
+}
+
+func (r *LocalRunner) prepareLocalLaunch(platform string, args []string) ([]string, error) {
+	if platform == "windows" && r.privateLaunch {
+		return nil, fmt.Errorf("protected launch unavailable on Windows")
+	}
+	if platform != "windows" {
+		fileArgs, configPath, ferr := writeLocalMCPConfigFile(args)
+		if ferr != nil {
+			if r.privateLaunch {
+				return nil, fmt.Errorf("private launch unavailable")
+			}
+			log.Printf("[local] MCP config file failed, passing it inline: %v", ferr)
+		} else {
+			args, r.mcpConfigPath = fileArgs, configPath
+		}
+	}
+
+	return args, nil
 }

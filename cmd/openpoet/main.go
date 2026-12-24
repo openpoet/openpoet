@@ -22,6 +22,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"openpoet/internal/access"
 	"openpoet/internal/acpagent"
 	"openpoet/internal/application"
 	"openpoet/internal/automation"
@@ -736,6 +737,16 @@ func main() {
 	uiCookieSecret := loadOrGenerateUICookieSecret(db)
 	r.Use(handlers.EnsureUICookieMiddleware(uiCookieSecret))
 	r.Use(handlers.ResolveActorMiddleware(db, []byte(jwtSecret), uiCookieSecret))
+
+	if config.AccessDev(cfg.Bind, cfg.Port) {
+		lab, labErr := access.NewLab(ctx)
+		if labErr != nil {
+			log.Printf("[access] disposable lab unavailable")
+		} else {
+			defer lab.Close()
+			r.Handle("/api/access/*", http.StripPrefix("/api/access", handlers.AccessLab(lab)))
+		}
+	}
 
 	// MCP HTTP endpoint (always registered, auth-protected)
 	r.Handle("/mcp", mcpHandler)

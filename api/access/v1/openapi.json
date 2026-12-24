@@ -1,0 +1,516 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Access provider",
+    "version": "1.0.0",
+    "description": "The adapter authenticates caller and validates audience and session binding before dispatch. Broker references never convey authority."
+  },
+  "paths": {
+    "/v1/discards/{id}/close": {
+      "post": {
+        "description": "Owner acknowledges an overdue discard without confirming destruction",
+        "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string"}}],
+        "requestBody": {"required":true,"content":{"application/json":{"schema":{"type":"object","required":["Reason"],"properties":{"Reason":{"enum":["retired","security_incident"]}}}}}},
+        "responses": {"200":{"description":"Closed without confirmation"},"403":{"description":"Forbidden"}}
+      }
+    },
+    "/v1/capabilities": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        }
+      }
+    },
+    "/v1/targets": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        }
+      }
+    },
+    "/v1/incidents": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "Category": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "Category"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/access-requests": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          },
+          "202": {
+            "description": "Awaiting consent"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "Project": {
+                    "type": "integer"
+                  },
+                  "Service": {
+                    "type": "string"
+                  },
+                  "Operation": {
+                    "type": "string"
+                  },
+                  "Purpose": {
+                    "type": "string"
+                  },
+                  "Credential": {
+                    "type": "string"
+                  },
+                  "Delivery": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "Project",
+                  "Service",
+                  "Operation",
+                  "Purpose",
+                  "Credential",
+                  "Delivery"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/requests/{id}": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/requests/{id}/decision": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "Approve": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "Approve"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/uses": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "Project": {
+                    "type": "integer"
+                  },
+                  "Service": {
+                    "type": "string"
+                  },
+                  "Operation": {
+                    "type": "string"
+                  },
+                  "Purpose": {
+                    "type": "string"
+                  },
+                  "GrantID": {
+                    "type": "string"
+                  },
+                  "RequestID": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "Project",
+                  "Service",
+                  "Operation",
+                  "Purpose",
+                  "GrantID",
+                  "RequestID"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/uses/{id}": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/grants": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        }
+      }
+    },
+    "/v1/events": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        },
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
+      }
+    },
+    "/v1/grants/{id}/revoke": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Scoped result"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict or reauthentication required"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "Reason": {
+                    "type": "string",
+                    "enum": [
+                      "requested",
+                      "security_incident",
+                      "retired",
+                      "lost_device"
+                    ]
+                  }
+                },
+                "required": []
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/challenges": {
+      "get": {
+        "description": "Owner only. Pending private challenges contain no login URL or payload.",
+        "responses": {
+          "200": {
+            "description": "Pending challenges",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "ID": {
+                        "type": "string"
+                      },
+                      "Credential": {
+                        "type": "string"
+                      },
+                      "Reason": {
+                        "type": "string"
+                      },
+                      "Opened": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/inventory": {
+      "get": {
+        "description": "Owner only. Inventoried project services without network routes or host keys.",
+        "responses": {
+          "200": {
+            "description": "Services",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "Host": {
+                        "type": "string"
+                      },
+                      "Environment": {
+                        "type": "string"
+                      },
+                      "OS": {
+                        "type": "string"
+                      },
+                      "Target": {
+                        "type": "string"
+                      },
+                      "Account": {
+                        "type": "string"
+                      },
+                      "Service": {
+                        "type": "string"
+                      },
+                      "Executor": {
+                        "type": "string"
+                      },
+                      "Revision": {
+                        "type": "string"
+                      },
+                      "Project": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/revocations": {
+      "post": {
+        "description": "Owner-only cut. A device cut blocks its bound sessions. Credential and consumer cuts revoke existing grants.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "Reason": {
+                    "type": "string",
+                    "enum": [
+                      "requested",
+                      "security_incident",
+                      "retired",
+                      "lost_device"
+                    ]
+                  },
+                  "Scope": {
+                    "type": "string",
+                    "enum": [
+                      "grant",
+                      "credential",
+                      "consumer",
+                      "device"
+                    ]
+                  },
+                  "Target": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "Reason",
+                  "Scope",
+                  "Target"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Pending shutdown count"
+          },
+          "403": {
+            "description": "Denied"
+          }
+        }
+      }
+    }
+  }
+}

@@ -208,6 +208,10 @@ func shellQuote(s string) string {
 // antigravityMCPEntries resolves the project's enabled MCP servers (global,
 // then project overrides), decrypted.
 func (cs *ConfigSyncer) antigravityMCPEntries(ctx context.Context, project *database.Project) ([]codexMCPConfigEntry, error) {
+	managed, err := cs.db.ManagedSources(ctx, project.ID)
+	if err != nil {
+		return nil, err
+	}
 	entries := map[string]codexMCPConfigEntry{}
 	servers, err := cs.db.ListEnabledMCPServers(ctx)
 	if err != nil {
@@ -215,12 +219,21 @@ func (cs *ConfigSyncer) antigravityMCPEntries(ctx context.Context, project *data
 	}
 	targetsWindows := project.TargetsWindows()
 	for _, server := range servers {
+		if managed.Excluded(server.Name) {
+			continue
+		}
 		rawCommand, rawArgs, rawEnv := server.PartsFor(targetsWindows)
+		if managed.Template(server.Name) {
+			rawEnv = database.TemplateEnvironment(rawEnv)
+		}
 		entry, decodeErr := cs.mcpConfigFromParts(server.Name, rawCommand, rawArgs, rawEnv)
 		if decodeErr != nil {
 			return nil, decodeErr
 		}
 		if !database.GlobalCommandRunsOn(project, entry.Command) {
+			continue
+		}
+		if managed.Template(server.Name) && !managed.BrowserCommand(entry.Command, entry.Args) {
 			continue
 		}
 		entries[server.Name] = entry
@@ -230,9 +243,18 @@ func (cs *ConfigSyncer) antigravityMCPEntries(ctx context.Context, project *data
 		log.Printf("Warning: failed to list project MCP servers for Antigravity config: %v", err)
 	}
 	for _, server := range projectServers {
+		if managed.Excluded(server.Name) {
+			continue
+		}
+		if managed.Template(server.Name) {
+			server.Env = database.TemplateEnvironment(server.Env)
+		}
 		entry, decodeErr := cs.mcpConfigFromParts(server.Name, server.Command, server.Args, server.Env)
 		if decodeErr != nil {
 			return nil, decodeErr
+		}
+		if managed.Template(server.Name) && !managed.BrowserCommand(entry.Command, entry.Args) {
+			continue
 		}
 		entries[server.Name] = entry
 	}
@@ -297,6 +319,10 @@ func (cs *ConfigSyncer) syncToLocalAntigravity(ctx context.Context, project *dat
 	}
 	mcpPath := filepath.Join(projectPath, antigravityMCPRelPath)
 	existingMCP, _ := os.ReadFile(mcpPath)
+	existingMCP, err = cs.filterManagedMCP(ctx, project, existingMCP)
+	if err != nil {
+		return err
+	}
 	mcpJSON, err := buildAntigravityMCPConfigLocal(existingMCP, names)
 	if err != nil {
 		cs.reportProgress(project.ID, "mcps", "error", err.Error())
@@ -414,7 +440,11 @@ func (cs *ConfigSyncer) syncToRemoteAntigravity(ctx context.Context, project *da
 		return err
 	}
 	mcpPath := filepath.Join(projectPath, antigravityMCPRelPath)
-	mcpJSON, err := buildAntigravityMCPConfigRemote(readRemoteFile(sftpClient, mcpPath), entries)
+	existingMCP, err := cs.filterManagedMCP(ctx, project, readRemoteFile(sftpClient, mcpPath))
+	if err != nil {
+		return err
+	}
+	mcpJSON, err := buildAntigravityMCPConfigRemote(existingMCP, entries)
 	if err != nil {
 		cs.reportProgress(project.ID, "mcps", "error", err.Error())
 		return err
@@ -481,4 +511,21 @@ func ensureRemoteExcludeLines(sftpClient *sftp.Client, projectPath string, lines
 	}
 	defer f.Close()
 	_, _ = f.Write([]byte("\n# OpenPoet (Antigravity)\n" + strings.Join(missing, "\n") + "\n"))
+}
+
+func (cs *ConfigSyncer) filterManagedMCP(ctx context.Context, p *database.Project, data []byte) ([]byte, error) {
+	managed, err := cs.db.ManagedSources(ctx, p.ID)
+	if err != nil || len(managed) == 0 {
+		return data, err
+	}
+	entries, other, err := splitAntigravityMCPConfig(data)
+	if err != nil {
+		return nil, err
+	}
+	for name := range entries {
+		if managed.Excluded(name) || managed.Template(name) && !managed.SafeBrowserTemplate(entries[name]) {
+			delete(entries, name)
+		}
+	}
+	return joinAntigravityMCPConfig(entries, other)
 }

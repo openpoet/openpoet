@@ -329,7 +329,7 @@ func (m *Manager) StartSession(ctx context.Context, project *database.Project, e
 	m.sessions[sessionID] = rs
 	m.mu.Unlock()
 
-	if err := runner.Start(sessionCtx); err != nil {
+	if err := m.startWithLaunchPolicy(sessionCtx, project, runner); err != nil {
 		cancel()
 		m.mu.Lock()
 		delete(m.sessions, sessionID)
@@ -575,7 +575,7 @@ func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, 
 	m.sessions[sessionID] = rs
 	m.mu.Unlock()
 
-	if err := runner.Start(sessionCtx); err != nil {
+	if err := m.startWithLaunchPolicy(sessionCtx, project, runner); err != nil {
 		cancel()
 		m.mu.Lock()
 		delete(m.sessions, sessionID)
@@ -1790,6 +1790,10 @@ func (m *Manager) ScanOutputForAttention(sessionID string, data []byte) {
 // mcpToken, when non-empty, is passed to the injected mcp-serve subprocess so
 // its API calls carry verified session identity.
 func (m *Manager) buildMCPConfigJSON(ctx context.Context, project *database.Project, sessionID, mcpToken string) (string, error) {
+	managed, err := m.db.ManagedSources(ctx, project.ID)
+	if err != nil {
+		return "", err
+	}
 	mcpServers := make(map[string]interface{})
 	m.mu.RLock()
 	decrypt := m.secretDecrypt
@@ -1802,7 +1806,13 @@ func (m *Manager) buildMCPConfigJSON(ctx context.Context, project *database.Proj
 	}
 	targetsWindows := project.TargetsWindows()
 	for _, server := range servers {
+		if managed.Excluded(server.Name) {
+			continue
+		}
 		rawCommand, rawArgs, rawEnv := server.PartsFor(targetsWindows)
+		if managed.Template(server.Name) {
+			rawEnv = database.TemplateEnvironment(rawEnv)
+		}
 		command, args, env, decodeErr := resolveSessionMCPParts(server.Name, rawCommand, rawArgs, rawEnv, decrypt)
 		if decodeErr != nil {
 			return "", decodeErr
@@ -1830,6 +1840,12 @@ func (m *Manager) buildMCPConfigJSON(ctx context.Context, project *database.Proj
 		log.Printf("Warning: failed to list project MCP servers: %v", err)
 	}
 	for _, server := range projectServers {
+		if managed.Excluded(server.Name) {
+			continue
+		}
+		if managed.Template(server.Name) {
+			server.Env = database.TemplateEnvironment(server.Env)
+		}
 		command, args, env, decodeErr := resolveSessionMCPParts(server.Name, server.Command, server.Args, server.Env, decrypt)
 		if decodeErr != nil {
 			return "", decodeErr
@@ -1850,6 +1866,10 @@ func (m *Manager) buildMCPConfigJSON(ctx context.Context, project *database.Proj
 	// Named browser profiles replace the plain "playwright" server.
 	if err := m.applyBrowserProfiles(ctx, project, mcpServers, decrypt); err != nil {
 		return "", fmt.Errorf("browser profiles: %w", err)
+	}
+
+	if managed.Template("playwright") {
+		delete(mcpServers, "playwright")
 	}
 
 	// Resolve effective tool policy for the project to decide whether to inject OpenPoet MCP.
@@ -2100,7 +2120,7 @@ func (m *Manager) StartRemoteSession(ctx context.Context, project *database.Proj
 	m.sessions[sessionID] = rs
 	m.mu.Unlock()
 
-	if err := runner.Start(sessionCtx); err != nil {
+	if err := m.startWithLaunchPolicy(sessionCtx, project, runner); err != nil {
 		cancel()
 		m.mu.Lock()
 		delete(m.sessions, sessionID)
@@ -2126,4 +2146,51 @@ func (m *Manager) StartRemoteSession(ctx context.Context, project *database.Proj
 	go m.monitorSession(sessionID, rs)
 
 	return session, nil
+}
+
+func (m *Manager) startWithLaunchPolicy(ctx context.Context, project *database.Project, runner Runner) error {
+	managed, err := m.db.ManagedSources(ctx, project.ID)
+	if err != nil {
+		return fmt.Errorf("check launch policy: %w", err)
+	}
+	var registered string
+	if len(managed) > 0 {
+		if err := m.db.GetContext(ctx, &registered, "SELECT path FROM projects WHERE id=?", project.ID); err != nil {
+			return database.ErrUnsafeConfig
+		}
+	}
+	switch r := runner.(type) {
+	case *LocalRunner:
+		r.privateLaunch = len(managed) > 0
+		if r.privateLaunch {
+			home, e := os.UserHomeDir()
+			if e != nil {
+				return database.ErrUnsafeConfig
+			}
+			for _, dir := range []string{home, r.envVars["HOME"], r.envVars["CLAUDE_CONFIG_DIR"]} {
+				if dir == "" {
+					continue
+				}
+				if !filepath.IsAbs(dir) {
+					dir = filepath.Join(r.workDir, dir)
+				}
+				raw, err := os.ReadFile(filepath.Join(dir, ".claude.json"))
+				if managed.CheckWorkspaceConfig([]string{r.workDir, registered}, raw, err, filepath.EvalSymlinks) != nil {
+					return database.ErrUnsafeConfig
+				}
+			}
+			if e := managed.CheckConfig(os.ReadFile(filepath.Join(r.workDir, ".mcp.json"))); e != nil {
+				return e
+			}
+		}
+	case *RemoteRunner:
+		r.registeredRoot = registered
+		r.protectedSources = managed
+		r.privateLaunch = len(managed) > 0
+	default:
+		if len(managed) > 0 {
+			return fmt.Errorf("protected launch unsupported for this runner")
+		}
+	}
+	return runner.Start(ctx)
 }
