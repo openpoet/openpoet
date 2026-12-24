@@ -32,6 +32,8 @@ type Caller struct {
 }
 type Authenticate func(*http.Request) (Caller, bool)
 
+type cutReport struct{ Pending int }
+
 func NewHandler(p Provider, auth Authenticate) http.Handler {
 	mux := http.NewServeMux()
 	type action func(Caller, *http.Request) (any, error)
@@ -72,7 +74,9 @@ func NewHandler(p Provider, auth Authenticate) http.Handler {
 				value = "reauth_required"
 			default:
 				status = http.StatusServiceUnavailable
-				value = "unavailable"
+				if report, ok := value.(cutReport); !ok || report.Pending == 0 {
+					value = "unavailable"
+				}
 			}
 			w.WriteHeader(status)
 			json.NewEncoder(w).Encode(value)
@@ -202,7 +206,7 @@ func NewHandler(p Provider, auth Authenticate) http.Handler {
 			in.Reason = "requested"
 		}
 		n, err := p.Cut(r.Context(), actor, Cut{"grant", r.PathValue("id"), in.Reason})
-		return struct{ Pending int }{n}, err
+		return cutReport{n}, err
 	})
 	route("POST /v1/revocations", func(c Caller, r *http.Request) (any, error) {
 		var cut Cut
@@ -210,7 +214,7 @@ func NewHandler(p Provider, auth Authenticate) http.Handler {
 			return nil, ErrDenied
 		}
 		n, e := p.Cut(r.Context(), c.Owner, cut)
-		return struct{ Pending int }{n}, e
+		return cutReport{n}, e
 	})
 	if closer, ok := p.(interface {
 		CloseDiscard(context.Context, string, string, string) error

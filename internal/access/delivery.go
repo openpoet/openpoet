@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"time"
 
@@ -174,7 +175,7 @@ func (b *Broker) recycle(ctx context.Context, grant string) (int, error) {
 		var d Destination
 		if b.receiver == nil || json.Unmarshal([]byte(row.Destination), &d) != nil || b.receiver.Recycle(ctx, d, row.ID) != nil {
 			if e := b.discardFailure(ctx, row.ID); e != nil {
-				warning = e
+				warning = errors.Join(warning, e)
 			}
 			continue
 		}
@@ -189,7 +190,7 @@ func (b *Broker) recycle(ctx context.Context, grant string) (int, error) {
 			a := authorization{Grant: Grant{ID: grant, Credential: row.Credential, Scope: Scope{d.Project, d.Service, row.Operation, row.Purpose}}, Destination: d, Version: row.Version, Revision: row.Revision}
 			return b.audit(ctx, tx, "discarded", Identity{row.Actor, row.Client, row.Session}, a, row.ID)
 		}); e != nil {
-			return 0, e
+			warning = errors.Join(warning, e)
 		}
 	}
 	var n int

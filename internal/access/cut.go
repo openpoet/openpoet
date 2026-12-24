@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jmoiron/sqlx"
 )
@@ -122,14 +123,15 @@ func (b *Broker) Cut(ctx context.Context, actor string, c Cut) (int, error) {
 		}
 	}
 	n := 0
+	var warnings []error
 	for _, id := range grants {
 		count, e := b.recycle(ctx, id)
 		if e != nil {
-			return n, e
+			warnings = append(warnings, e)
 		}
 		n += count
 	}
-	return n, nil
+	return n, errors.Join(warnings...)
 }
 
 // A session is never usable before the authenticated adapter binds its
