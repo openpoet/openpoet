@@ -32,7 +32,7 @@ func (b *Broker) Manifest(ctx context.Context) (RecoveryManifest, error) {
 			ID, Actor, Reason string
 			Revision, At      int64
 		}
-		if tx.SelectContext(ctx, &grants, `SELECT id,revision,coalesce(revoked_by,'') actor,coalesce(reason,'') reason,coalesce(revoked_at,0) at FROM access_grants`) != nil {
+		if tx.SelectContext(ctx, &grants, `SELECT id,revision,coalesce(revoked_by,'') actor,coalesce(reason,'') reason,coalesce(revoked_at,0) at FROM access_grants UNION ALL SELECT id,revision,coalesce(revoked_by,''),reason,revoked_at FROM access_grant_archive`) != nil {
 			return ErrUnavailable
 		}
 		for _, g := range grants {
