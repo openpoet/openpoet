@@ -106,6 +106,11 @@ func (b *Broker) Rehearse(ctx context.Context, owner string, p ImportPlan, d Imp
 			}
 			next = "consumed"
 		case "consumed":
+			release, e := b.prepareCutover(ctx, item.project, p.Kind, p.Ref)
+			if e != nil {
+				return item.ImportReceipt, e
+			}
+			defer release()
 			next = "active"
 		default:
 			return item.ImportReceipt, ErrConflict
@@ -119,6 +124,9 @@ func (b *Broker) Rehearse(ctx context.Context, owner string, p ImportPlan, d Imp
 				return ErrConflict
 			}
 			if next == "active" {
+				if cleanLegacy(ctx, tx, item.project, p.Kind, p.Ref) != nil {
+					return ErrDenied
+				}
 				if _, e = tx.ExecContext(ctx, "UPDATE access_versions SET active=0 WHERE credential=? AND active=1", p.Credential); e != nil {
 					return ErrUnavailable
 				}

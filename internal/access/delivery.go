@@ -118,11 +118,24 @@ func (b *Broker) BindDelivery(ctx context.Context, owner, service, credential, r
 	if !valid(owner, service, credential, revision, name) || (kind != "mcp" && kind != "profile") {
 		return ErrDenied
 	}
+	var expected int64
+	if b.db.Reader().GetContext(ctx, &expected, `SELECT s.project FROM access_services s JOIN access_credentials c ON c.account=s.account AND c.enabled=1
+ JOIN access_principals p ON p.id=c.owner AND p.kind='owner' AND p.enabled=1 WHERE s.id=? AND c.id=? AND p.id=? AND s.revision=?`, service, credential, owner, revision) != nil {
+		return ErrDenied
+	}
+	release, err := b.prepareCutover(ctx, expected, kind, name)
+	if err != nil {
+		return err
+	}
+	defer release()
 	return b.write(ctx, func(tx *sqlx.Tx) error {
 		var project int64
 		if tx.GetContext(ctx, &project, `SELECT s.project FROM access_services s JOIN access_credentials c ON c.account=s.account AND c.enabled=1
  JOIN access_principals p ON p.id=c.owner AND p.kind='owner' AND p.enabled=1
  WHERE s.id=? AND c.id=? AND p.id=? AND s.revision=?`, service, credential, owner, revision) != nil {
+			return ErrDenied
+		}
+		if expected != project || cleanLegacy(ctx, tx, project, kind, name) != nil {
 			return ErrDenied
 		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO access_delivery_bindings(service,credential,executor_revision) VALUES(?,?,?)", service, credential, revision); err != nil {

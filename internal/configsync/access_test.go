@@ -52,7 +52,9 @@ func TestManagedSources(t *testing.T) {
 		t.Fatal("unrelated server lost")
 	}
 	must(os.WriteFile(filepath.Join(p.Path, ".mcp.json"), raw, 0600))
-	must(cs.importMCPsFromDisk(ctx, p.Path, p))
+	if cs.importMCPsFromDisk(ctx, p.Path, p) == nil {
+		t.Fatal("stale entry accepted")
+	}
 	if _, err = cs.db.GetProjectMCPServerByName(ctx, p.ID, "imported"); err == nil {
 		t.Fatal("reimported")
 	}
@@ -62,5 +64,18 @@ func TestManagedSources(t *testing.T) {
 	must(err)
 	if len(profiles) > 0 {
 		t.Fatal("protected profile shared")
+	}
+}
+func TestAccessReviewStaleDiskEntry(t *testing.T) {
+	cs, p := setupConfigSyncTest(t)
+	_, err := cs.db.Exec("INSERT INTO access_managed_sources VALUES(?,'mcp','sample')", p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.WriteFile(filepath.Join(p.Path, ".mcp.json"), []byte(`{"mcpServers":{"sample":{"command":"test"}}}`), 0600) != nil {
+		t.Fatal("fixture")
+	}
+	if cs.importMCPsFromDisk(t.Context(), p.Path, p) == nil {
+		t.Fatal("Claude can still read a stale entry")
 	}
 }

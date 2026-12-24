@@ -30,6 +30,7 @@ type Grant struct {
 	ID, Credential, Consumer, Client, Delivery string
 }
 type Broker struct {
+	guard    CutoverGuard
 	active   sync.Map // use ID -> cancellation function
 	executor Executor
 	receiver Receiver
@@ -75,6 +76,7 @@ func (b *Broker) write(ctx context.Context, f func(*sqlx.Tx) error) error {
 
 // Connectors must be supplied by the installer, never by a request.
 type Connectors struct {
+	Guard    CutoverGuard
 	Executor Executor
 	Receiver Receiver
 	Refresh  Refresher
@@ -82,6 +84,7 @@ type Connectors struct {
 
 func NewWithConnectors(db *database.DB, vault Vault, now func() time.Time, c Connectors) *Broker {
 	b := New(db, vault, now)
+	b.guard = c.Guard
 	b.executor, b.receiver, b.refresh = c.Executor, c.Receiver, c.Refresh
 	return b
 }

@@ -48,6 +48,7 @@ func setup(t *testing.T) *fixture {
 	check(t, err)
 	f.Broker = New(db, f.mem, func() time.Time { return f.clock })
 	t.Cleanup(func() { f.db.Close() })
+	f.guard = emptyLabHost{}
 	p := project(t, db, "dev")
 	f.id = Identity{"worker", "bridge", "first"}
 	f.g = Grant{Scope: Scope{p, "tool", "codex.version", "compatibility"}, ID: "grant", Consumer: "worker", Client: "bridge", Credential: "credential", Delivery: "mediated"}

@@ -25,13 +25,14 @@ import (
 )
 
 type RemoteRunner struct {
-	privateLaunch bool
-	project       *database.Project
-	envVars       map[string]string
-	outputHandler func([]byte)
-	decryptFunc   func(string, string) (string, error)
-	cliArgs       []string
-	backend       BackendStrategy
+	privateLaunch    bool
+	protectedSources database.ManagedSources
+	project          *database.Project
+	envVars          map[string]string
+	outputHandler    func([]byte)
+	decryptFunc      func(string, string) (string, error)
+	cliArgs          []string
+	backend          BackendStrategy
 
 	mu                     sync.Mutex
 	client                 *ssh.Client
@@ -95,6 +96,27 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 	r.isWindows = isWindowsServer(client)
 	log.Printf("[remote] SSH connection established to %s (server=%s, windows=%v)", addr, client.ServerVersion(), r.isWindows)
 
+	if r.privateLaunch {
+		sc, e := sftp.NewClient(client)
+		if e != nil {
+			client.Close()
+			return database.ErrUnsafeConfig
+		}
+		f, e := sc.Open(strings.TrimRight(r.project.Path, "/") + "/.mcp.json")
+		var raw []byte
+		if e == nil {
+			raw, e = io.ReadAll(io.LimitReader(f, 4<<20))
+			f.Close()
+			if len(raw) >= 4<<20 {
+				e = database.ErrUnsafeConfig
+			}
+		}
+		sc.Close()
+		if r.protectedSources.CheckConfig(raw, e) != nil {
+			client.Close()
+			return database.ErrUnsafeConfig
+		}
+	}
 	// Set up reverse tunnel so remote bridge.sh can reach local OpenPoet
 	log.Printf("[remote] Setting up reverse tunnel, envVars before: OPENPOET_HOOK_URL=%s", r.envVars["OPENPOET_HOOK_URL"])
 	r.setupReverseTunnel(client)

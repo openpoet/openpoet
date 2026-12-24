@@ -2146,7 +2146,13 @@ func (m *Manager) startWithLaunchPolicy(ctx context.Context, project *database.P
 	switch r := runner.(type) {
 	case *LocalRunner:
 		r.privateLaunch = len(managed) > 0
+		if r.privateLaunch {
+			if e := managed.CheckConfig(os.ReadFile(filepath.Join(r.workDir, ".mcp.json"))); e != nil {
+				return e
+			}
+		}
 	case *RemoteRunner:
+		r.protectedSources = managed
 		r.privateLaunch = len(managed) > 0
 	default:
 		if len(managed) > 0 {

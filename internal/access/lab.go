@@ -47,6 +47,7 @@ func NewLab(ctx context.Context) (*Lab, error) {
 	}
 	b := New(db, v, nil)
 	b.executor = exampleProbe{}
+	b.guard = emptyLabHost{}
 	p := database.Project{Name: "Sample", Path: "/home/dev", Type: "remote", SSHHost: sql.NullString{String: "192.0.2.1", Valid: true}, SSHPort: sql.NullInt64{Int64: 22, Valid: true}, SSHUser: sql.NullString{String: "dev", Valid: true}}
 	if err = db.CreateProject(ctx, &p); err != nil {
 		return nil, err
