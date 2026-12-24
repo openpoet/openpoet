@@ -2,11 +2,9 @@ package database
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"github.com/jmoiron/sqlx"
 	"strings"
-	"time"
 )
 
 func migrateV108(tx *sqlx.Tx) error {
@@ -41,19 +39,9 @@ func (s ManagedSources) Template(name string) bool { return s.Contains(name) && 
 func (d *DB) ManagedSources(ctx context.Context, project int64) (ManagedSources, error) {
 	out := ManagedSources{}
 	var rows []struct{ Kind, Name string }
-	for attempt := 1; ; attempt++ {
-		op, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
-		// Use the same connection pool as the surrounding launch reads.
-		// Restoration of a local session is not retried by the reconnect loop.
-		err := d.SelectContext(op, &rows, `SELECT kind,name FROM access_managed_sources WHERE project=?`, project)
-		cancel()
-		if err == nil {
-			break
-		}
-		if attempt == 3 || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
-			return nil, fmt.Errorf("access policy unavailable after %d read attempt(s), launch refused: %w", attempt, err)
-		}
-		rows = nil
+	// Keep our place on the launch connection until the caller cancels.
+	if err := d.SelectContext(ctx, &rows, `SELECT kind,name FROM access_managed_sources WHERE project=?`, project); err != nil {
+		return nil, fmt.Errorf("access policy unavailable, launch refused: %w", err)
 	}
 	for _, r := range rows {
 		if r.Kind == "profile" {
