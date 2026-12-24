@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -52,15 +54,67 @@ func TemplateEnvironment(raw string) string {
 	filtered, _ := json.Marshal(env)
 	return string(filtered)
 }
+
+var playwrightPackage = regexp.MustCompile(`^@playwright/mcp(@(latest|[0-9]+\.[0-9]+\.[0-9]+))?$`)
+var viewportSize = regexp.MustCompile(`^[1-9][0-9]{0,4},[1-9][0-9]{0,4}$`)
+var plainDirectory = regexp.MustCompile(`^([A-Za-z]:/|~/)?[\pL\pN_./][\pL\pN_./ -]*$`)
+
+func browserPath(name string) bool {
+	name = strings.ReplaceAll(name, `\`, "/")
+	return len(name) <= 4096 && plainDirectory.MatchString(name) && !strings.Contains("/"+name+"/", "/../") && !strings.Contains(name, "//")
+}
+
+// Parse only the known CLI grammar. Never evaluate command strings or
+// accept arbitrary npx packages, config files, headers or substitutions.
 func BrowserCommand(cmd string, args []string) bool {
-	switch filepath.Base(cmd) {
+	if !browserPath(cmd) {
+		return false
+	}
+	switch path.Base(strings.ReplaceAll(cmd, `\`, "/")) {
 	case "playwright-mcp", "playwright", "mcp-server-playwright", "playwright-mcp.cmd":
+	case "npx", "npx.cmd":
+		if len(args) > 0 && (args[0] == "-y" || args[0] == "--yes") {
+			args = args[1:]
+		}
+		if len(args) == 0 || !playwrightPackage.MatchString(args[0]) {
+			return false
+		}
+		args = args[1:]
 	default:
 		return false
 	}
-	for _, arg := range args {
-		switch arg {
+	for len(args) > 0 {
+		flag, value, inline := strings.Cut(args[0], "=")
+		args = args[1:]
+		switch flag {
 		case "--headless", "--isolated", "--extension", "--no-sandbox":
+			if inline {
+				return false
+			}
+		case "--browser", "--user-data-dir", "--viewport-size":
+			if !inline {
+				if len(args) == 0 {
+					return false
+				}
+				value, args = args[0], args[1:]
+			}
+			if flag == "--viewport-size" {
+				if !viewportSize.MatchString(value) {
+					return false
+				}
+				continue
+			}
+			if flag == "--user-data-dir" {
+				if !browserPath(value) {
+					return false
+				}
+				continue
+			}
+			switch value {
+			case "chrome", "chromium", "firefox", "webkit", "msedge":
+			default:
+				return false
+			}
 		default:
 			return false
 		}
