@@ -2153,6 +2153,12 @@ func (m *Manager) startWithLaunchPolicy(ctx context.Context, project *database.P
 	if err != nil {
 		return fmt.Errorf("check launch policy: %w", err)
 	}
+	var registered string
+	if len(managed) > 0 {
+		if err := m.db.GetContext(ctx, &registered, "SELECT path FROM projects WHERE id=?", project.ID); err != nil {
+			return database.ErrUnsafeConfig
+		}
+	}
 	switch r := runner.(type) {
 	case *LocalRunner:
 		r.privateLaunch = len(managed) > 0
@@ -2169,7 +2175,7 @@ func (m *Manager) startWithLaunchPolicy(ctx context.Context, project *database.P
 					dir = filepath.Join(r.workDir, dir)
 				}
 				raw, err := os.ReadFile(filepath.Join(dir, ".claude.json"))
-				if managed.CheckUserConfig(r.workDir, raw, err) != nil {
+				if managed.CheckWorkspaceConfig([]string{r.workDir, registered}, raw, err, filepath.EvalSymlinks) != nil {
 					return database.ErrUnsafeConfig
 				}
 			}
@@ -2178,6 +2184,7 @@ func (m *Manager) startWithLaunchPolicy(ctx context.Context, project *database.P
 			}
 		}
 	case *RemoteRunner:
+		r.registeredRoot = registered
 		r.protectedSources = managed
 		r.privateLaunch = len(managed) > 0
 	default:

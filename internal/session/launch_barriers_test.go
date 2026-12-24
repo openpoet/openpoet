@@ -41,7 +41,7 @@ func TestLocalUploadRefusal(t *testing.T) {
 // An ephemeral SSH endpoint accepts SFTP reads but rejects the launcher
 // upload. Count exec requests without executing or inspecting a command.
 func TestRemoteLaunchBarriers(t *testing.T) {
-	for _, variant := range []string{"upload", "project", "home"} {
+	for _, variant := range []string{"upload", "project", "home", "alias"} {
 		t.Run(variant, func(t *testing.T) {
 			root := t.TempDir()
 			if variant == "home" {
@@ -119,6 +119,15 @@ func TestRemoteLaunchBarriers(t *testing.T) {
 			}()
 			a := ln.Addr().(*net.TCPAddr)
 			p := &database.Project{Type: "remote", Backend: "claude_code", Path: root, SSHHost: sql.NullString{String: a.IP.String(), Valid: true}, SSHPort: sql.NullInt64{Int64: int64(a.Port), Valid: true}, SSHAuthType: sql.NullString{String: "password", Valid: true}, SSHCredentialEncrypted: sql.NullString{String: "invented", Valid: true}}
+			if variant == "alias" {
+				p.Path = filepath.Join(t.TempDir(), "alias")
+				if e := os.Symlink(root, p.Path); e != nil {
+					t.Fatal(e)
+				}
+				if e := os.WriteFile(filepath.Join(root, ".claude.json"), []byte(`{"projects":{"`+filepath.ToSlash(root)+`":{"mcpServers":{"sample":{}}}}}`), 0600); e != nil {
+					t.Fatal(e)
+				}
+			}
 			r, e := NewRemoteRunner(p, map[string]string{}, nil, func(string, string) (string, error) { return "invented", nil }, nil)
 			if e != nil {
 				t.Fatal(e)

@@ -143,6 +143,12 @@ func SafeBrowserTemplate(raw []byte) bool {
 // Claude loads user-wide MCP entries and per-workspace entries from the
 // same file. No credential data is returned to the caller or logged.
 func (s ManagedSources) CheckUserConfig(project string, raw []byte, readErr error) error {
+	return s.CheckWorkspaceConfig([]string{project}, raw, readErr, filepath.EvalSymlinks)
+}
+
+// Resolve aliases on the machine where the runner will execute. A worktree
+// can inherit project settings as well as have its own entry.
+func (s ManagedSources) CheckWorkspaceConfig(roots []string, raw []byte, readErr error, resolve func(string) (string, error)) error {
 	if e := s.CheckConfig(raw, readErr); e != nil {
 		return e
 	}
@@ -153,8 +159,31 @@ func (s ManagedSources) CheckUserConfig(project string, raw []byte, readErr erro
 	if json.Unmarshal(raw, &user) != nil {
 		return ErrUnsafeConfig
 	}
+	keys := map[string]bool{}
+	add := func(v string) { keys[strings.ToLower(filepath.Clean(v))] = true }
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		add(root)
+		real, e := resolve(root)
+		if e != nil {
+			return ErrUnsafeConfig
+		}
+		add(real)
+	}
 	for name, cfg := range user.Projects {
-		if strings.EqualFold(filepath.Clean(name), filepath.Clean(project)) && s.CheckConfig(cfg, nil) != nil {
+		if s.CheckConfig(cfg, nil) == nil {
+			continue
+		}
+		if keys[strings.ToLower(filepath.Clean(name))] {
+			return ErrUnsafeConfig
+		}
+		real, e := resolve(name)
+		if os.IsNotExist(e) {
+			continue
+		}
+		if e != nil || keys[strings.ToLower(filepath.Clean(real))] {
 			return ErrUnsafeConfig
 		}
 	}

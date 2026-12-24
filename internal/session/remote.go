@@ -15,6 +15,8 @@ import (
 	"net/url"
 	"openpoet/internal/database"
 	"openpoet/internal/sshauth"
+	"os"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +28,7 @@ import (
 
 type RemoteRunner struct {
 	privateLaunch    bool
+	registeredRoot   string
 	protectedSources database.ManagedSources
 	project          *database.Project
 	envVars          map[string]string
@@ -1176,7 +1179,23 @@ func (r *RemoteRunner) checkRemoteSources(sc *sftp.Client) error {
 			dir = project + "/" + dir
 		}
 		raw, err := read(strings.TrimRight(dir, "/") + "/.claude.json")
-		if r.protectedSources.CheckUserConfig(project, raw, err) != nil {
+		if r.protectedSources.CheckWorkspaceConfig([]string{project, r.registeredRoot}, raw, err, func(name string) (string, error) {
+			real, e := sc.RealPath(name)
+			if e != nil {
+				return "", e
+			}
+			// Some SFTP servers only normalize dot segments. Reject unresolved links.
+			for part := real; part != "/" && part != "."; part = path.Dir(part) {
+				info, e := sc.Lstat(part)
+				if e != nil {
+					return "", e
+				}
+				if info.Mode()&os.ModeSymlink != 0 {
+					return "", database.ErrUnsafeConfig
+				}
+			}
+			return real, nil
+		}) != nil {
 			return database.ErrUnsafeConfig
 		}
 	}
