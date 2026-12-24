@@ -56,6 +56,9 @@ func (b *Broker) Prune(ctx context.Context) error {
 				"DELETE FROM access_deliveries WHERE use_id IN (" + oldUses + ")",
 				"DELETE FROM access_receipts WHERE use_id IN (" + oldUses + ")",
 				"DELETE FROM access_uses WHERE id IN (" + oldUses + ")",
+				`DELETE FROM access_cuts WHERE seq IN (SELECT c.seq FROM access_cuts c WHERE c.at<? AND
+ (c.scope IN ('consumer','credential') OR (c.scope='grant' AND NOT EXISTS(SELECT 1 FROM access_grants g WHERE g.id=c.target))
+ OR EXISTS(SELECT 1 FROM access_cuts newer WHERE newer.scope=c.scope AND newer.owner=c.owner AND newer.target=c.target AND newer.seq>c.seq)) LIMIT 256)`,
 				"DELETE FROM access_incidents WHERE rowid IN (SELECT rowid FROM access_incidents WHERE at<? LIMIT 256)",
 				"DELETE FROM access_requests WHERE rowid IN (SELECT rowid FROM access_requests WHERE state IN ('approved','revoked','expired') AND created_at<? LIMIT 256)",
 				"UPDATE access_requests SET session='' WHERE rowid IN (SELECT rowid FROM access_requests WHERE state='declined' AND session<>'' AND created_at<? LIMIT 256)",
@@ -68,6 +71,14 @@ func (b *Broker) Prune(ctx context.Context) error {
 				n, _ := result.RowsAffected()
 				more = more || n == 256
 			}
+			// Retire hot keys with their details. The binary digest must survive
+			// for exact deduplication even after project removal and restoration.
+			result, e = tx.ExecContext(ctx, `DELETE FROM access_intents WHERE rowid IN (SELECT i.rowid FROM access_intents i WHERE NOT EXISTS(SELECT 1 FROM access_uses u WHERE u.request_id=i.digest) LIMIT 256)`)
+			if e != nil {
+				return ErrUnavailable
+			}
+			n, _ = result.RowsAffected()
+			more = more || n == 256
 			result, e = tx.ExecContext(ctx, "DELETE FROM access_daily_totals WHERE rowid IN (SELECT rowid FROM access_daily_totals WHERE day<? LIMIT 256)", firstDay)
 			if e != nil {
 				return ErrUnavailable

@@ -39,7 +39,7 @@ func (b *Broker) Manifest(ctx context.Context) (RecoveryManifest, error) {
 	m := RecoveryManifest{IncludesCuts: true, Grants: map[string]GrantState{}, ActiveHandles: map[string]string{}}
 	err := b.write(ctx, func(tx *sqlx.Tx) error {
 		if tx.GetContext(ctx, &m.HighWater, "SELECT max(watermark,coalesce((SELECT max(seq) FROM access_events),0)) FROM access_retention_checkpoints WHERE id=1") != nil ||
-			tx.SelectContext(ctx, &m.Cuts, "SELECT scope,target,reason,owner,actor,at FROM access_cuts") != nil || tx.SelectContext(ctx, &m.Intents, "SELECT digest FROM access_intents") != nil ||
+			tx.SelectContext(ctx, &m.Cuts, "SELECT scope,target,reason,owner,actor,at FROM access_cuts") != nil || tx.SelectContext(ctx, &m.Intents, "SELECT digest FROM access_intents UNION ALL SELECT '/'||lower(hex(digest)) FROM access_replay_fences") != nil ||
 			tx.SelectContext(ctx, &m.Gaps, "SELECT low,high FROM access_cursor_gaps") != nil {
 			return ErrUnavailable
 		}

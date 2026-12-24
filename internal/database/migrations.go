@@ -146,6 +146,7 @@ var migrations = []Migration{
 	{Version: 125, Description: "retain chain boundaries across noncontiguous event expiry", Up: migrateV125},
 	{Version: 126, Description: "prevent recreation of retired legacy credential sources", Up: migrateV126},
 	{Version: 127, Description: "archive only explicitly mapped columns on project removal", Up: migrateV127},
+	{Version: 128, Description: "compact replay markers and expire duplicate cut history", Up: migrateV128},
 }
 
 // RunMigrations applies all pending migrations to the database.
