@@ -81,3 +81,35 @@ These checks verify configuration syntax and provider schema only.
 The [Secret Manager price table](https://cloud.google.com/secret-manager/pricing)
 counts enabled and disabled versions per location, and access operations.
 Cloud Logging, host capacity and identity integration are separate.
+
+## Runtime boundary
+
+Access routes are off by default. The development gate still requires
+`OPENPOET_ACCESS_DEV=1` and an allowed development listener. Under that
+gate the installer selects the routes with `OPENPOET_ACCESS_MODE`.
+
+| Mode | Behavior |
+| --- | --- |
+| `off` | No routes, installer, broker startup or vault traffic |
+| unset or `lab` | Disposable synthetic database and UI demo only |
+| `secret-manager` | Authenticated API with a read-only vault and a mediated executor |
+| any other value | Reject configuration and leave routes unmounted |
+
+The pilot requires three pieces of non-secret metadata. Use the canonical
+numeric project number in `OPENPOET_ACCESS_PROJECT_NUMBER`, the approved
+positive decimal version in `OPENPOET_ACCESS_VERSION` and the Terraform
+pilot deadline in `OPENPOET_ACCESS_EXPIRES_AT` (RFC 3339). The vault pins
+the secret name from this root. Enroll its `Handle()` as the credential
+version reference and record the same expiry. Changing the project or
+version requires updating the trusted enrollment. Aliases are rejected.
+
+The application does not ship a real installer yet. The real-mode selection
+leaves routes unmounted until an installation can supply the authenticated
+transport, verified caller and isolated executor. Never substitute the lab
+owner, ambient credentials or a session-selected destination. Refuse access
+when a dependency fails. Do not log request bodies or transport diagnostics.
+
+Each authorized read checks the returned resource name and CRC32C. The
+connector clears the response buffer and the decoded material it owns.
+The executor must not retain borrowed bytes. TLS, SSH and runtime copies
+require separate process isolation and a bounded process lifetime.
