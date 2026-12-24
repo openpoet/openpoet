@@ -28,6 +28,12 @@ func TestBoundedControlDetail(t *testing.T) {
 	if cuts > 1 || intents != 0 {
 		t.Errorf("old rows: cuts=%d intents=%d", cuts, intents)
 	}
+	// The installation's rotation scanner visits every user table by rowid.
+	var fences int
+	check(t, f.db.Get(&fences, "SELECT count(rowid) FROM access_replay_fences"))
+	if fences != 4 {
+		t.Fatal("expected one compact marker per intention")
+	}
 	m, e := f.Manifest(ctx)
 	check(t, e)
 	if len(m.Intents) != 4 {
