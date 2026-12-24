@@ -249,6 +249,9 @@ func (b *Broker) CloseDiscard(ctx context.Context, owner, id, reason string) err
 		if e := b.discardEvent(ctx, tx, id, owner, "closed_unconfirmed", reason); e != nil {
 			return e
 		}
+		if _, e := tx.ExecContext(ctx, "INSERT OR IGNORE INTO access_unconfirmed SELECT grant_id FROM access_recycles WHERE use_id=?", id); e != nil {
+			return ErrUnavailable
+		}
 		_, e := tx.ExecContext(ctx, "DELETE FROM access_recycles WHERE use_id=?", id)
 		return e
 	})

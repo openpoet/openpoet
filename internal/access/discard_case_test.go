@@ -1,6 +1,7 @@
 package access
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -38,6 +39,25 @@ func TestDiscardEscalation(t *testing.T) {
 		if n != 1 || e == nil {
 			t.Fatal("no overdue warning")
 		}
+		verify := func(owner, state, overdue string) {
+			rows, e := f.List(ctx, owner, f.id)
+			check(t, e)
+			raw, e := json.Marshal(rows)
+			check(t, e)
+			var items []struct{ ID, State, OverdueUse string }
+			check(t, json.Unmarshal(raw, &items))
+			for _, item := range items {
+				if item.ID == g.ID {
+					if item.State != state || item.OverdueUse != overdue {
+						t.Error("incorrect recall action or disposition")
+					}
+					return
+				}
+			}
+			t.Fatal("missing grant")
+		}
+		verify("owner", "stopping", r.ID)
+		verify("", "stopping", "")
 		if closeCase("outsider") != 403 || closeCase("owner") != 200 {
 			t.Fatal("manual close unavailable or wrong owner")
 		}
@@ -55,6 +75,10 @@ func TestDiscardEscalation(t *testing.T) {
 		if kinds["discard_overdue"] != 1 || kinds["closed_unconfirmed"] != 1 || kinds["discarded"] != 0 {
 			t.Fatal("misleading audit")
 		}
+		verify("owner", "closed_unconfirmed", "")
+		f.clock = f.clock.Add(100 * 24 * time.Hour)
+		check(t, f.Prune(ctx))
+		verify("owner", "closed_unconfirmed", "")
 		_, e = f.db.Exec("DELETE FROM projects WHERE id=?", g.Project)
 		check(t, e)
 	}

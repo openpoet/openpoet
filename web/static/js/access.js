@@ -20,9 +20,10 @@
         return response.json();
     }
     function card(row) {
+        const state = row.State === 'closed_unconfirmed' ? 'Closed without confirmation' : row.State;
         const article = document.createElement('article');
         article.append(
-            element('strong', row.Operation + ' · ' + row.State),
+            element('strong', row.Operation + ' · ' + state),
             element('p', row.Owner + ' → ' + row.Consumer + ' via ' + row.Client + ' · ' + row.Purpose),
             element('p', 'Project ' + row.Project + ' · ' + row.Host + ' / ' + row.Target + ' · ' + row.Account),
             element('p', 'Credential ' + row.Credential + ' · ' + row.Delivery),
@@ -45,6 +46,21 @@
             button('Reconsider and allow until revoked', 'v1/requests/' + id + '/decision', {Approve: true});
         } else if (row.State === 'approved') {
             button('Revoke', 'v1/grants/' + id + '/revoke', {});
+        }
+        if (row.Unconfirmed) article.append(element('p', 'A receiver never confirmed disposal. Material may still be present.'));
+        if (row.OverdueUse) {
+            article.append(element('p', 'Disposal overdue · ' + row.OverdueUse));
+            const label = element('label', 'Reason ');
+            const reason = document.createElement('select');
+            reason.append(new Option('Security incident', 'security_incident'), new Option('Retired', 'retired'));
+            label.append(reason);
+            const close = element('button', 'Close without confirmation');
+            close.onclick = () => {
+                if (window.confirm('Stop retries for this delivery? The receiver may still hold the credential. This action is recorded.')) {
+                    update('v1/discards/' + encodeURIComponent(row.OverdueUse) + '/close', {Reason: reason.value});
+                }
+            };
+            article.append(label, close);
         }
         return article;
     }

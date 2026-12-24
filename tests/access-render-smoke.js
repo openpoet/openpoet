@@ -21,9 +21,11 @@ async function run() {
           return route.fulfill({body: fs.readFileSync('web' + path), contentType: path.endsWith('.js') ? 'text/javascript' : 'text/css'});
         }
         if (path.endsWith('/decision')) state = 'approved';
-        if (path.endsWith('/revoke')) state = 'revoked';
+        if (path.endsWith('/revoke')) state = 'stopping';
+        if (path.endsWith('/discards/use-1/close') && route.request().method() === 'POST' &&
+            route.request().postDataJSON().Reason === 'security_incident') state = 'closed_unconfirmed';
         const json = path.endsWith('/grants') ? [{
-          ID: 'sample', Operation: 'codex.version', Consumer: 'worker', Client: 'app', State: state,
+          OverdueUse: state === 'stopping' ? 'use-1' : '', ID: 'sample', Operation: 'codex.version', Consumer: 'worker', Client: 'app', State: state,
           Project: 1, Host: 'host', Target: 'dev', Account: 'user', Owner: 'owner',
           Purpose: 'compatibility', Credential: 'sample', Delivery: 'mediated', Active: 0
         }] : [];
@@ -34,7 +36,17 @@ async function run() {
       if (mobile) await allow.tap();
       else await allow.press('Enter');
       await page.getByRole('button', {name: 'Revoke'}).click();
-      await page.getByText('codex.version · revoked').waitFor();
+      await page.getByText('codex.version · stopping').waitFor();
+      const close = page.getByRole('button', {name: 'Close without confirmation'});
+      assert.equal(await close.count(), 1);
+      page.once('dialog', d => d.dismiss());
+      await close.click();
+      await page.getByText('codex.version · stopping').waitFor();
+      page.once('dialog', d => d.accept());
+      if (mobile) await close.tap();
+      else await close.press('Enter');
+      await page.getByText('codex.version · Closed without confirmation').waitFor({timeout: 5000});
+      assert.equal(await close.count(), 0);
       assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true);
       assert.deepEqual(errors, []);
       await page.close();
