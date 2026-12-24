@@ -1806,10 +1806,13 @@ func (m *Manager) buildMCPConfigJSON(ctx context.Context, project *database.Proj
 	}
 	targetsWindows := project.TargetsWindows()
 	for _, server := range servers {
-		if managed.Contains(server.Name) {
+		if managed.Excluded(server.Name) {
 			continue
 		}
 		rawCommand, rawArgs, rawEnv := server.PartsFor(targetsWindows)
+		if managed.Template(server.Name) {
+			rawEnv = "{}"
+		}
 		command, args, env, decodeErr := resolveSessionMCPParts(server.Name, rawCommand, rawArgs, rawEnv, decrypt)
 		if decodeErr != nil {
 			return "", decodeErr
@@ -1837,8 +1840,11 @@ func (m *Manager) buildMCPConfigJSON(ctx context.Context, project *database.Proj
 		log.Printf("Warning: failed to list project MCP servers: %v", err)
 	}
 	for _, server := range projectServers {
-		if managed.Contains(server.Name) {
+		if managed.Excluded(server.Name) {
 			continue
+		}
+		if managed.Template(server.Name) {
+			server.Env = "{}"
 		}
 		command, args, env, decodeErr := resolveSessionMCPParts(server.Name, server.Command, server.Args, server.Env, decrypt)
 		if decodeErr != nil {
@@ -1860,6 +1866,10 @@ func (m *Manager) buildMCPConfigJSON(ctx context.Context, project *database.Proj
 	// Named browser profiles replace the plain "playwright" server.
 	if err := m.applyBrowserProfiles(ctx, project, mcpServers, decrypt); err != nil {
 		return "", fmt.Errorf("browser profiles: %w", err)
+	}
+
+	if managed.Template("playwright") {
+		delete(mcpServers, "playwright")
 	}
 
 	// Resolve effective tool policy for the project to decide whether to inject OpenPoet MCP.

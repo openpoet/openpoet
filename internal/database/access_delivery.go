@@ -30,7 +30,11 @@ func migrateV108(tx *sqlx.Tx) error {
 // before decryption prevents fallback to project or global literal values.
 type ManagedSources map[string]bool
 
-func (s ManagedSources) Contains(name string) bool { return s[strings.ToLower(name)] }
+// A protected profile suppresses the generic entry but may still use
+// its launcher as a template for the remaining named profiles.
+func (s ManagedSources) Contains(name string) bool { _, ok := s[strings.ToLower(name)]; return ok }
+func (s ManagedSources) Excluded(name string) bool { return s[strings.ToLower(name)] }
+func (s ManagedSources) Template(name string) bool { return s.Contains(name) && !s.Excluded(name) }
 func (d *DB) ManagedSources(ctx context.Context, project int64) (ManagedSources, error) {
 	out := ManagedSources{}
 	var rows []struct{ Kind, Name string }
@@ -40,7 +44,9 @@ func (d *DB) ManagedSources(ctx context.Context, project int64) (ManagedSources,
 	}
 	for _, r := range rows {
 		if r.Kind == "profile" {
-			out["playwright"] = true
+			if !out.Contains("playwright") {
+				out["playwright"] = false
+			}
 			out["playwright-"+strings.ToLower(r.Name)] = true
 		} else {
 			out[strings.ToLower(r.Name)] = true

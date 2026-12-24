@@ -2062,10 +2062,13 @@ func (cs *ConfigSyncer) buildOpenCodeMCPConfig(ctx context.Context, project *dat
 	} else {
 		targetsWindows := project.TargetsWindows()
 		for _, server := range servers {
-			if managed.Contains(server.Name) {
+			if managed.Excluded(server.Name) {
 				continue
 			}
 			rawCommand, rawArgs, rawEnv := server.PartsFor(targetsWindows)
+			if managed.Template(server.Name) {
+				rawEnv = "{}"
+			}
 			entry, decodeErr := cs.mcpConfigFromParts(server.Name, rawCommand, rawArgs, rawEnv)
 			if decodeErr != nil {
 				return nil, decodeErr
@@ -2082,8 +2085,11 @@ func (cs *ConfigSyncer) buildOpenCodeMCPConfig(ctx context.Context, project *dat
 		log.Printf("Warning: failed to list project MCP servers for OpenCode config: %v", err)
 	} else {
 		for _, server := range projectServers {
-			if managed.Contains(server.Name) {
+			if managed.Excluded(server.Name) {
 				continue
+			}
+			if managed.Template(server.Name) {
+				server.Env = "{}"
 			}
 			entry, decodeErr := cs.mcpConfigFromParts(server.Name, server.Command, server.Args, server.Env)
 			if decodeErr != nil {
@@ -2094,6 +2100,9 @@ func (cs *ConfigSyncer) buildOpenCodeMCPConfig(ctx context.Context, project *dat
 	}
 	if err := cs.applyBrowserProfiles(ctx, project, entries); err != nil {
 		return nil, err
+	}
+	if managed.Template("playwright") {
+		delete(entries, "playwright")
 	}
 
 	names := make([]string, 0, len(entries))
@@ -2336,10 +2345,13 @@ func (cs *ConfigSyncer) buildCodexConfigTOML(ctx context.Context, project *datab
 	}
 	targetsWindows := project.TargetsWindows()
 	for _, server := range servers {
-		if managed.Contains(server.Name) {
+		if managed.Excluded(server.Name) {
 			continue
 		}
 		rawCommand, rawArgs, rawEnv := server.PartsFor(targetsWindows)
+		if managed.Template(server.Name) {
+			rawEnv = "{}"
+		}
 		entry, decodeErr := cs.mcpConfigFromParts(server.Name, rawCommand, rawArgs, rawEnv)
 		if decodeErr != nil {
 			return "", decodeErr
@@ -2355,8 +2367,11 @@ func (cs *ConfigSyncer) buildCodexConfigTOML(ctx context.Context, project *datab
 		log.Printf("Warning: failed to list project MCP servers for Codex config: %v", err)
 	}
 	for _, server := range projectServers {
-		if managed.Contains(server.Name) {
+		if managed.Excluded(server.Name) {
 			continue
+		}
+		if managed.Template(server.Name) {
+			server.Env = "{}"
 		}
 		entry, decodeErr := cs.mcpConfigFromParts(server.Name, server.Command, server.Args, server.Env)
 		if decodeErr != nil {
@@ -2366,6 +2381,9 @@ func (cs *ConfigSyncer) buildCodexConfigTOML(ctx context.Context, project *datab
 	}
 	if err := cs.applyBrowserProfiles(ctx, project, entries); err != nil {
 		return "", err
+	}
+	if managed.Template("playwright") {
+		delete(entries, "playwright")
 	}
 
 	var sb strings.Builder
