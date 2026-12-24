@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 var ErrUnsafeConfig = errors.New("cannot verify removal of protected project configuration")
@@ -83,4 +84,25 @@ func SafeBrowserTemplate(raw []byte) bool {
 	}
 	env, _ := json.Marshal(entry.Env)
 	return TemplateEnvironment(string(env)) == string(env)
+}
+
+// Claude loads user-wide MCP entries and per-workspace entries from the
+// same file. No credential data is returned to the caller or logged.
+func (s ManagedSources) CheckUserConfig(project string, raw []byte, readErr error) error {
+	if e := s.CheckConfig(raw, readErr); e != nil {
+		return e
+	}
+	if os.IsNotExist(readErr) {
+		return nil
+	}
+	var user struct{ Projects map[string]json.RawMessage }
+	if json.Unmarshal(raw, &user) != nil {
+		return ErrUnsafeConfig
+	}
+	for name, cfg := range user.Projects {
+		if strings.EqualFold(filepath.Clean(name), filepath.Clean(project)) && s.CheckConfig(cfg, nil) != nil {
+			return ErrUnsafeConfig
+		}
+	}
+	return nil
 }

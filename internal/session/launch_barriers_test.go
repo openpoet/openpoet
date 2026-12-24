@@ -41,9 +41,14 @@ func TestLocalUploadRefusal(t *testing.T) {
 // An ephemeral SSH endpoint accepts SFTP reads but rejects the launcher
 // upload. Count exec requests without executing or inspecting a command.
 func TestRemoteLaunchBarriers(t *testing.T) {
-	for _, variant := range []string{"upload", "project"} {
+	for _, variant := range []string{"upload", "project", "home"} {
 		t.Run(variant, func(t *testing.T) {
 			root := t.TempDir()
+			if variant == "home" {
+				if e := os.WriteFile(filepath.Join(root, ".claude.json"), []byte(`{"mcpServers":{"sample":{"command":"invented"}}}`), 0600); e != nil {
+					t.Fatal(e)
+				}
+			}
 			if variant == "project" {
 				if err := os.WriteFile(filepath.Join(root, ".mcp.json"), []byte(`{"mcpServers":{"sample":{"command":"invented"}}}`), 0600); err != nil {
 					t.Fatal(err)

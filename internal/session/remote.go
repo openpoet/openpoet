@@ -102,17 +102,9 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 			client.Close()
 			return database.ErrUnsafeConfig
 		}
-		f, e := sc.Open(strings.TrimRight(r.project.Path, "/") + "/.mcp.json")
-		var raw []byte
-		if e == nil {
-			raw, e = io.ReadAll(io.LimitReader(f, 4<<20))
-			f.Close()
-			if len(raw) >= 4<<20 {
-				e = database.ErrUnsafeConfig
-			}
-		}
+		e = r.checkRemoteSources(sc)
 		sc.Close()
-		if r.protectedSources.CheckConfig(raw, e) != nil {
+		if e != nil {
 			client.Close()
 			return database.ErrUnsafeConfig
 		}
@@ -1151,6 +1143,42 @@ func init() {
 func (r *RemoteRunner) checkLauncherFailure() error {
 	if r.privateLaunch {
 		return errors.New("private launch unavailable")
+	}
+	return nil
+}
+
+func (r *RemoteRunner) checkRemoteSources(sc *sftp.Client) error {
+	read := func(name string) ([]byte, error) {
+		f, err := sc.Open(name)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		raw, err := io.ReadAll(io.LimitReader(f, 4<<20))
+		if len(raw) >= 4<<20 {
+			return nil, database.ErrUnsafeConfig
+		}
+		return raw, err
+	}
+	project := strings.TrimRight(r.project.Path, "/")
+	if err := r.protectedSources.CheckConfig(read(project + "/.mcp.json")); err != nil {
+		return err
+	}
+	home, e := sc.Getwd()
+	if e != nil || home == "" {
+		return database.ErrUnsafeConfig
+	}
+	for _, dir := range []string{home, r.envVars["HOME"], r.envVars["CLAUDE_CONFIG_DIR"]} {
+		if dir == "" {
+			continue
+		}
+		if !strings.HasPrefix(dir, "/") {
+			dir = project + "/" + dir
+		}
+		raw, err := read(strings.TrimRight(dir, "/") + "/.claude.json")
+		if r.protectedSources.CheckUserConfig(project, raw, err) != nil {
+			return database.ErrUnsafeConfig
+		}
 	}
 	return nil
 }

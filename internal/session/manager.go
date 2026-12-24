@@ -2157,6 +2157,22 @@ func (m *Manager) startWithLaunchPolicy(ctx context.Context, project *database.P
 	case *LocalRunner:
 		r.privateLaunch = len(managed) > 0
 		if r.privateLaunch {
+			home, e := os.UserHomeDir()
+			if e != nil {
+				return database.ErrUnsafeConfig
+			}
+			for _, dir := range []string{home, r.envVars["HOME"], r.envVars["CLAUDE_CONFIG_DIR"]} {
+				if dir == "" {
+					continue
+				}
+				if !filepath.IsAbs(dir) {
+					dir = filepath.Join(r.workDir, dir)
+				}
+				raw, err := os.ReadFile(filepath.Join(dir, ".claude.json"))
+				if managed.CheckUserConfig(r.workDir, raw, err) != nil {
+					return database.ErrUnsafeConfig
+				}
+			}
 			if e := managed.CheckConfig(os.ReadFile(filepath.Join(r.workDir, ".mcp.json"))); e != nil {
 				return e
 			}
