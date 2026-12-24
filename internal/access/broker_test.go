@@ -99,10 +99,16 @@ func TestEmergencyRevocation(t *testing.T) {
 	_, err := f.Revoke(ctx, "operator", u.GrantID)
 	expect(t, err, ErrDenied)
 	check(t, f.Enroll(ctx, Enrollment{Permissions: []Permission{{"operator", "tool", "emergency.revoke"}}}))
+	// Hold the executor until the pending count has been observed. The
+	// cancellation itself is not evidence that the executor has returned.
+	release := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	defer finish()
 	started := make(chan struct{})
 	f.executor = probeFunc(func(ctx context.Context, d Destination, p []byte) (string, error) {
 		close(started)
 		<-ctx.Done()
+		<-release
 		return "", ctx.Err()
 	})
 	done := make(chan error, 1)
@@ -119,6 +125,7 @@ func TestEmergencyRevocation(t *testing.T) {
 	if n != 1 {
 		t.Fatal("expected pending")
 	}
+	finish()
 	select {
 	case e := <-done:
 		expect(t, e, ErrDenied)
