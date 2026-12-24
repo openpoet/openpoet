@@ -35,9 +35,7 @@ const scopeSQL = `SELECT h.owner,h.id,h.environment,h.os,t.id,t.verified_key,r.a
  JOIN access_permissions x ON x.principal=agent.id AND x.service=s.id AND x.operation=?
  JOIN access_permissions y ON y.principal=client.id AND y.service=s.id AND y.operation=x.operation
  WHERE s.project=? AND s.id=? AND c.id=? AND c.provider<>'apk-signing'
- AND NOT EXISTS(SELECT 1 FROM access_migration_items m WHERE m.credential=v.credential AND m.version=v.version AND m.service<>s.id)
- AND (NOT EXISTS(SELECT 1 FROM access_renewals z WHERE z.credential=v.credential AND z.state='renewed' AND z.version+1=v.version)
- OR EXISTS(SELECT 1 FROM access_version_scopes z WHERE z.credential=v.credential AND z.version=v.version AND z.service=s.id AND z.operation=x.operation))`
+ AND NOT EXISTS(SELECT 1 FROM access_migration_items m WHERE m.credential=v.credential AND m.version=v.version AND m.service<>s.id)`
 
 func resolve(ctx context.Context, tx *sqlx.Tx, g Grant) (authorization, error) {
 	var a authorization
@@ -114,6 +112,17 @@ func (b *Broker) authorize(ctx context.Context, tx *sqlx.Tx, i Identity, id stri
 		return a, ErrDenied
 	}
 	if full.expires.Valid && full.expires.Int64 <= b.now().Unix() {
+		return full, ErrRenew
+	}
+	// Consent survives scope changes. A derived version only authorizes
+	// the precise operation and recipient it was issued for.
+	var mismatch bool
+	if tx.GetContext(ctx, &mismatch, `SELECT EXISTS(SELECT 1 FROM access_renewals WHERE credential=? AND version=?-1 AND state='renewed')
+ AND NOT EXISTS(SELECT 1 FROM access_recipients r JOIN access_version_scopes z USING(credential,version)
+ WHERE r.credential=? AND r.version=? AND r.consumer=? AND r.client=? AND r.delivery=? AND z.service=? AND z.operation=?)`, full.Credential, full.Version, full.Credential, full.Version, i.Agent, i.Client, full.Delivery, s.Service, s.Operation) != nil {
+		return a, ErrUnavailable
+	}
+	if mismatch {
 		return full, ErrRenew
 	}
 	return full, nil

@@ -16,13 +16,17 @@ func TestAccessReviewRenewalLocksOtherOperation(t *testing.T) {
 	g.ID, g.Operation, g.Delivery = "g2", "service.deliver", "isolated"
 	check(t, f.Grant(ctx, "owner", g))
 	f.refresh = refreshFunc(func(_ context.Context, s RefreshSpec) (RefreshResult, error) {
-		if len(s.Operations) != 2 {
+		if len(s.Operations) != 1 || s.Operations[0].Operation != s.Scope.Operation {
 			t.Error("missing scope")
 		}
 		return f.fresh(s), nil
 	})
 	expect(t, f.Check(ctx, f.id, "g2", g.Scope), ErrRenew)
 	_, e := f.Use(ctx, f.id, u)
+	check(t, e)
+	expect(t, f.Check(ctx, f.id, "g2", g.Scope), ErrRenew)
+	f.receiver = &ignoringReceiver{}
+	_, e = f.Use(ctx, f.id, Use{g.Scope, "g2", "other"})
 	check(t, e)
 	check(t, f.Check(ctx, f.id, "g2", g.Scope))
 	f.clock = f.clock.Add(48 * time.Hour)
