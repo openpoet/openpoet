@@ -13,53 +13,77 @@ func (b *Broker) Prune(ctx context.Context) error {
 	now := b.now().UTC()
 	cutoff := now.Add(-90 * 24 * time.Hour).Unix()
 	firstDay := now.AddDate(-1, 0, 0).Format("2006-01-02")
-	err := b.write(ctx, func(tx *sqlx.Tx) error {
-		if database.VerifyAccessEvents(ctx, tx) != nil {
-			return ErrUnavailable
-		}
-		var last int64
-		if tx.GetContext(ctx, &last, "SELECT pruned_before FROM access_retention_checkpoints WHERE id=1") != nil || cutoff < last {
-			return ErrConflict
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO access_daily_totals(day,kind,total)
- SELECT date(at,'unixepoch'),kind,count(*) FROM access_events WHERE at<? GROUP BY date(at,'unixepoch'),kind
- ON CONFLICT(day,kind) DO UPDATE SET total=total+excluded.total`, cutoff); err != nil {
-			return ErrUnavailable
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE access_retention_checkpoints SET watermark=max(watermark,coalesce((SELECT max(seq) FROM access_events),0)),pruned_before=? WHERE id=1`, cutoff); err != nil {
-			return ErrUnavailable
-		}
-		if err := bridgeExpired(ctx, tx, cutoff); err != nil {
-			return err
-		}
-		const oldUses = "SELECT id FROM access_uses WHERE started_at<? AND state NOT IN ('queued','running','stopping')"
-		for _, q := range []string{
-			"DELETE FROM access_recycles WHERE discarded_at<?",
-			"DELETE FROM access_deliveries WHERE use_id IN (" + oldUses + ")",
-			"DELETE FROM access_receipts WHERE use_id IN (" + oldUses + ")",
-			"DELETE FROM access_uses WHERE id IN (" + oldUses + ")",
-			"DELETE FROM access_events WHERE at<?",
-			"DELETE FROM access_incidents WHERE at<?",
-			"DELETE FROM access_requests WHERE state IN ('approved','revoked','expired') AND created_at<?",
-			"UPDATE access_requests SET session='' WHERE state='declined' AND created_at<?",
-			"DELETE FROM access_auth_challenges WHERE closed_at<?",
-		} {
-			if _, err := tx.ExecContext(ctx, q, cutoff); err != nil {
+	// Hash verification is linear. Keep the scan on a consistent read
+	// snapshot. Triggers quarantine sealed mutations between writer batches.
+	if err := b.verifySnapshot(ctx); err != nil {
+		return err
+	}
+	for {
+		var more bool
+		err := b.write(ctx, func(tx *sqlx.Tx) error {
+			var last int64
+			if tx.GetContext(ctx, &last, "SELECT pruned_before FROM access_retention_checkpoints WHERE id=1") != nil || cutoff < last {
+				return ErrConflict
+			}
+			if _, e := tx.ExecContext(ctx, `CREATE TEMP TABLE IF NOT EXISTS access_expiry(seq INTEGER PRIMARY KEY);
+ DELETE FROM access_expiry;
+ INSERT INTO access_expiry SELECT seq FROM access_events WHERE at<? ORDER BY at,seq LIMIT 256`, cutoff); e != nil {
 				return ErrUnavailable
 			}
+			if _, e := tx.ExecContext(ctx, `INSERT INTO access_daily_totals(day,kind,total)
+ SELECT date(at,'unixepoch'),kind,count(*) FROM access_events WHERE seq IN (SELECT seq FROM access_expiry) GROUP BY date(at,'unixepoch'),kind
+ ON CONFLICT(day,kind) DO UPDATE SET total=total+excluded.total`); e != nil {
+				return ErrUnavailable
+			}
+			if _, e := tx.ExecContext(ctx, `UPDATE access_retention_checkpoints SET watermark=max(watermark,coalesce((SELECT max(seq) FROM access_events),0)),pruned_before=? WHERE id=1`, cutoff); e != nil {
+				return ErrUnavailable
+			}
+			if err := bridgeExpired(ctx, tx); err != nil {
+				return err
+			}
+			result, e := tx.ExecContext(ctx, "DELETE FROM access_events WHERE seq IN (SELECT seq FROM access_expiry)")
+			if e != nil {
+				return ErrUnavailable
+			}
+			n, _ := result.RowsAffected()
+			more = n == 256
+			if _, e = tx.ExecContext(ctx, "DELETE FROM access_audit_fault"); e != nil {
+				return ErrUnavailable
+			}
+			const oldUses = "SELECT id FROM access_uses WHERE started_at<? AND state NOT IN ('queued','running','stopping') ORDER BY rowid LIMIT 256"
+			for _, q := range []string{
+				"DELETE FROM access_recycles WHERE rowid IN (SELECT rowid FROM access_recycles WHERE discarded_at<? LIMIT 256)",
+				"DELETE FROM access_deliveries WHERE use_id IN (" + oldUses + ")",
+				"DELETE FROM access_receipts WHERE use_id IN (" + oldUses + ")",
+				"DELETE FROM access_uses WHERE id IN (" + oldUses + ")",
+				"DELETE FROM access_incidents WHERE rowid IN (SELECT rowid FROM access_incidents WHERE at<? LIMIT 256)",
+				"DELETE FROM access_requests WHERE rowid IN (SELECT rowid FROM access_requests WHERE state IN ('approved','revoked','expired') AND created_at<? LIMIT 256)",
+				"UPDATE access_requests SET session='' WHERE rowid IN (SELECT rowid FROM access_requests WHERE state='declined' AND session<>'' AND created_at<? LIMIT 256)",
+				"DELETE FROM access_auth_challenges WHERE rowid IN (SELECT rowid FROM access_auth_challenges WHERE closed_at<? LIMIT 256)",
+			} {
+				result, e := tx.ExecContext(ctx, q, cutoff)
+				if e != nil {
+					return ErrUnavailable
+				}
+				n, _ := result.RowsAffected()
+				more = more || n == 256
+			}
+			result, e = tx.ExecContext(ctx, "DELETE FROM access_daily_totals WHERE rowid IN (SELECT rowid FROM access_daily_totals WHERE day<? LIMIT 256)", firstDay)
+			if e != nil {
+				return ErrUnavailable
+			}
+			n, _ = result.RowsAffected()
+			more = more || n == 256
+			return nil
+		})
+		if err != nil {
+			return err
 		}
-		if database.VerifyAccessEvents(ctx, tx) != nil {
-			return ErrUnavailable
+		if !more {
+			break
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM access_audit_fault"); err != nil {
-			return ErrUnavailable
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM access_daily_totals WHERE day<?", firstDay); err != nil {
-			return ErrUnavailable
-		}
-		return nil
-	})
-	if err != nil {
+	}
+	if err := b.verifySnapshot(ctx); err != nil {
 		return err
 	}
 	v, ok := b.vault.(WritableVault)
@@ -121,14 +145,14 @@ func (b *Broker) RunMaintenance(ctx context.Context, interval time.Duration, rep
 // Preserve only the digest at the end of each expired sequence range.
 // Event timestamps may move backwards. Never delete a surviving event
 // merely to make the older ones a prefix of the chain.
-func bridgeExpired(ctx context.Context, tx *sqlx.Tx, cutoff int64) error {
+func bridgeExpired(ctx context.Context, tx *sqlx.Tx) error {
 	type boundary struct {
 		Seq, Prior, End int64
 		Seal            string
 	}
 	var list []boundary
 	if err := tx.SelectContext(ctx, &list, `SELECT e.seq,coalesce((SELECT max(seq) FROM access_events WHERE seq<e.seq),0) prior,coalesce(l.end_seq,e.seq) AS [end],coalesce(l.end_seal,e.seal) seal
- FROM access_events e LEFT JOIN access_chain_links l ON l.before_seq=e.seq WHERE e.at<? ORDER BY e.seq`, cutoff); err != nil {
+ FROM access_events e LEFT JOIN access_chain_links l ON l.before_seq=e.seq WHERE e.seq IN (SELECT seq FROM access_expiry) ORDER BY e.seq`); err != nil {
 		return err
 	}
 	for i := 0; i < len(list); {
@@ -149,6 +173,18 @@ func bridgeExpired(ctx context.Context, tx *sqlx.Tx, cutoff int64) error {
 			return err
 		}
 		i = j + 1
+	}
+	return nil
+}
+
+func (b *Broker) verifySnapshot(ctx context.Context) error {
+	tx, err := b.db.Reader().BeginTxx(ctx, nil)
+	if err != nil {
+		return ErrUnavailable
+	}
+	defer tx.Rollback()
+	if database.VerifyAccessEvents(ctx, tx) != nil {
+		return ErrUnavailable
 	}
 	return nil
 }
