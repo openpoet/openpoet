@@ -201,6 +201,11 @@ func (b *Broker) refreshClaim(ctx context.Context, i Identity, c claim) error {
 		handle = uuid.NewString()
 		if v.Put(handle, r.Material) != nil {
 			reason = "retry"
+			// A successful exchange may have consumed the only usable
+			// input even though the vault could not save its successor.
+			if b.singleUse() {
+				reason = "rotation_uncertain"
+			}
 			handle = ""
 		}
 	}

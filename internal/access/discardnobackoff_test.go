@@ -75,3 +75,28 @@ func TestDiscardedRotatingCredential(t *testing.T) {
 		t.Fatal("missing recovery challenge")
 	}
 }
+
+type unavailableRotationVault struct{ *MemoryVault }
+
+func (unavailableRotationVault) Put(string, []byte) error { return ErrUnavailable }
+
+func TestSingleUseVaultFailure(t *testing.T) {
+	f := setup(t)
+	u := f.expire(t, "google-workload")
+	r := &rotatingProvider{cancel: func() {}}
+	f.refresh = r
+	f.vault = unavailableRotationVault{f.mem}
+	_, first := f.Use(t.Context(), f.id, u)
+	f.clock = f.clock.Add(time.Hour)
+	_, second := f.Use(t.Context(), f.id, u)
+	if r.calls != 1 {
+		t.Fatalf("provider called %d times after losing the replacement", r.calls)
+	}
+	expect(t, first, ErrRenew)
+	expect(t, second, ErrRenew)
+	rows, err := f.Challenges(t.Context(), "owner")
+	check(t, err)
+	if len(rows) != 1 || rows[0].Reason != "rotation_uncertain" {
+		t.Fatal("missing private recovery after failed vault write")
+	}
+}
