@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -12,7 +10,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -211,9 +208,6 @@ func main() {
 	// Initialize database (with silent recovery on migration failure)
 	db, err := initDatabase(cfg.DBPath)
 	if err != nil {
-		if errors.Is(err, errProtectedDatabase) {
-			log.Fatal(errProtectedDatabase)
-		}
 		// Unrecoverable: serve error page and wait for user action
 		log.Printf("[DB] Unrecoverable error: %v", err)
 		for {
@@ -222,9 +216,6 @@ func main() {
 			db, err = initDatabase(cfg.DBPath)
 			if err == nil {
 				break
-			}
-			if errors.Is(err, errProtectedDatabase) {
-				log.Fatal(errProtectedDatabase)
 			}
 			log.Printf("[DB] Retry failed: %v", err)
 		}
@@ -1462,25 +1453,6 @@ func loadMCPAPIKey(ctx context.Context, db *database.DB, encryptor *security.Enc
 	return plaintext
 }
 
-var errProtectedDatabase = errors.New("access state may be present, database recovery requires offline reconciliation")
-
-// Refuse replacement on inspection failure as well as on any access table.
-// A partial migration can already have created access policy state.
-func canRecoverLegacy(path string) bool {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return false
-	}
-	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: "mode=ro"}
-	db, err := sql.Open("sqlite", uri.String())
-	if err != nil {
-		return false
-	}
-	defer db.Close()
-	var count int
-	return db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND lower(name) GLOB 'access_*'").Scan(&count) == nil && count == 0
-}
-
 // initDatabase tries to open/migrate the database. On failure, it silently
 // attempts recovery: backs up the old DB, creates a fresh one, and copies data over.
 func initDatabase(dbPath string) (*database.DB, error) {
@@ -1489,9 +1461,6 @@ func initDatabase(dbPath string) (*database.DB, error) {
 		return db, nil
 	}
 
-	if !canRecoverLegacy(dbPath) {
-		return nil, errProtectedDatabase
-	}
 	log.Printf("[DB] Migration failed: %v — attempting silent recovery...", err)
 
 	// Silent recovery: backup old DB, create fresh, recover data
