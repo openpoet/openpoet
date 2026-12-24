@@ -41,7 +41,7 @@ func TestLocalUploadRefusal(t *testing.T) {
 // An ephemeral SSH endpoint accepts SFTP reads but rejects the launcher
 // upload. Count exec requests without executing or inspecting a command.
 func TestRemoteLaunchBarriers(t *testing.T) {
-	for _, variant := range []string{"upload", "project", "home", "alias"} {
+	for _, variant := range []string{"upload", "project", "home", "alias", "registered"} {
 		t.Run(variant, func(t *testing.T) {
 			root := t.TempDir()
 			if variant == "home" {
@@ -132,9 +132,31 @@ func TestRemoteLaunchBarriers(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			r.privateLaunch = true
-			r.protectedSources = database.ManagedSources{"sample": true}
-			e = r.Start(t.Context())
+			if variant == "registered" {
+				// The launch directory is a separate worktree. Only the registered
+				// project has the protected entry in the remote user's configuration.
+				db, err := database.New(filepath.Join(t.TempDir(), "workspace.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				registered := &database.Project{Name: "registered", Type: "remote", Path: t.TempDir()}
+				if err = db.CreateProject(t.Context(), registered); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = db.Exec("INSERT INTO access_managed_sources VALUES(?,'mcp','sample')", registered.ID); err != nil {
+					t.Fatal(err)
+				}
+				p.ID = registered.ID
+				if err = os.WriteFile(filepath.Join(root, ".claude.json"), []byte(`{"projects":{"`+filepath.ToSlash(registered.Path)+`":{"mcpServers":{"sample":{}}}}}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+				e = (&Manager{db: db}).startWithLaunchPolicy(t.Context(), p, r)
+			} else {
+				r.privateLaunch = true
+				r.protectedSources = database.ManagedSources{"sample": true}
+				e = r.Start(t.Context())
+			}
 			if r.client != nil {
 				r.client.Close()
 			}
