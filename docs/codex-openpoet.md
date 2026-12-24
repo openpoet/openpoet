@@ -82,7 +82,9 @@ Current Codex support includes:
   completed, failed or interrupted, with `last_assistant_message`). That closes
   the session's turn, idles its mode and emits `session.turn_completed` with a
   `last_message` excerpt. An approval or question parked on the permission hook
-  emits `session.awaiting_input`.
+  emits `session.awaiting_input`. The typed events (`session.needs_input`,
+  `session.input_resolved`, and `session.run_settled` with `turn_status` as its
+  outcome) are described in `docs/automation/session-events.md`.
 - Project memory sync between `CLAUDE.md`, `AGENTS.md`, and the OpenPoet memory doc.
 - Project skills synced under `.agents/skills`.
 - Project MCP config synced under `.codex/config.toml`.
