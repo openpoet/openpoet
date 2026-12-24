@@ -28,7 +28,7 @@ const scopeSQL = `SELECT h.owner,h.id,h.environment,h.os,t.id,t.verified_key,r.a
  JOIN projects p ON p.id=s.project AND p.type='remote' AND lower(p.ssh_host)=r.address
   AND coalesce(nullif(p.ssh_port,0),22)=r.port AND p.ssh_user=a.login
  JOIN access_credentials c ON c.account=a.id AND c.owner=h.owner AND c.enabled=1
- JOIN access_versions v ON v.credential=c.id AND v.active=1
+ JOIN access_versions v ON v.credential=c.id AND v.active=1 AND v.version=(SELECT max(version) FROM access_versions WHERE credential=c.id AND active=1)
  JOIN access_principals owner ON owner.id=h.owner AND owner.kind='owner' AND owner.enabled=1
  JOIN access_principals agent ON agent.id=? AND agent.kind='agent' AND agent.enabled=1
  JOIN access_principals client ON client.id=? AND client.kind='client' AND client.enabled=1
@@ -111,18 +111,28 @@ func (b *Broker) authorize(ctx context.Context, tx *sqlx.Tx, i Identity, id stri
 	if executor != d.Executor || revision != d.Revision || d.Pin != pin || owner != full.Owner {
 		return a, ErrDenied
 	}
-	if full.expires.Valid && full.expires.Int64 <= b.now().Unix() {
-		return full, ErrRenew
+	// resolve returns the latest generation for the shared issuance lease.
+	// An earlier issuance can still serve its own recipient and operation.
+	scoped := full
+	err = tx.QueryRowContext(ctx, `SELECT v.version,v.handle,v.expires_at FROM access_versions v
+ JOIN access_recipients r USING(credential,version) JOIN access_version_scopes z USING(credential,version)
+ WHERE v.credential=? AND v.active=1 AND r.consumer=? AND r.client=? AND r.delivery=? AND z.service=? AND z.operation=?
+ ORDER BY v.version DESC LIMIT 1`, full.Credential, i.Agent, i.Client, full.Delivery, s.Service, s.Operation).Scan(&scoped.Version, &scoped.handle, &scoped.expires)
+	if err == nil {
+		if !scoped.expires.Valid || scoped.expires.Int64 <= b.now().Unix() {
+			return full, ErrRenew
+		}
+		return scoped, nil
 	}
-	// Consent survives scope changes. A derived version only authorizes
-	// the precise operation and recipient it was issued for.
-	var mismatch bool
-	if tx.GetContext(ctx, &mismatch, `SELECT EXISTS(SELECT 1 FROM access_renewals WHERE credential=? AND version=?-1 AND state='renewed')
- AND NOT EXISTS(SELECT 1 FROM access_recipients r JOIN access_version_scopes z USING(credential,version)
- WHERE r.credential=? AND r.version=? AND r.consumer=? AND r.client=? AND r.delivery=? AND z.service=? AND z.operation=?)`, full.Credential, full.Version, full.Credential, full.Version, i.Agent, i.Client, full.Delivery, s.Service, s.Operation) != nil {
+	if err != sql.ErrNoRows {
 		return a, ErrUnavailable
 	}
-	if mismatch {
+	var derived bool
+	if tx.GetContext(ctx, &derived, `SELECT EXISTS(SELECT 1 FROM access_renewals WHERE credential=? AND version=?-1 AND state='renewed')
+ OR EXISTS(SELECT 1 FROM access_recipients WHERE credential=? AND version=?)`, full.Credential, full.Version, full.Credential, full.Version) != nil {
+		return a, ErrUnavailable
+	}
+	if derived || full.expires.Valid && full.expires.Int64 <= b.now().Unix() {
 		return full, ErrRenew
 	}
 	return full, nil

@@ -45,6 +45,10 @@ func (b *Broker) singleUse() bool {
 	return ok && p.SingleUse()
 }
 
+// ExclusiveIssuer must be implemented by connectors whose refresh can
+// invalidate previously issued material. Never rotate under a live recipient.
+type ExclusiveIssuer interface{ InvalidatesPrevious() bool }
+
 type claim struct {
 	uncertain bool
 	a         authorization
@@ -105,6 +109,17 @@ func (b *Broker) renew(ctx context.Context, i Identity, u Use) error {
 			}
 			if (state == "retry" || state == "discarded") && next > now {
 				return ErrUnavailable
+			}
+			if p, ok := b.refresh.(ExclusiveIssuer); ok && p.InvalidatesPrevious() {
+				var busy bool
+				if tx.GetContext(op, &busy, `SELECT EXISTS(SELECT 1 FROM access_versions WHERE credential=? AND active=1 AND (expires_at IS NULL OR expires_at>?))
+ OR EXISTS(SELECT 1 FROM access_recycles r JOIN access_grants g ON g.id=r.grant_id WHERE g.credential=? AND r.discarded_at IS NULL)
+ OR EXISTS(SELECT 1 FROM access_uses u JOIN access_grants g ON g.id=u.grant_id WHERE g.credential=? AND u.state IN ('queued','running','stopping'))`, a.Credential, now, a.Credential, a.Credential) != nil {
+					return ErrUnavailable
+				}
+				if busy {
+					return ErrConflict
+				}
 			}
 			c.uncertain = (state == "running" || state == "discarded") && b.singleUse()
 			c.attempt = uuid.NewString()
@@ -235,7 +250,10 @@ func (b *Broker) refreshClaim(ctx context.Context, i Identity, c claim) error {
 			if handle == "" || r.ExpiresAt <= now {
 				return ErrUnavailable
 			}
-			if _, e = tx.ExecContext(finish, "UPDATE access_versions SET active=0 WHERE credential=? AND version=?", a.Credential, a.Version); e != nil {
+			if _, e = tx.ExecContext(finish, `UPDATE access_versions AS v SET active=0 WHERE credential=? AND active=1 AND (
+ NOT EXISTS (SELECT 1 FROM access_recipients r WHERE r.credential=v.credential AND r.version=v.version)
+ OR EXISTS (SELECT 1 FROM access_recipients r JOIN access_version_scopes z USING(credential,version)
+ WHERE r.credential=v.credential AND r.version=v.version AND r.consumer=? AND r.client=? AND r.delivery=? AND z.service=? AND z.operation=?))`, a.Credential, a.Consumer, a.Client, a.Delivery, a.Service, a.Operation); e != nil {
 				return ErrUnavailable
 			}
 			if _, e = tx.ExecContext(finish, "INSERT INTO access_versions(credential,version,active,handle,expires_at) VALUES(?,?,1,?,?)", a.Credential, a.Version+1, handle, r.ExpiresAt); e != nil {

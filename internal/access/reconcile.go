@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -53,12 +54,19 @@ func (b *Broker) Manifest(ctx context.Context) (RecoveryManifest, error) {
 		for _, g := range grants {
 			m.Grants[g.ID] = GrantState{g.Revision, g.Actor, g.Reason, g.At}
 		}
-		var versions []struct{ Credential, Handle string }
-		if tx.SelectContext(ctx, &versions, `SELECT v.credential,v.handle FROM access_versions v JOIN access_credentials c ON c.id=v.credential WHERE v.active=1 AND c.enabled=1`) != nil {
+		var versions []struct {
+			Credential, Handle string
+			Version            string
+		}
+		if tx.SelectContext(ctx, &versions, `SELECT v.credential,v.handle,v.version FROM access_versions v JOIN access_credentials c ON c.id=v.credential WHERE v.active=1 AND c.enabled=1 ORDER BY v.version DESC`) != nil {
 			return ErrUnavailable
 		}
 		for _, v := range versions {
-			m.ActiveHandles[v.Credential] = v.Handle
+			key := v.Credential
+			if _, latest := m.ActiveHandles[key]; latest {
+				key += "/" + v.Version
+			}
+			m.ActiveHandles[key] = v.Handle
 		}
 		return nil
 	})
@@ -144,6 +152,7 @@ func Restore(ctx context.Context, db *database.DB, v Vault, now func() time.Time
 		}
 		for id, handle := range local.ActiveHandles {
 			if m.ActiveHandles[id] != handle {
+				id, _, _ = strings.Cut(id, "/")
 				if _, err := tx.ExecContext(ctx, "UPDATE access_credentials SET enabled=0 WHERE id=?", id); err != nil {
 					return ErrUnavailable
 				}

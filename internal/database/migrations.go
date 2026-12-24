@@ -148,6 +148,7 @@ var migrations = []Migration{
 	{Version: 127, Description: "archive only explicitly mapped columns on project removal", Up: migrateV127},
 	{Version: 128, Description: "compact replay markers and expire duplicate cut history", Up: migrateV128},
 	{Version: 129, Description: "keep compact intent markers compatible with rotation scans", Up: migrateV129},
+	{Version: 130, Description: "Keep scoped issuances active independently", Up: migrateV130},
 }
 
 // RunMigrations applies all pending migrations to the database.

@@ -47,7 +47,7 @@ func (b *Broker) importState(ctx context.Context, tx *sqlx.Tx, owner string, p I
  JOIN access_accounts a ON a.id=c.account JOIN access_targets t ON t.id=a.target AND t.enabled=1
  JOIN access_hosts h ON h.id=t.host AND h.owner=c.owner AND h.environment='dev'
  WHERE c.id=? AND c.provider=? AND c.enabled=1 AND u.id=? AND s.id=? AND NOT EXISTS(
- SELECT 1 FROM access_grants g WHERE g.credential=c.id AND g.service<>s.id AND g.revoked_at IS NULL)`, p.Credential, p.Kind, owner, p.Service).Scan(&item.project, &current)
+ SELECT 1 FROM access_grants g WHERE g.credential=c.id AND g.service<>s.id AND g.revoked_at IS NULL) ORDER BY v.version DESC LIMIT 1`, p.Credential, p.Kind, owner, p.Service).Scan(&item.project, &current)
 	if err != nil {
 		return item, ErrDenied
 	}
@@ -79,7 +79,7 @@ type ImportRollback interface {
 
 func (b *Broker) abandonStale(ctx context.Context, owner string, p ImportPlan, item migrationItem, d ImportDriver, v WritableVault) error {
 	var stale int
-	if b.db.Reader().GetContext(ctx, &stale, `SELECT count(*) FROM access_migration_items m JOIN access_versions v ON v.credential=m.credential AND v.active=1
+	if b.db.Reader().GetContext(ctx, &stale, `SELECT count(DISTINCT m.receipt) FROM access_migration_items m JOIN access_versions v ON v.credential=m.credential AND v.active=1
  JOIN access_credentials c ON c.id=m.credential JOIN access_principals o ON o.id=c.owner AND o.enabled=1 AND o.kind='owner'
  WHERE m.receipt=? AND m.source_ref=? AND m.credential=? AND m.service=? AND m.kind=? AND m.version<=v.version AND m.state<>'active' AND c.owner=?`, item.ID, p.Ref, p.Credential, p.Service, p.Kind, owner) != nil || stale != 1 {
 		return ErrConflict

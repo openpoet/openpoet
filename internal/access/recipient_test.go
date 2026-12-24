@@ -59,8 +59,8 @@ func TestNewOperationAfterRenewal(t *testing.T) {
 		u.RequestID = "next"
 		_, e = f.Use(ctx, f.id, u)
 		check(t, e)
-		if calls != 3 {
-			t.Fatal("previous grant could not renew independently")
+		if calls != 2 {
+			t.Fatal("previous grant lost its scoped version")
 		}
 	}
 }
