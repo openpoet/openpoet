@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func TestLaunchReaderPressure(t *testing.T) {
+func TestLaunchPolicyConnectionBusy(t *testing.T) {
 	db, e := database.New(filepath.Join(t.TempDir(), "test.db"))
 	if e != nil {
 		t.Fatal(e)
@@ -24,8 +24,8 @@ func TestLaunchReaderPressure(t *testing.T) {
 	}
 	m := Manager{db: db}
 	var conns []*sql.Conn
-	for range 4 {
-		c, e := db.Reader().Conn(ctx)
+	for range 1 {
+		c, e := db.Conn(ctx)
 		if e != nil {
 			t.Fatal(e)
 		}

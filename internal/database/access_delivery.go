@@ -43,7 +43,9 @@ func (d *DB) ManagedSources(ctx context.Context, project int64) (ManagedSources,
 	var rows []struct{ Kind, Name string }
 	for attempt := 1; ; attempt++ {
 		op, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
-		err := d.Reader().SelectContext(op, &rows, `SELECT kind,name FROM access_managed_sources WHERE project=?`, project)
+		// Use the same connection pool as the surrounding launch reads.
+		// Restoration of a local session is not retried by the reconnect loop.
+		err := d.SelectContext(op, &rows, `SELECT kind,name FROM access_managed_sources WHERE project=?`, project)
 		cancel()
 		if err == nil {
 			break
