@@ -12,6 +12,7 @@ import (
 // Provider is the adapter boundary. No session transport, vault or database
 // types cross it. Callers may substitute a remote implementation.
 type Provider interface {
+	Inventory(context.Context, string) ([]Destination, error)
 	Targets(context.Context, Identity) ([]Capability, error)
 	Request(context.Context, Identity, Request) (Decision, error)
 	Incident(context.Context, string, string) error
@@ -82,7 +83,7 @@ func NewHandler(p Provider, auth Authenticate) http.Handler {
 			return []string{"emergency.revoke"}, nil
 		}
 		if c.Owner != "" {
-			return []string{"decide", "revoke", "events", "challenges"}, nil
+			return []string{"decide", "revoke", "events", "challenges", "inventory"}, nil
 		}
 		return []string{"access-requests", "uses"}, nil
 	})
@@ -112,6 +113,24 @@ func NewHandler(p Provider, auth Authenticate) http.Handler {
 			return nil, ErrDenied
 		}
 		return p.Receipt(r.Context(), c.Identity, r.PathValue("id"))
+	})
+	route("GET /v1/inventory", func(c Caller, r *http.Request) (any, error) {
+		if c.Owner == "" {
+			return nil, ErrDenied
+		}
+		rows, err := p.Inventory(r.Context(), c.Owner)
+		if err != nil {
+			return nil, err
+		}
+		type entry struct {
+			Host, Environment, OS, Target, Account, Service, Executor, Revision string
+			Project                                                             int64
+		}
+		out := make([]entry, 0, len(rows))
+		for _, d := range rows {
+			out = append(out, entry{d.Host, d.Environment, d.OS, d.Target, d.Account, d.Service, d.Executor, d.Revision, d.Project})
+		}
+		return out, nil
 	})
 	route("GET /v1/targets", func(c Caller, r *http.Request) (any, error) {
 		if !c.Identity.valid() {

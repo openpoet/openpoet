@@ -6,6 +6,8 @@ import (
 )
 
 type AccessRow struct {
+	EmergencyActor                                                                                                        string
+	EmergencyAt                                                                                                           int64
 	ID, Owner, Consumer, Client, Service, Operation, Purpose, Delivery, Credential, Host, Target, Account, State, Session string
 	Project, Created, LastUse, Active                                                                                     int64
 }
@@ -29,7 +31,9 @@ func (b *Broker) List(ctx context.Context, owner string, i Identity) ([]AccessRo
  FROM access_grants g
  UNION ALL
  SELECT id,owner,agent,client,service,operation,purpose,delivery,credential,project,created_at,state,session,0,0 FROM access_requests WHERE state IN ('pending','declined'))
- SELECT x.*,a.target,a.id account,t.host FROM items x JOIN access_services s ON s.id=x.service
+ SELECT x.*,a.target,a.id account,t.host,coalesce(n.actor,'') emergencyactor,coalesce(n.at,0) emergencyat
+ FROM items x LEFT JOIN access_revocations n ON n.grant_id=x.id AND n.owner=? AND n.reason='emergency'
+ JOIN access_services s ON s.id=x.service
  JOIN access_accounts a ON a.id=s.account JOIN access_targets t ON t.id=a.target
  JOIN access_principals p ON p.id=x.owner AND p.kind='owner' AND p.enabled=1
  WHERE x.owner=? OR (x.consumer=? AND x.client=? AND EXISTS(SELECT 1 FROM access_bindings b
@@ -39,7 +43,7 @@ func (b *Broker) List(ctx context.Context, owner string, i Identity) ([]AccessRo
  JOIN access_permissions ap ON ap.principal=b.agent AND ap.service=x.service AND ap.operation=x.operation
  JOIN access_permissions cp ON cp.principal=b.client AND cp.service=x.service AND cp.operation=x.operation
  WHERE b.session=? AND b.project=x.project AND b.client=x.client AND b.agent=x.consumer AND b.enabled=1))
- ORDER BY created DESC,id`, owner, i.Agent, i.Client, i.Session)
+ ORDER BY created DESC,x.id`, owner, owner, i.Agent, i.Client, i.Session)
 	return rows, err
 }
 

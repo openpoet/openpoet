@@ -28,6 +28,9 @@
             element('p', 'Credential ' + row.Credential + ' · ' + row.Delivery),
             element('p', 'Session ' + (row.Session || '—') + ' · Last use ' + date(row.LastUse) + ' · Active ' + row.Active)
         );
+        if (row.EmergencyActor) {
+            article.append(element('strong', 'Emergency revocation · ' + row.EmergencyActor + ' · ' + date(row.EmergencyAt)));
+        }
         const id = encodeURIComponent(row.ID);
         function button(label, path, body) {
             const action = element('button', label);
@@ -47,7 +50,17 @@
         try {
             const result = path && await request(path, body);
             const rows = await request('v1/grants');
-            const activity = await request('v1/events');
+            const inventory = await request('v1/inventory');
+            document.querySelector('#inventory').replaceChildren(...inventory.map(d => element('li',
+                [d.Host, d.Environment, d.OS, d.Target, d.Account, d.Service, d.Executor, d.Revision, 'Project ' + d.Project].join(' · '))));
+            let activity = await request('v1/events');
+            let page = activity;
+            while (page.length === 100) {
+                const cursor = page.at(-1).Seq;
+                page = await request('v1/events?after=' + cursor);
+                if (page.length && page[0].Seq <= cursor) throw new Error('Invalid activity cursor');
+                activity = activity.concat(page).slice(-100);
+            }
             const challenges = await request('v1/challenges');
             document.querySelector('#challenges').replaceChildren(...challenges.map(c => element('p',
                 [date(c.Opened), c.Credential, c.Reason, 'Private verification required'].join(' · '))));
@@ -58,6 +71,7 @@
         } catch {
             status.textContent = 'Unable to confirm the current state. Refresh before retrying.';
             document.querySelector('#challenges').replaceChildren();
+            document.querySelector('#inventory').replaceChildren();
             grants.replaceChildren();
             events.replaceChildren();
         } finally {

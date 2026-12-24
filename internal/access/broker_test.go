@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jmoiron/sqlx"
 	"openpoet/internal/database"
 )
 
@@ -126,6 +127,16 @@ func TestEmergencyRevocation(t *testing.T) {
 	if count != 1 {
 		t.Fatal("missing notice")
 	}
+	rows, err := f.List(ctx, "owner", Identity{})
+	check(t, err)
+	if len(rows) != 1 || rows[0].EmergencyActor != "operator" || rows[0].EmergencyAt != f.now().Unix() {
+		t.Fatal("emergency notice missing from owner view")
+	}
+	rows, err = f.List(ctx, "", f.id)
+	check(t, err)
+	if len(rows) != 1 || rows[0].EmergencyActor != "" {
+		t.Fatal("private notice exposed")
+	}
 }
 func TestIncidentCannotAuthorize(t *testing.T) {
 	f := setup(t)
@@ -145,4 +156,38 @@ func TestIncidentCannotAuthorize(t *testing.T) {
 	if n != 0 {
 		t.Fatal("incident caused work")
 	}
+}
+
+func TestRevokeQueuedAndOffline(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	u := f.pilot(t)
+	var a authorization
+	check(t, f.write(ctx, func(tx *sqlx.Tx) error {
+		var err error
+		a, err = f.authorize(ctx, tx, f.id, u.GrantID, u.Scope)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO access_uses VALUES('queued',?,'worker','bridge','first','intent',1,1,?,'queued')", u.GrantID, f.now().Unix())
+		return err
+	}))
+	v := &spyVault{}
+	f.vault = v
+	_, err := f.db.Exec("UPDATE access_bindings SET enabled=0")
+	check(t, err)
+	n, err := f.Revoke(ctx, "owner", u.GrantID)
+	check(t, err)
+	if n != 1 {
+		t.Fatal("pending use not accounted for")
+	}
+	_, err = f.db.Exec("UPDATE access_bindings SET enabled=1")
+	check(t, err)
+	r, err := f.run(ctx, f.id, a, "queued")
+	expect(t, err, ErrDenied)
+	if r.State != "stopped" || v.calls != 0 {
+		t.Fatal("queued operation escaped revocation")
+	}
+	_, err = f.Use(ctx, f.id, u)
+	expect(t, err, ErrDenied)
 }

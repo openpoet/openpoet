@@ -34,7 +34,8 @@ const scopeSQL = `SELECT h.owner,h.id,h.environment,h.os,t.id,t.verified_key,r.a
  JOIN access_principals client ON client.id=? AND client.kind='client' AND client.enabled=1
  JOIN access_permissions x ON x.principal=agent.id AND x.service=s.id AND x.operation=?
  JOIN access_permissions y ON y.principal=client.id AND y.service=s.id AND y.operation=x.operation
- WHERE s.project=? AND s.id=? AND c.id=?
+ WHERE s.project=? AND s.id=? AND c.id=? AND c.provider<>'apk-signing'
+ AND NOT EXISTS(SELECT 1 FROM access_migration_items m WHERE m.credential=v.credential AND m.version=v.version AND m.service<>s.id)
  AND NOT EXISTS(SELECT 1 FROM access_renewals z WHERE z.credential=v.credential AND z.state='renewed'
  AND z.version+1=v.version AND (z.service<>s.id OR z.operation<>x.operation))`
 
@@ -120,8 +121,8 @@ func (b *Broker) authorize(ctx context.Context, tx *sqlx.Tx, i Identity, id stri
 
 func (b *Broker) audit(ctx context.Context, tx *sqlx.Tx, kind string, i Identity, a authorization, use string) error {
 	d := a.Destination
-	_, err := tx.ExecContext(ctx, `INSERT INTO access_events(at,kind,actor,client,session,project,service,host,target,account,operation,purpose,grant_id,revision,credential,version,use_id)
- VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, b.now().Unix(), kind, i.Agent, i.Client, i.Session, a.Project, a.Service, d.Host, d.Target, d.Account, a.Operation, a.Purpose, a.ID, a.Revision, a.Credential, a.Version, use)
+	_, err := tx.ExecContext(ctx, `INSERT INTO access_events(seq,at,kind,actor,client,session,project,service,host,target,account,operation,purpose,grant_id,revision,credential,version,use_id)
+ VALUES((SELECT max(watermark,coalesce((SELECT max(seq) FROM access_events),0))+1 FROM access_retention_checkpoints WHERE id=1),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, b.now().Unix(), kind, i.Agent, i.Client, i.Session, a.Project, a.Service, d.Host, d.Target, d.Account, a.Operation, a.Purpose, a.ID, a.Revision, a.Credential, a.Version, use)
 	if err != nil {
 		return ErrUnavailable
 	}

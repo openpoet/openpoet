@@ -1,0 +1,135 @@
+package access
+
+import (
+	"context"
+	"time"
+
+	"github.com/jmoiron/sqlx"
+	"openpoet/internal/database"
+)
+
+// RecoveryState comes from the current independent control plane, never
+// from the snapshot being restored. Its absence must block restoration.
+type RecoveryState interface {
+	Current(context.Context) (RecoveryManifest, error)
+}
+type RecoveryManifest struct {
+	Grants        map[string]GrantState
+	ActiveHandles map[string]string
+}
+type GrantState struct {
+	Revision          int64
+	RevokedBy, Reason string
+	RevokedAt         int64
+}
+
+// Manifest is a simulator for an independent recovery authority. It
+// exports only control state and opaque version references.
+func (b *Broker) Manifest(ctx context.Context) (RecoveryManifest, error) {
+	m := RecoveryManifest{map[string]GrantState{}, map[string]string{}}
+	err := b.write(ctx, func(tx *sqlx.Tx) error {
+		var grants []struct {
+			ID, Actor, Reason string
+			Revision, At      int64
+		}
+		if tx.SelectContext(ctx, &grants, `SELECT id,revision,coalesce(revoked_by,'') actor,coalesce(reason,'') reason,coalesce(revoked_at,0) at FROM access_grants`) != nil {
+			return ErrUnavailable
+		}
+		for _, g := range grants {
+			m.Grants[g.ID] = GrantState{g.Revision, g.Actor, g.Reason, g.At}
+		}
+		var versions []struct{ Credential, Handle string }
+		if tx.SelectContext(ctx, &versions, `SELECT v.credential,v.handle FROM access_versions v JOIN access_credentials c ON c.id=v.credential WHERE v.active=1 AND c.enabled=1`) != nil {
+			return ErrUnavailable
+		}
+		for _, v := range versions {
+			m.ActiveHandles[v.Credential] = v.Handle
+		}
+		return nil
+	})
+	return m, err
+}
+
+// Restore is called offline before serving requests. Unknown grants and
+// outdated material are never trusted. Interrupted effects are not replayed.
+func Restore(ctx context.Context, db *database.DB, v Vault, now func() time.Time, c Connectors, authority RecoveryState) (*Broker, error) {
+	if authority == nil {
+		return nil, ErrDenied
+	}
+	m, e := authority.Current(ctx)
+	if e != nil || m.Grants == nil || m.ActiveHandles == nil {
+		return nil, ErrUnavailable
+	}
+	b := NewWithConnectors(db, v, now, c)
+	local, e := b.Manifest(ctx)
+	if e != nil {
+		return nil, e
+	}
+	e = b.write(ctx, func(tx *sqlx.Tx) error {
+		for id, g := range local.Grants {
+			if g.RevokedAt != 0 {
+				continue
+			}
+			latest, ok := m.Grants[id]
+			if !ok || latest.Revision < g.Revision {
+				return ErrDenied
+			}
+			if latest.RevokedAt == 0 {
+				if latest.Revision != g.Revision {
+					return ErrDenied
+				}
+				continue
+			}
+			if latest.RevokedBy == "" || latest.Revision <= g.Revision {
+				return ErrDenied
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE access_grants SET revoked_by=?,revoked_at=?,reason=?,revision=? WHERE id=?", latest.RevokedBy, latest.RevokedAt, latest.Reason, latest.Revision, id); err != nil {
+				return ErrUnavailable
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO access_revocations(grant_id,actor,reason,at,owner) SELECT id,revoked_by,reason,revoked_at,granted_by FROM access_grants WHERE id=?", id); err != nil {
+				return ErrUnavailable
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE access_requests SET state='revoked' WHERE id=?", id); err != nil {
+				return ErrUnavailable
+			}
+		}
+		for id, handle := range local.ActiveHandles {
+			if m.ActiveHandles[id] != handle {
+				if _, err := tx.ExecContext(ctx, "UPDATE access_credentials SET enabled=0 WHERE id=?", id); err != nil {
+					return ErrUnavailable
+				}
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO access_events(seq,at,kind,actor,client,session,project,service,host,target,account,operation,purpose,grant_id,revision,credential,version,use_id)
+ SELECT (SELECT max(watermark,coalesce((SELECT max(seq) FROM access_events),0)) FROM access_retention_checkpoints WHERE id=1) + row_number() OVER(ORDER BY u.id),
+ ?, 'indeterminate',u.actor,u.client,u.session,g.project,g.service,t.host,t.id,a.id,g.operation,g.purpose,g.id,u.revision,g.credential,u.version,u.id
+ FROM access_uses u JOIN access_grants g ON g.id=u.grant_id JOIN access_services s ON s.id=g.service
+ JOIN access_accounts a ON s.account=a.id JOIN access_targets t ON t.id=a.target
+ WHERE u.state IN ('queued','running','stopping')`, b.now().Unix()); err != nil {
+			return ErrUnavailable
+		}
+		// A backup can predate a decision or a disconnected session.
+		for _, q := range []string{
+			"UPDATE access_requests SET state='declined' WHERE state='pending'",
+			"UPDATE access_bindings SET enabled=0",
+			"UPDATE access_renewals SET state='discarded' WHERE state='running'",
+			"UPDATE access_uses SET state='indeterminate' WHERE state IN ('queued','running','stopping')",
+		} {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return ErrUnavailable
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO access_receipts(use_id,finished_at,result) SELECT id,?,''
+ FROM access_uses WHERE state='indeterminate'`, b.now().Unix()); err != nil {
+			return ErrUnavailable
+		}
+		return nil
+	})
+	if e != nil {
+		return nil, e
+	}
+	if e = b.Prune(ctx); e != nil {
+		return nil, e
+	}
+	return b, nil
+}

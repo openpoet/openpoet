@@ -29,6 +29,7 @@ func TestHTTPContract(t *testing.T) {
 	call("GET", "grants", "", 403)
 	caller = Caller{Identity: f.id}
 	call("GET", "challenges", "", 403)
+	call("GET", "inventory", "", 403)
 	call("POST", "access-requests", `{"Agent":"private-marker"}`, 403)
 	req, err := json.Marshal(Request{f.g.Scope, f.g.Credential, "mediated"})
 	check(t, err)
@@ -40,5 +41,9 @@ func TestHTTPContract(t *testing.T) {
 	call("POST", path, `{"Approve":true}`, 200)
 	call("GET", "events", "", 200)
 	call("GET", "challenges", "", 200)
+	inv := call("GET", "inventory", "", 200)
+	if !strings.Contains(inv, "tool") || strings.Contains(inv, "test-pin") {
+		t.Fatal("unsafe inventory")
+	}
 	call("POST", "grants/"+d.ID+"/revoke", "{}", 200)
 }

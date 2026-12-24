@@ -388,6 +388,58 @@
           }
         }
       }
+    },
+    "/v1/inventory": {
+      "get": {
+        "description": "Owner only. Inventoried project services without network routes or host keys.",
+        "responses": {
+          "200": {
+            "description": "Services",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "Host": {
+                        "type": "string"
+                      },
+                      "Environment": {
+                        "type": "string"
+                      },
+                      "OS": {
+                        "type": "string"
+                      },
+                      "Target": {
+                        "type": "string"
+                      },
+                      "Account": {
+                        "type": "string"
+                      },
+                      "Service": {
+                        "type": "string"
+                      },
+                      "Executor": {
+                        "type": "string"
+                      },
+                      "Revision": {
+                        "type": "string"
+                      },
+                      "Project": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
     }
   }
 }
