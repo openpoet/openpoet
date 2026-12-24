@@ -950,7 +950,7 @@ func (r *AntigravityACPRunner) recordPromptUsage(u acp.Usage) {
 // Hooks
 
 func (r *AntigravityACPRunner) postHook(kind string, event map[string]interface{}) (json.RawMessage, error) {
-	return postSessionHook(r.cfg, "antigravity", kind, event)
+	return postSessionHook(context.Background(), r.cfg, "antigravity", kind, event)
 }
 
 func (r *AntigravityACPRunner) postTurnStarted(turnID string) {

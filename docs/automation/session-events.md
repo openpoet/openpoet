@@ -51,7 +51,7 @@ gets one, with the same `question_id`, `kind`, `prompt_kind`, `source`,
 | `resolution` | Meaning |
 |---|---|
 | `answered` | OpenPoet delivered an answer: web, phone, decision card or `sessions.answer_prompt` |
-| `outside` | It went away without OpenPoet carrying an answer: answered in the terminal, or withdrawn by the agent |
+| `outside` | It went away without OpenPoet carrying an answer: answered in the terminal, or withdrawn by the agent (its turn was interrupted) |
 | `dismissed` | Closed in OpenPoet and handed back to the agent's own terminal dialog, which is announced as a new question |
 | `timeout` | Nobody answered in time (590 s); the agent was told deny |
 | `session_ended` | The session ended with it open |

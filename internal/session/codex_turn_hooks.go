@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"log"
 	"strings"
 )
@@ -112,7 +113,7 @@ func (r *CodexRunner) queueTurnHook(event map[string]interface{}) {
 
 func (r *CodexRunner) runTurnHooks() {
 	post := func(event map[string]interface{}) {
-		if _, err := r.postHook("event", event); err != nil {
+		if _, err := r.postHook(context.Background(), "event", event); err != nil {
 			log.Printf("[Codex] turn hook %v for session %s failed: %v", event["hook_event_name"], r.cfg.SessionID, err)
 		}
 	}

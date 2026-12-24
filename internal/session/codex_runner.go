@@ -59,6 +59,7 @@ type CodexRunner struct {
 	initialized          bool
 	shuttingDown         bool
 	allowForSession      map[string]bool
+	serverRequests       map[string]*codexServerRequest // approvals and questions Codex waits on, by request id
 	interruptedTurns     map[string]bool
 	commandProcesses     map[string]map[string]codexCommandProcess
 	modelOverride        string
@@ -91,6 +92,9 @@ type CodexRunner struct {
 	turnHooksOnce        sync.Once
 	turnHooks            chan map[string]interface{}
 }
+
+// codexServerRequest is a request of the app-server still being answered.
+type codexServerRequest struct{ cancel context.CancelFunc }
 
 type codexCommandProcess struct {
 	ID        string
@@ -1701,7 +1705,13 @@ func (r *CodexRunner) handleMessage(msg *codexWireMessage) {
 		return
 	}
 	if len(msg.ID) > 0 && msg.Method != "" {
-		go r.handleServerRequest(msg)
+		// Tracked before the next message is read: it may be the notice that
+		// this request is over.
+		ctx, done := r.trackServerRequest(msg.ID)
+		go func() {
+			defer done()
+			r.handleServerRequest(ctx, msg)
+		}()
 		return
 	}
 	if msg.Method != "" {
@@ -1717,29 +1727,75 @@ func parseJSONRPCID(raw json.RawMessage) (int, bool) {
 	return 0, false
 }
 
-func (r *CodexRunner) handleServerRequest(msg *codexWireMessage) {
+// trackServerRequest returns the context a server request is answered under.
+// It ends when Codex says the request is over (endServerRequest); done
+// forgets the request once it was answered.
+func (r *CodexRunner) trackServerRequest(rawID json.RawMessage) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	key, request := codexServerRequestKey(rawID), &codexServerRequest{cancel: cancel}
+	r.mu.Lock()
+	if r.serverRequests == nil {
+		r.serverRequests = make(map[string]*codexServerRequest)
+	}
+	r.serverRequests[key] = request
+	r.mu.Unlock()
+	return ctx, func() {
+		r.mu.Lock()
+		if r.serverRequests[key] == request {
+			delete(r.serverRequests, key)
+		}
+		r.mu.Unlock()
+		cancel()
+	}
+}
+
+// endServerRequest drops the one request Codex no longer waits on, for
+// example because its turn was interrupted: the permission OpenPoet holds for
+// it stops being pending, and Codex gets no answer. Codex sends the same
+// notice after a normal answer, when the request is already forgotten.
+func (r *CodexRunner) endServerRequest(rawID json.RawMessage) {
+	r.mu.Lock()
+	request := r.serverRequests[codexServerRequestKey(rawID)]
+	r.mu.Unlock()
+	if request != nil {
+		request.cancel()
+	}
+}
+
+// codexServerRequestKey keeps the JSON form of the id: 1 and "1" are
+// different requests.
+func codexServerRequestKey(rawID json.RawMessage) string {
+	return string(bytes.TrimSpace(rawID))
+}
+
+func (r *CodexRunner) handleServerRequest(ctx context.Context, msg *codexWireMessage) {
+	reply := func(result interface{}) {
+		if ctx.Err() == nil {
+			r.respond(msg.ID, result)
+		}
+	}
 	switch msg.Method {
 	case "item/commandExecution/requestApproval":
-		decision := r.requestOpenPoetApproval("Bash", msg.Params)
-		r.respond(msg.ID, map[string]interface{}{"decision": decision})
+		decision := r.requestOpenPoetApproval(ctx, "Bash", msg.Params)
+		reply(map[string]interface{}{"decision": decision})
 	case "execCommandApproval":
-		decision := r.requestOpenPoetApproval("Bash", msg.Params)
-		r.respond(msg.ID, map[string]interface{}{"decision": codexLegacyReviewDecision(decision)})
+		decision := r.requestOpenPoetApproval(ctx, "Bash", msg.Params)
+		reply(map[string]interface{}{"decision": codexLegacyReviewDecision(decision)})
 	case "item/fileChange/requestApproval":
-		decision := r.requestOpenPoetApproval("FileChange", msg.Params)
-		r.respond(msg.ID, map[string]interface{}{"decision": decision})
+		decision := r.requestOpenPoetApproval(ctx, "FileChange", msg.Params)
+		reply(map[string]interface{}{"decision": decision})
 	case "applyPatchApproval":
-		decision := r.requestOpenPoetApproval("FileChange", msg.Params)
-		r.respond(msg.ID, map[string]interface{}{"decision": codexLegacyReviewDecision(decision)})
+		decision := r.requestOpenPoetApproval(ctx, "FileChange", msg.Params)
+		reply(map[string]interface{}{"decision": codexLegacyReviewDecision(decision)})
 	case "item/permissions/requestApproval":
-		result := r.requestOpenPoetPermissionsApproval(msg.Params)
-		r.respond(msg.ID, result)
+		result := r.requestOpenPoetPermissionsApproval(ctx, msg.Params)
+		reply(result)
 	case "item/tool/requestUserInput":
-		answers := r.requestOpenPoetUserInput(msg.Params)
-		r.respond(msg.ID, map[string]interface{}{"answers": answers})
+		answers := r.requestOpenPoetUserInput(ctx, msg.Params)
+		reply(map[string]interface{}{"answers": answers})
 	case "mcpServer/elicitation/request":
-		result := r.requestOpenPoetMCPElicitation(msg.Params)
-		r.respond(msg.ID, result)
+		result := r.requestOpenPoetMCPElicitation(ctx, msg.Params)
+		reply(result)
 	default:
 		r.respondError(msg.ID, -32601, "Unsupported Codex app-server request: "+msg.Method)
 	}
@@ -1780,7 +1836,7 @@ func (r *CodexRunner) respondError(rawID json.RawMessage, code int, message stri
 	})
 }
 
-func (r *CodexRunner) requestOpenPoetApproval(toolName string, params json.RawMessage) string {
+func (r *CodexRunner) requestOpenPoetApproval(ctx context.Context, toolName string, params json.RawMessage) string {
 	var payload map[string]interface{}
 	_ = json.Unmarshal(params, &payload)
 
@@ -1805,9 +1861,9 @@ func (r *CodexRunner) requestOpenPoetApproval(toolName string, params json.RawMe
 		hookEvent["permission_suggestions"] = proposed
 	}
 
-	resp, err := r.postHook("permission", hookEvent)
+	resp, err := r.postHook(ctx, "permission", hookEvent)
 	if err != nil {
-		r.write([]byte(fmt.Sprintf("\r\n\x1b[31mOpenPoet approval request failed: %v\x1b[0m\r\n", err)))
+		r.writeHookFailure(ctx, "approval request", err)
 		return "decline"
 	}
 
@@ -1906,7 +1962,7 @@ func codexPayloadValue(payload map[string]interface{}, dotted string) interface{
 	return cur
 }
 
-func (r *CodexRunner) requestOpenPoetPermissionsApproval(params json.RawMessage) map[string]interface{} {
+func (r *CodexRunner) requestOpenPoetPermissionsApproval(ctx context.Context, params json.RawMessage) map[string]interface{} {
 	var payload map[string]interface{}
 	_ = json.Unmarshal(params, &payload)
 
@@ -1919,9 +1975,9 @@ func (r *CodexRunner) requestOpenPoetPermissionsApproval(params json.RawMessage)
 		hookEvent["message"] = reason
 	}
 
-	resp, err := r.postHook("permission", hookEvent)
+	resp, err := r.postHook(ctx, "permission", hookEvent)
 	if err != nil {
-		r.write([]byte(fmt.Sprintf("\r\n\x1b[31mOpenPoet permissions request failed: %v\x1b[0m\r\n", err)))
+		r.writeHookFailure(ctx, "permissions request", err)
 		return codexDeniedPermissionProfile()
 	}
 
@@ -1950,7 +2006,7 @@ func codexDeniedPermissionProfile() map[string]interface{} {
 	}
 }
 
-func (r *CodexRunner) requestOpenPoetMCPElicitation(params json.RawMessage) map[string]interface{} {
+func (r *CodexRunner) requestOpenPoetMCPElicitation(ctx context.Context, params json.RawMessage) map[string]interface{} {
 	var payload map[string]interface{}
 	_ = json.Unmarshal(params, &payload)
 
@@ -1968,9 +2024,9 @@ func (r *CodexRunner) requestOpenPoetMCPElicitation(params json.RawMessage) map[
 		hookEvent["message"] = message
 	}
 
-	resp, err := r.postHook("permission", hookEvent)
+	resp, err := r.postHook(ctx, "permission", hookEvent)
 	if err != nil {
-		r.write([]byte(fmt.Sprintf("\r\n\x1b[31mOpenPoet MCP approval request failed: %v\x1b[0m\r\n", err)))
+		r.writeHookFailure(ctx, "MCP approval request", err)
 		return map[string]interface{}{"action": "decline"}
 	}
 	return codexMCPElicitationResponseFromHookResponse(resp)
@@ -1987,7 +2043,7 @@ func codexMCPElicitationResponseFromHookResponse(resp json.RawMessage) map[strin
 	}
 }
 
-func (r *CodexRunner) requestOpenPoetUserInput(params json.RawMessage) map[string]interface{} {
+func (r *CodexRunner) requestOpenPoetUserInput(ctx context.Context, params json.RawMessage) map[string]interface{} {
 	var payload map[string]interface{}
 	_ = json.Unmarshal(params, &payload)
 
@@ -2003,9 +2059,9 @@ func (r *CodexRunner) requestOpenPoetUserInput(params json.RawMessage) map[strin
 		},
 	}
 
-	resp, err := r.postHook("permission", hookEvent)
+	resp, err := r.postHook(ctx, "permission", hookEvent)
 	if err != nil {
-		r.write([]byte(fmt.Sprintf("\r\n\x1b[31mOpenPoet user input request failed: %v\x1b[0m\r\n", err)))
+		r.writeHookFailure(ctx, "user input request", err)
 		return map[string]interface{}{}
 	}
 
@@ -2045,14 +2101,24 @@ func codexUserInputAnswersForQuestions(questions []interface{}, answers map[stri
 	return out
 }
 
-func (r *CodexRunner) postHook(kind string, event map[string]interface{}) (json.RawMessage, error) {
-	return postSessionHook(r.cfg, "codex", kind, event)
+// writeHookFailure tells the terminal that OpenPoet could not be asked. A
+// request Codex withdrew is no failure.
+func (r *CodexRunner) writeHookFailure(ctx context.Context, what string, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	r.write([]byte(fmt.Sprintf("\r\n\x1b[31mOpenPoet %s failed: %v\x1b[0m\r\n", what, err)))
+}
+
+func (r *CodexRunner) postHook(ctx context.Context, kind string, event map[string]interface{}) (json.RawMessage, error) {
+	return postSessionHook(ctx, r.cfg, "codex", kind, event)
 }
 
 // postSessionHook posts a hook event of a structured runner (Codex
 // app-server, Antigravity ACP) to OpenPoet's /api/hooks/<kind> as the
-// session's hook bridge would, and returns the response body.
-func postSessionHook(cfg *SessionConfig, backend, kind string, event map[string]interface{}) (json.RawMessage, error) {
+// session's hook bridge would, and returns the response body. Ending ctx
+// withdraws a permission request that is still waiting for its answer.
+func postSessionHook(ctx context.Context, cfg *SessionConfig, backend, kind string, event map[string]interface{}) (json.RawMessage, error) {
 	if cfg == nil || cfg.ServerAddr == "" {
 		return nil, errors.New("missing OpenPoet server address")
 	}
@@ -2061,7 +2127,7 @@ func postSessionHook(cfg *SessionConfig, backend, kind string, event map[string]
 		return nil, err
 	}
 	url := fmt.Sprintf("http://%s/api/hooks/%s", cfg.ServerAddr, kind)
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -2110,6 +2176,12 @@ func (r *CodexRunner) handleNotification(method string, params json.RawMessage) 
 		// replay goal notifications, so keep these out of the terminal.
 	case "thread/goal/cleared":
 		// See thread/goal/updated.
+	case "serverRequest/resolved":
+		var resolved struct {
+			RequestID json.RawMessage `json:"requestId"`
+		}
+		_ = json.Unmarshal(params, &resolved)
+		r.endServerRequest(resolved.RequestID)
 	case "turn/started":
 		if id := extractString(params, "turn.id"); id != "" {
 			r.mu.Lock()
@@ -2575,7 +2647,7 @@ func (r *CodexRunner) writeItemStarted(params json.RawMessage) {
 		// best-effort so it can never stall or fail the codex stream.
 		for _, path := range paths {
 			if ev, ok := codexPreToolUseEvent(CodexItem{Type: "file_change", Path: path}); ok {
-				go func() { _, _ = r.postHook("event", ev) }()
+				go func() { _, _ = r.postHook(context.Background(), "event", ev) }()
 			}
 		}
 	case "mcpToolCall":

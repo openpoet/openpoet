@@ -368,7 +368,7 @@ func TestCodexPermissionsApprovalResponse(t *testing.T) {
 					ServerAddr: strings.TrimPrefix(server.URL, "http://"),
 				},
 			}
-			got := r.requestOpenPoetPermissionsApproval(json.RawMessage(`{
+			got := r.requestOpenPoetPermissionsApproval(context.Background(), json.RawMessage(`{
 				"reason":"need network",
 				"permissions":{"network":{"enabled":true}}
 			}`))
