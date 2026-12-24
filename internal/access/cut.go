@@ -13,6 +13,14 @@ func (b *Broker) recordCut(ctx context.Context, tx *sqlx.Tx, actor, owner string
 	if _, err := tx.ExecContext(ctx, "INSERT INTO access_cuts(scope,target,reason,owner,actor,at) VALUES(?,?,?,?,?,?)", c.Scope, c.Target, c.Reason, owner, actor, b.now().Unix()); err != nil {
 		return ErrUnavailable
 	}
+	if c.Scope == "device" {
+		if err := b.audit(ctx, tx, "device_cut", Identity{Agent: actor}, authorization{Grant: Grant{Scope: Scope{Purpose: c.Reason}}, Destination: Destination{Target: c.Target}}, ""); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE access_events SET owner_id=? WHERE seq=(SELECT max(seq) FROM access_events)", owner); err != nil {
+			return ErrUnavailable
+		}
+	}
 	return nil
 }
 

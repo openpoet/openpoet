@@ -140,6 +140,7 @@ var migrations = []Migration{
 	{Version: 119, Description: "chain audit event digests and retain a pruning anchor", Up: migrateV119},
 	{Version: 120, Description: "pin refreshed versions to a single recipient", Up: migrateV120},
 	{Version: 121, Description: "track unconfirmed discard deadlines", Up: migrateV121},
+	{Version: 122, Description: "prevent reactivation of cut device sessions", Up: migrateV122},
 }
 
 // RunMigrations applies all pending migrations to the database.

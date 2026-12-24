@@ -14,7 +14,13 @@ type RecoveryState interface {
 	Current(context.Context) (RecoveryManifest, error)
 }
 type CursorGap struct{ Low, High int64 }
+type CutState struct {
+	Scope, Target, Reason, Owner, Actor string
+	At                                  int64
+}
 type RecoveryManifest struct {
+	Cuts          []CutState
+	IncludesCuts  bool
 	HighWater     int64
 	Gaps          []CursorGap
 	Intents       []string
@@ -30,10 +36,10 @@ type GrantState struct {
 // Manifest is a simulator for an independent recovery authority. It
 // exports only control state and opaque version references.
 func (b *Broker) Manifest(ctx context.Context) (RecoveryManifest, error) {
-	m := RecoveryManifest{Grants: map[string]GrantState{}, ActiveHandles: map[string]string{}}
+	m := RecoveryManifest{IncludesCuts: true, Grants: map[string]GrantState{}, ActiveHandles: map[string]string{}}
 	err := b.write(ctx, func(tx *sqlx.Tx) error {
 		if tx.GetContext(ctx, &m.HighWater, "SELECT max(watermark,coalesce((SELECT max(seq) FROM access_events),0)) FROM access_retention_checkpoints WHERE id=1") != nil ||
-			tx.SelectContext(ctx, &m.Intents, "SELECT digest FROM access_intents") != nil ||
+			tx.SelectContext(ctx, &m.Cuts, "SELECT scope,target,reason,owner,actor,at FROM access_cuts") != nil || tx.SelectContext(ctx, &m.Intents, "SELECT digest FROM access_intents") != nil ||
 			tx.SelectContext(ctx, &m.Gaps, "SELECT low,high FROM access_cursor_gaps") != nil {
 			return ErrUnavailable
 		}
@@ -66,7 +72,7 @@ func Restore(ctx context.Context, db *database.DB, v Vault, now func() time.Time
 		return nil, ErrDenied
 	}
 	m, e := authority.Current(ctx)
-	if e != nil || m.Grants == nil || m.ActiveHandles == nil {
+	if e != nil || !m.IncludesCuts || m.Grants == nil || m.ActiveHandles == nil {
 		return nil, ErrUnavailable
 	}
 	b := newBroker(db, v, now)
@@ -85,6 +91,23 @@ func Restore(ctx context.Context, db *database.DB, v Vault, now func() time.Time
 			}
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE access_retention_checkpoints SET watermark=max(watermark,?) WHERE id=1", m.HighWater); err != nil {
+			return ErrUnavailable
+		}
+		for _, c := range m.Cuts {
+			var known bool
+			if tx.GetContext(ctx, &known, "SELECT EXISTS(SELECT 1 FROM access_cuts WHERE scope=? AND owner=? AND target=? AND actor=? AND reason=? AND at=?)", c.Scope, c.Owner, c.Target, c.Actor, c.Reason, c.At) != nil {
+				return ErrUnavailable
+			}
+			if !known {
+				if err := b.recordCut(ctx, tx, c.Actor, c.Owner, Cut{c.Scope, c.Target, c.Reason}); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, "UPDATE access_cuts SET at=? WHERE seq=(SELECT max(seq) FROM access_cuts)", c.At); err != nil {
+					return ErrUnavailable
+				}
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE access_recycles SET recall=1 WHERE use_id IN (SELECT u.id FROM access_uses u JOIN access_device_sessions d USING(session) JOIN access_cuts c ON c.scope='device' AND c.owner=d.owner AND c.target=d.device)`); err != nil {
 			return ErrUnavailable
 		}
 		for _, digest := range m.Intents {
