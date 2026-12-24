@@ -2067,7 +2067,7 @@ func (cs *ConfigSyncer) buildOpenCodeMCPConfig(ctx context.Context, project *dat
 			}
 			rawCommand, rawArgs, rawEnv := server.PartsFor(targetsWindows)
 			if managed.Template(server.Name) {
-				rawEnv = "{}"
+				rawEnv = database.TemplateEnvironment(rawEnv)
 			}
 			entry, decodeErr := cs.mcpConfigFromParts(server.Name, rawCommand, rawArgs, rawEnv)
 			if decodeErr != nil {
@@ -2089,7 +2089,7 @@ func (cs *ConfigSyncer) buildOpenCodeMCPConfig(ctx context.Context, project *dat
 				continue
 			}
 			if managed.Template(server.Name) {
-				server.Env = "{}"
+				server.Env = database.TemplateEnvironment(server.Env)
 			}
 			entry, decodeErr := cs.mcpConfigFromParts(server.Name, server.Command, server.Args, server.Env)
 			if decodeErr != nil {
@@ -2350,7 +2350,7 @@ func (cs *ConfigSyncer) buildCodexConfigTOML(ctx context.Context, project *datab
 		}
 		rawCommand, rawArgs, rawEnv := server.PartsFor(targetsWindows)
 		if managed.Template(server.Name) {
-			rawEnv = "{}"
+			rawEnv = database.TemplateEnvironment(rawEnv)
 		}
 		entry, decodeErr := cs.mcpConfigFromParts(server.Name, rawCommand, rawArgs, rawEnv)
 		if decodeErr != nil {
@@ -2371,7 +2371,7 @@ func (cs *ConfigSyncer) buildCodexConfigTOML(ctx context.Context, project *datab
 			continue
 		}
 		if managed.Template(server.Name) {
-			server.Env = "{}"
+			server.Env = database.TemplateEnvironment(server.Env)
 		}
 		entry, decodeErr := cs.mcpConfigFromParts(server.Name, server.Command, server.Args, server.Env)
 		if decodeErr != nil {

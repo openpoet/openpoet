@@ -1811,7 +1811,7 @@ func (m *Manager) buildMCPConfigJSON(ctx context.Context, project *database.Proj
 		}
 		rawCommand, rawArgs, rawEnv := server.PartsFor(targetsWindows)
 		if managed.Template(server.Name) {
-			rawEnv = "{}"
+			rawEnv = database.TemplateEnvironment(rawEnv)
 		}
 		command, args, env, decodeErr := resolveSessionMCPParts(server.Name, rawCommand, rawArgs, rawEnv, decrypt)
 		if decodeErr != nil {
@@ -1844,7 +1844,7 @@ func (m *Manager) buildMCPConfigJSON(ctx context.Context, project *database.Proj
 			continue
 		}
 		if managed.Template(server.Name) {
-			server.Env = "{}"
+			server.Env = database.TemplateEnvironment(server.Env)
 		}
 		command, args, env, decodeErr := resolveSessionMCPParts(server.Name, server.Command, server.Args, server.Env, decrypt)
 		if decodeErr != nil {

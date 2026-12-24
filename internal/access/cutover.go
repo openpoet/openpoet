@@ -47,9 +47,12 @@ func cleanLegacy(ctx context.Context, tx *sqlx.Tx, project int64, kind, name str
 		// generic template. Treat opaque envelopes as non-empty, too.
 		var inherited bool
 		if tx.GetContext(ctx, &inherited, `SELECT EXISTS(
- SELECT 1 FROM mcp_servers WHERE name='playwright' COLLATE NOCASE AND
- (trim(coalesce(env,'')) NOT IN ('','{}','null') OR trim(coalesce(env_windows,'')) NOT IN ('','{}','null'))
- UNION ALL SELECT 1 FROM project_mcp_servers WHERE project_id=? AND name='playwright' COLLATE NOCASE AND trim(coalesce(env,'')) NOT IN ('','{}','null'))`, project) != nil || inherited {
+ SELECT 1 FROM (
+ SELECT env AS raw FROM mcp_servers WHERE name='playwright' COLLATE NOCASE
+ UNION ALL SELECT env_windows FROM mcp_servers WHERE name='playwright' COLLATE NOCASE
+ UNION ALL SELECT env FROM project_mcp_servers WHERE project_id=? AND name='playwright' COLLATE NOCASE)
+ WHERE trim(coalesce(raw,'')) NOT IN ('','{}','null') AND
+ (NOT json_valid(raw) OR json_type(raw)<>'object' OR EXISTS(SELECT 1 FROM json_each(raw) WHERE key NOT IN ('DISPLAY','WAYLAND_DISPLAY','LANG','TZ','XDG_RUNTIME_DIR') OR type<>'text')))`, project) != nil || inherited {
 			return ErrDenied
 		}
 		var n int

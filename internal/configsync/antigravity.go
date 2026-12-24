@@ -219,15 +219,21 @@ func (cs *ConfigSyncer) antigravityMCPEntries(ctx context.Context, project *data
 	}
 	targetsWindows := project.TargetsWindows()
 	for _, server := range servers {
-		if managed.Contains(server.Name) {
+		if managed.Excluded(server.Name) {
 			continue
 		}
 		rawCommand, rawArgs, rawEnv := server.PartsFor(targetsWindows)
+		if managed.Template(server.Name) {
+			rawEnv = database.TemplateEnvironment(rawEnv)
+		}
 		entry, decodeErr := cs.mcpConfigFromParts(server.Name, rawCommand, rawArgs, rawEnv)
 		if decodeErr != nil {
 			return nil, decodeErr
 		}
 		if !database.GlobalCommandRunsOn(project, entry.Command) {
+			continue
+		}
+		if managed.Template(server.Name) && !database.BrowserCommand(entry.Command, entry.Args) {
 			continue
 		}
 		entries[server.Name] = entry
@@ -237,12 +243,18 @@ func (cs *ConfigSyncer) antigravityMCPEntries(ctx context.Context, project *data
 		log.Printf("Warning: failed to list project MCP servers for Antigravity config: %v", err)
 	}
 	for _, server := range projectServers {
-		if managed.Contains(server.Name) {
+		if managed.Excluded(server.Name) {
 			continue
+		}
+		if managed.Template(server.Name) {
+			server.Env = database.TemplateEnvironment(server.Env)
 		}
 		entry, decodeErr := cs.mcpConfigFromParts(server.Name, server.Command, server.Args, server.Env)
 		if decodeErr != nil {
 			return nil, decodeErr
+		}
+		if managed.Template(server.Name) && !database.BrowserCommand(entry.Command, entry.Args) {
+			continue
 		}
 		entries[server.Name] = entry
 	}
@@ -511,7 +523,7 @@ func (cs *ConfigSyncer) filterManagedMCP(ctx context.Context, p *database.Projec
 		return nil, err
 	}
 	for name := range entries {
-		if managed.Contains(name) {
+		if managed.Excluded(name) || managed.Template(name) && !database.SafeBrowserTemplate(entries[name]) {
 			delete(entries, name)
 		}
 	}
