@@ -190,6 +190,9 @@ func removeRemoteFile(client *ssh.Client, path string) {
 	}
 	sftpClient, err := sftp.NewClient(client)
 	if err != nil {
+		if !isWindowsServer(client) {
+			_, _ = runRemoteShell(client, "rm -f -- "+shellQuote(path), nil)
+		}
 		return
 	}
 	defer sftpClient.Close()

@@ -134,13 +134,10 @@ func (r *LocalRunner) Start(ctx context.Context) error {
 	// Add all injected env vars
 	for k, v := range r.envVars {
 		r.cmd.Env = append(r.cmd.Env, fmt.Sprintf("%s=%s", k, v))
-		// Log ANTHROPIC vars for debugging
+		// Log which ANTHROPIC vars are set, never a value: base URLs and
+		// custom headers can carry credentials too.
 		if strings.HasPrefix(k, "ANTHROPIC_") {
-			if strings.Contains(k, "KEY") || strings.Contains(k, "TOKEN") || strings.Contains(k, "SECRET") {
-				log.Printf("[Session] Env: %s=<redacted> (set=%t)", k, v != "")
-			} else {
-				log.Printf("[Session] Env: %s=%s", k, v)
-			}
+			log.Printf("[Session] Env: %s (set=%t)", k, v != "")
 		}
 	}
 

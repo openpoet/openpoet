@@ -1,13 +1,17 @@
 package session
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
 )
 
 // Session launch files keep credentials out of process listings. A backend's
@@ -88,13 +92,6 @@ const nvmNodeBinPATH = `if [ ! -d "$HOME/.nvm/current/bin" ] && [ -d "$HOME/.nvm
 fi
 `
 
-// inlineNVMNodeBinPATH is nvmNodeBinPATH for a command line run by the SSH
-// user's login shell, which may be zsh (where a glob without matches is an
-// error): sh evaluates the snippet and hands back the PATH.
-func inlineNVMNodeBinPATH() string {
-	return `export PATH="$(sh -c ` + shellQuote(nvmNodeBinPATH+`printf %s "$PATH"`) + `)" && `
-}
-
 // buildPOSIXLauncherScript returns the sh script that starts the backend on a
 // POSIX remote host. It deletes itself first, exports the session's
 // environment, enters the project and execs the backend, so neither the
@@ -144,13 +141,17 @@ type remoteLaunchFiles struct {
 	LaunchArgs []string
 }
 
-// uploadPOSIXLaunchFiles writes the MCP config (when args carry one inline)
-// and the launcher script into remoteLaunchDir, both 0600, and returns their
-// paths. The returned LaunchArgs reference the config file.
+// launchFileWriter writes a 0600 file called name into remoteLaunchDir and
+// returns its absolute path. It leaves nothing behind when it fails.
+type launchFileWriter struct {
+	write  func(name string, data []byte) (string, error)
+	remove func(name string)
+}
+
+// uploadPOSIXLaunchFiles writes the launch files over SFTP.
 func uploadPOSIXLaunchFiles(sc *sftp.Client, envVars map[string]string, workDir, backendCommand string, args []string, claudeResume bool) (remoteLaunchFiles, error) {
-	var files remoteLaunchFiles
 	if err := sc.MkdirAll(remoteLaunchDir); err != nil {
-		return files, fmt.Errorf("create %s: %w", remoteLaunchDir, err)
+		return remoteLaunchFiles{}, fmt.Errorf("create %s: %w", remoteLaunchDir, err)
 	}
 	// The backend runs in the project directory, so every path handed to it
 	// must be absolute. Some sftp servers (macOS) do not resolve a path that
@@ -158,33 +159,123 @@ func uploadPOSIXLaunchFiles(sc *sftp.Client, envVars map[string]string, workDir,
 	// the session's working directory (the SSH user's home).
 	dir, err := remoteAbsPath(sc, remoteLaunchDir)
 	if err != nil {
-		return files, err
+		return remoteLaunchFiles{}, err
 	}
 	if err := sc.Chmod(dir, 0o700); err != nil {
-		return files, fmt.Errorf("protect %s: %w", remoteLaunchDir, err)
+		return remoteLaunchFiles{}, fmt.Errorf("protect %s: %w", remoteLaunchDir, err)
 	}
+	w := launchFileWriter{
+		write: func(name string, data []byte) (string, error) {
+			abs := path.Join(dir, name)
+			return abs, writeRemoteFile0600(sc, abs, data)
+		},
+		remove: func(abs string) { _ = sc.Remove(abs) },
+	}
+	return writePOSIXLaunchFiles(w, envVars, workDir, backendCommand, args, claudeResume)
+}
+
+// writePOSIXLaunchFiles writes the MCP config (when args carry one inline)
+// and the launcher script into remoteLaunchDir, both 0600, and returns their
+// paths. The returned LaunchArgs reference the config file.
+func writePOSIXLaunchFiles(w launchFileWriter, envVars map[string]string, workDir, backendCommand string, args []string, claudeResume bool) (remoteLaunchFiles, error) {
+	var files remoteLaunchFiles
 	suffix, err := randomHex(8)
 	if err != nil {
 		return files, err
 	}
 	launchArgs := append([]string(nil), args...)
 	if idx := inlineMCPConfigIndex(launchArgs); idx >= 0 {
-		files.MCPConfig = path.Join(dir, "mcp-"+suffix+".json")
-		if err := writeRemoteFile0600(sc, files.MCPConfig, []byte(launchArgs[idx])); err != nil {
+		config, err := w.write("mcp-"+suffix+".json", []byte(launchArgs[idx]))
+		if err != nil {
 			return files, err
 		}
-		launchArgs[idx] = files.MCPConfig
+		files.MCPConfig = config
+		launchArgs[idx] = config
 	}
-	files.Launcher = path.Join(dir, "launch-"+suffix+".sh")
 	script := buildPOSIXLauncherScript(envVars, workDir, backendCommand, launchArgs, claudeResume)
-	if err := writeRemoteFile0600(sc, files.Launcher, []byte(script)); err != nil {
+	launcher, err := w.write("launch-"+suffix+".sh", []byte(script))
+	if err != nil {
 		if files.MCPConfig != "" {
-			_ = sc.Remove(files.MCPConfig)
+			w.remove(files.MCPConfig)
 		}
-		return files, err
+		return remoteLaunchFiles{}, err
 	}
+	files.Launcher = launcher
 	files.LaunchArgs = launchArgs
 	return files, nil
+}
+
+// remoteShellTimeout bounds the short helper commands run on a remote host.
+const remoteShellTimeout = 30 * time.Second
+
+// remoteLaunchPathMarker precedes the path printed by the upload command, so
+// that anything a login profile prints is not taken for it.
+const remoteLaunchPathMarker = "openpoet-launch-file:"
+
+// runRemoteShell runs a short command over SSH with stdin as its input and
+// returns its stdout. command shows up in the remote process list, so it must
+// not carry any secret; those go through stdin.
+func runRemoteShell(client *ssh.Client, command string, stdin []byte) (string, error) {
+	session, err := client.NewSession()
+	if err != nil {
+		return "", err
+	}
+	defer session.Close()
+	session.Stdin = bytes.NewReader(stdin)
+	type result struct {
+		out []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := session.Output(command)
+		done <- result{out, err}
+	}()
+	select {
+	case res := <-done:
+		return string(res.out), res.err
+	case <-time.After(remoteShellTimeout):
+		return "", errors.New("remote command timed out")
+	}
+}
+
+// shellLaunchWriter writes launch files with a plain shell command, the
+// content on its stdin. It needs no SFTP subsystem on the host.
+func shellLaunchWriter(client *ssh.Client) launchFileWriter {
+	return launchFileWriter{
+		write: func(name string, data []byte) (string, error) {
+			script := `umask 077; d="$HOME/` + remoteLaunchDir + `"; f="$d/` + name + `"
+mkdir -p "$d" && chmod 700 "$d" || exit 1
+if cat > "$f" && chmod 600 "$f"; then echo "` + remoteLaunchPathMarker + `$f"; else rm -f "$f"; exit 1; fi`
+			out, err := runRemoteShell(client, "sh -c "+shellQuote(script), data)
+			if err != nil {
+				return "", fmt.Errorf("write %s on the remote host: %w", name, err)
+			}
+			_, rest, found := strings.Cut(out, remoteLaunchPathMarker)
+			file, _, _ := strings.Cut(rest, "\n")
+			if !found || !path.IsAbs(file) {
+				return "", fmt.Errorf("write %s on the remote host: no path returned", name)
+			}
+			return file, nil
+		},
+		remove: func(abs string) { removeRemoteFile(client, abs) },
+	}
+}
+
+// uploadRemoteExecScript puts a bash script that carries the session's
+// environment into a 0600 file on the host and returns the command that runs
+// it, which holds only the file's path. The script deletes its own file as
+// soon as it starts; the caller removes launcher if it never does.
+func uploadRemoteExecScript(client *ssh.Client, script string) (command, launcher string, err error) {
+	suffix, err := randomHex(8)
+	if err != nil {
+		return "", "", err
+	}
+	launcher, err = shellLaunchWriter(client).write("launch-"+suffix+".sh", []byte("rm -f -- \"$0\"\n"+script))
+	if err != nil {
+		return "", "", err
+	}
+	return "bash " + shellQuote(launcher), launcher, nil
 }
 
 // remoteAbsPath returns rel as an absolute path on the sftp server.

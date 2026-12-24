@@ -46,15 +46,14 @@ func TestRemoteCodexUsesConfiguredBinaryOverride(t *testing.T) {
 	}
 }
 
-func TestBuildRemoteCodexPOSIXCommandLoadsUserPath(t *testing.T) {
-	cmd := buildRemoteCodexPOSIXCommand(
+func TestBuildRemoteCodexPOSIXScriptLoadsUserPath(t *testing.T) {
+	cmd := buildRemoteCodexPOSIXScript(
 		map[string]string{"OPENPOET_SESSION_ID": "session-1"},
 		"/home/user/projects/example",
 		"codex",
 	)
 
 	for _, want := range []string{
-		"bash -c ",
 		"$HOME/.profile",
 		"$HOME/.bash_profile",
 		"$HOME/.bashrc",
