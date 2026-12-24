@@ -21,7 +21,7 @@ variable "region" {
 }
 
 variable "billing_account_id" {
-  description = "Approved open USD billing account ID. Confirm the currency before provisioning."
+  description = "Approved open BRL billing account ID. Confirm the currency before provisioning."
   type        = string
   nullable    = false
 

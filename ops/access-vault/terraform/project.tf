@@ -56,8 +56,8 @@ resource "google_billing_budget" "pilot" {
 
   amount {
     specified_amount {
-      currency_code = "USD"
-      units         = "1"
+      currency_code = "BRL"
+      units         = "3"
     }
   }
 

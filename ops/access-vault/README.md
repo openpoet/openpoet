@@ -13,7 +13,7 @@ It leaves the application and its feature switches untouched.
   Check organization policies, default services and any default networking.
   This root does not request Compute Engine, network provisioning, a key,
   token issuance permissions or an external identity provider.
-* Use an **open USD billing account**. The proposed amount uses USD and must
+* Use an **open BRL billing account**. The proposed amount uses BRL and must
   match the account currency. For other currencies stop and approve a local
   amount and exchange-rate margin first. A plan with a placeholder billing ID
   cannot validate the link, API availability, permissions or currency.
@@ -33,16 +33,22 @@ It leaves the application and its feature switches untouched.
 | --- | --- |
 | `project_id` | New, dedicated project ID |
 | `organization_id` | Optional approved numeric organization ID |
-| `billing_account_id` | Existing USD billing account ID |
+| `billing_account_id` | Existing BRL billing account ID |
 | `region` | Approved single replica location |
 | `pilot_expires_at` | Absolute UTC timestamp in YYYY-MM-DDThh:mm:ssZ format |
 
 ## Cost controls and access
 
-The monthly budget covers only this project, before credits. Thresholds at
+The BRL 3 monthly budget covers only this project, before credits. Thresholds at
 50%, 80% and 100% use default billing IAM recipients. Verify delivery before
 testing. Reporting lags and **alerts do not stop spending**. Bound requests,
 logging and runtime separately and stop manually if costs diverge.
+
+The [central bank selling rate](https://api.bcb.gov.br/dados/serie/bcdata.sgs.1/dados?formato=json&dataInicial=24/12/2026&dataFinal=24/12/2026)
+on 2026-12-24 was BRL 5.6779 per USD. BRL 3 leaves approximately 47% room
+for exchange-rate movements against a USD 1 target. Verify the current rate
+and the billing conversion before issuing access and at each monthly review.
+Pause and revise the amount if either rate approaches BRL 3 per USD.
 
 This is a global secret with one user-managed replica. Restrict membership
 and verify inherited access and impersonation rights. The reader can access
@@ -56,6 +62,8 @@ It enables DATA_READ without exemptions. Verify the executor's allowed and
 denied accesses in Cloud Audit Logs, retention, routing and restricted log
 readers before handling sensitive data. Correlate time, identity and version
 with application receipts. Do not log payloads.
+
+For the first authorized test, follow the [read rehearsal](first-read.md).
 
 ## Retirement
 
