@@ -87,3 +87,43 @@ func TestAccessReviewRunner(t *testing.T) {
 		}
 	}
 }
+
+func TestProtectionReadFailureWithLabDisabled(t *testing.T) {
+	t.Setenv("OPENPOET_ACCESS_DEV", "")
+	db, err := database.New(filepath.Join(t.TempDir(), "policy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	manager := &Manager{db: db}
+	var projects []*database.Project
+	for _, name := range []string{"protected", "ordinary"} {
+		p := &database.Project{Name: name, Path: t.TempDir(), Type: "local", Backend: "claude_code", BackendConfig: "{}"}
+		if err = db.CreateProject(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		projects = append(projects, p)
+	}
+	db.MustExec("INSERT INTO access_managed_sources VALUES(?,'mcp','sample')", projects[0].ID)
+	r := &observedRunner{}
+	if manager.startWithLaunchPolicy(ctx, projects[1], r) != nil || !r.started {
+		t.Fatal("ordinary launch failed with readable policy")
+	}
+	// Failure to load the policy must never be interpreted as an empty policy.
+	db.MustExec("ALTER TABLE access_managed_sources RENAME TO unavailable_sources")
+	for _, p := range projects {
+		r := &observedRunner{}
+		if manager.startWithLaunchPolicy(ctx, p, r) == nil || r.started {
+			t.Fatal("runner started without a readable policy")
+		}
+		if _, e := manager.buildMCPConfigJSON(ctx, p, "sample", ""); e == nil {
+			t.Fatal("configuration built without exclusions")
+		}
+	}
+	db.MustExec("ALTER TABLE unavailable_sources RENAME TO access_managed_sources")
+	r.started = false
+	if manager.startWithLaunchPolicy(ctx, projects[1], r) != nil || !r.started {
+		t.Fatal("ordinary launch did not recover")
+	}
+}
