@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -205,7 +206,7 @@ func main() {
 	})
 	log.SetOutput(io.MultiWriter(os.Stderr, &monitoring.LogTap{Monitor: monitoring.Default}))
 
-	// Initialize database (with silent recovery on migration failure)
+	// Keep normal service suspended until migration succeeds.
 	db, err := initDatabase(cfg.DBPath)
 	if err != nil {
 		// Unrecoverable: serve error page and wait for user action
@@ -1453,44 +1454,29 @@ func loadMCPAPIKey(ctx context.Context, db *database.DB, encryptor *security.Enc
 	return plaintext
 }
 
-// initDatabase tries to open/migrate the database. On failure, it silently
-// attempts recovery: backs up the old DB, creates a fresh one, and copies data over.
-func initDatabase(dbPath string) (*database.DB, error) {
-	db, err := database.New(dbPath)
-	if err == nil {
-		return db, nil
-	}
-
-	log.Printf("[DB] Migration failed: %v — attempting silent recovery...", err)
-
-	// Silent recovery: backup old DB, create fresh, recover data
-	backupPath := dbPath + ".bak." + time.Now().Format("20060102-150405")
-	if renameErr := os.Rename(dbPath, backupPath); renameErr != nil {
-		log.Printf("[DB] Recovery: could not backup DB: %v", renameErr)
-		// Try removing instead
-		if rmErr := os.Remove(dbPath); rmErr != nil {
-			return nil, fmt.Errorf("migration failed and recovery impossible: %w", err)
+// Never rename, remove or partially copy a failed database. Its WAL and
+// schema belong together. After bounded contention retries the caller logs
+// the cause and waits on the error page for explicit operator intervention.
+func initDatabase(path string) (*database.DB, error) {
+	for attempt := 1; ; attempt++ {
+		db, err := database.New(path)
+		if err == nil {
+			return db, nil
 		}
-		backupPath = ""
-	}
-
-	// Create fresh DB
-	db, freshErr := database.New(dbPath)
-	if freshErr != nil {
-		// Restore backup if possible
-		if backupPath != "" {
-			os.Rename(backupPath, dbPath)
+		var sqliteErr interface{ Code() int }
+		if !errors.As(err, &sqliteErr) {
+			return nil, err
 		}
-		return nil, fmt.Errorf("migration failed and fresh install also failed: %w", freshErr)
+		code := sqliteErr.Code() & 255
+		if code != 5 && code != 6 {
+			return nil, err
+		} // SQLITE_BUSY, SQLITE_LOCKED
+		if attempt >= 2 {
+			return nil, fmt.Errorf("database busy after %d attempts: %w", attempt, err)
+		}
+		log.Printf("[DB] Database busy, retrying once: %v", err)
+		time.Sleep(250 * time.Millisecond)
 	}
-
-	// Recover data from backup
-	if backupPath != "" {
-		recoverDataFromBackup(db, backupPath)
-	}
-
-	log.Printf("[DB] Silent recovery successful")
-	return db, nil
 }
 
 // serveMigrationError starts a minimal HTTP server showing a generic error page.
@@ -1664,34 +1650,6 @@ func initProviderManager(db *database.DB, enc *security.Encryptor, apiURL string
 	}
 
 	return pm
-}
-
-// recoverDataFromBackup copies data from an old DB backup into the fresh DB.
-func recoverDataFromBackup(db *database.DB, backupPath string) {
-	tables := []string{
-		"projects", "sessions", "skills",
-		"mcp_servers", "settings", "push_subscriptions", "notifications",
-		"ai_conversations", "ai_messages", "memory_docs", "ai_configs", "ai_config_assignments",
-		"temp_documents", "project_tasks",
-	}
-
-	_, err := db.Exec(fmt.Sprintf("ATTACH DATABASE '%s' AS old_db", backupPath))
-	if err != nil {
-		log.Printf("[DB] Recovery: could not attach backup: %v", err)
-		return
-	}
-	defer db.Exec("DETACH DATABASE old_db")
-
-	for _, table := range tables {
-		result, err := db.Exec(fmt.Sprintf("INSERT OR IGNORE INTO main.%s SELECT * FROM old_db.%s", table, table))
-		if err != nil {
-			log.Printf("[DB] Recovery: table %s skipped (%v)", table, err)
-			continue
-		}
-		if rows, _ := result.RowsAffected(); rows > 0 {
-			log.Printf("[DB] Recovery: table %s — %d rows recovered", table, rows)
-		}
-	}
 }
 
 // runTaskDueChecker runs every 60s checking for overdue and upcoming tasks.
