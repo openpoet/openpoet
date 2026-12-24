@@ -3,7 +3,9 @@ package access
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,7 +14,9 @@ import (
 
 // A connector must verify the returned identity and effective permissions
 // with its provider. It transfers ownership of the material to the broker.
+type OperationScope struct{ Service, Operation string }
 type RefreshSpec struct {
+	Operations                     []OperationScope
 	Provider, Identity, Permission string
 	Scope                          Scope
 }
@@ -50,7 +54,24 @@ func (s *RefreshSpec) automatic() bool {
 	default:
 		return false
 	}
+	if len(s.Operations) > 1 {
+		raw, _ := json.Marshal(s.Operations)
+		s.Permission += ":" + string(raw)
+	}
 	return true
+}
+func activeScopes(ctx context.Context, tx *sqlx.Tx, id string) ([]OperationScope, error) {
+	var scopes []OperationScope
+	err := tx.SelectContext(ctx, &scopes, `SELECT DISTINCT g.service,g.operation FROM access_grants g
+ JOIN access_permissions x ON x.principal=g.consumer AND x.service=g.service AND x.operation=g.operation
+ JOIN access_permissions y ON y.principal=g.client AND y.service=g.service AND y.operation=g.operation
+ JOIN access_principals agent ON agent.id=g.consumer AND agent.enabled=1
+ JOIN access_principals client ON client.id=g.client AND client.enabled=1
+ JOIN access_services s ON s.id=g.service AND s.revision=g.executor_revision AND s.executor=g.executor
+ JOIN access_accounts a ON a.id=s.account JOIN access_targets t ON t.id=a.target AND t.enabled=1 AND t.verified_key=g.target_key
+ WHERE g.credential=? AND g.revoked_at IS NULL AND (g.delivery='mediated' OR EXISTS(SELECT 1 FROM access_delivery_bindings d WHERE d.service=g.service AND d.credential=g.credential AND d.enabled=1 AND d.executor_revision=s.revision))
+ ORDER BY g.service,g.operation`, id)
+	return scopes, err
 }
 
 func (b *Broker) renew(ctx context.Context, i Identity, u Use) error {
@@ -66,6 +87,10 @@ func (b *Broker) renew(ctx context.Context, i Identity, u Use) error {
 			}
 			c.a = a
 			c.spec.Scope = a.Scope
+			c.spec.Operations, err = activeScopes(op, tx, a.Credential)
+			if err != nil || len(c.spec.Operations) == 0 {
+				return ErrDenied
+			}
 			if tx.QueryRowContext(op, "SELECT provider,identity FROM access_credentials WHERE id=?", a.Credential).Scan(&c.spec.Provider, &c.spec.Identity) != nil {
 				return ErrUnavailable
 			}
@@ -124,7 +149,9 @@ func (b *Broker) refreshClaim(ctx context.Context, i Identity, c claim) error {
 		if b.refresh == nil || !writable {
 			reason = "unavailable"
 		} else {
-			r, err = b.refresh.Refresh(ctx, c.spec)
+			spec := c.spec
+			spec.Operations = slices.Clone(spec.Operations)
+			r, err = b.refresh.Refresh(ctx, spec)
 			defer clear(r.Material)
 			switch {
 			case errors.Is(err, ErrTransient) && c.tries < 4:
@@ -163,10 +190,11 @@ func (b *Broker) refreshClaim(ctx context.Context, i Identity, c claim) error {
 			return ErrDenied
 		}
 		current, e := b.authorize(finish, tx, i, a.ID, a.Scope)
+		scopes, scopeErr := activeScopes(finish, tx, a.Credential)
 		state, next := "renewed", int64(0)
 		var expiry any
 		switch {
-		case e != ErrRenew || current != a || ctx.Err() != nil || lease <= now:
+		case scopeErr != nil || !slices.Equal(scopes, c.spec.Operations) || e != ErrRenew || current != a || ctx.Err() != nil || lease <= now:
 			state, outcome = "discarded", ErrDenied
 		case reason == "retry":
 			state, next, outcome = "retry", now+(1<<min(c.tries, 6)), ErrUnavailable
@@ -185,6 +213,11 @@ func (b *Broker) refreshClaim(ctx context.Context, i Identity, c claim) error {
 			}
 			if _, e = tx.ExecContext(finish, "INSERT INTO access_versions(credential,version,active,handle,expires_at) VALUES(?,?,1,?,?)", a.Credential, a.Version+1, handle, r.ExpiresAt); e != nil {
 				return ErrUnavailable
+			}
+			for _, scope := range scopes {
+				if _, e = tx.ExecContext(finish, "INSERT INTO access_version_scopes VALUES(?,?,?,?)", a.Credential, a.Version+1, scope.Service, scope.Operation); e != nil {
+					return ErrUnavailable
+				}
 			}
 			expiry = r.ExpiresAt
 		}

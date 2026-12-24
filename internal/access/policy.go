@@ -36,8 +36,8 @@ const scopeSQL = `SELECT h.owner,h.id,h.environment,h.os,t.id,t.verified_key,r.a
  JOIN access_permissions y ON y.principal=client.id AND y.service=s.id AND y.operation=x.operation
  WHERE s.project=? AND s.id=? AND c.id=? AND c.provider<>'apk-signing'
  AND NOT EXISTS(SELECT 1 FROM access_migration_items m WHERE m.credential=v.credential AND m.version=v.version AND m.service<>s.id)
- AND NOT EXISTS(SELECT 1 FROM access_renewals z WHERE z.credential=v.credential AND z.state='renewed'
- AND z.version+1=v.version AND (z.service<>s.id OR z.operation<>x.operation))`
+ AND (NOT EXISTS(SELECT 1 FROM access_renewals z WHERE z.credential=v.credential AND z.state='renewed' AND z.version+1=v.version)
+ OR EXISTS(SELECT 1 FROM access_version_scopes z WHERE z.credential=v.credential AND z.version=v.version AND z.service=s.id AND z.operation=x.operation))`
 
 func resolve(ctx context.Context, tx *sqlx.Tx, g Grant) (authorization, error) {
 	var a authorization
