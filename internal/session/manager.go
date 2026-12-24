@@ -2148,6 +2148,10 @@ func (m *Manager) startWithLaunchPolicy(ctx context.Context, project *database.P
 		r.privateLaunch = len(managed) > 0
 	case *RemoteRunner:
 		r.privateLaunch = len(managed) > 0
+	default:
+		if len(managed) > 0 {
+			return fmt.Errorf("protected launch unsupported for this runner")
+		}
 	}
 	return runner.Start(ctx)
 }

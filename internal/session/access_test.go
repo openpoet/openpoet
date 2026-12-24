@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"openpoet/internal/database"
 	"os"
 	"path/filepath"
@@ -41,5 +42,41 @@ func TestPrivateLaunch(t *testing.T) {
 	_, err = uploadPOSIXLaunchFiles(sc, env, p.Path, "cli", args, false)
 	if err == nil || (&RemoteRunner{privateLaunch: true}).checkLauncherFailure() == nil {
 		t.Fatal("inline fallback allowed")
+	}
+}
+
+type observedRunner struct {
+	fakeRunner
+	started bool
+}
+
+func (r *observedRunner) Start(context.Context) error { r.started = true; return nil }
+func TestAccessReviewRunner(t *testing.T) {
+	db, err := database.New(filepath.Join(t.TempDir(), "lab.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	p := &database.Project{Name: "sample", Path: t.TempDir(), Type: "local", Backend: "claude_code", BackendConfig: "{}"}
+	if err = db.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{db: db}
+	r := &observedRunner{}
+	if m.startWithLaunchPolicy(ctx, p, r) != nil || !r.started {
+		t.Fatal("ordinary start blocked")
+	}
+	if _, err = db.Exec("INSERT INTO access_managed_sources VALUES(?,'mcp','sample')", p.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.started = false
+	if m.startWithLaunchPolicy(ctx, p, r) == nil || r.started {
+		t.Fatal("uncovered runner started")
+	}
+	for _, other := range []Runner{&RemoteCodexRunner{}, &AntigravityACPRunner{remote: true}} {
+		if m.startWithLaunchPolicy(ctx, p, other) == nil {
+			t.Fatal("unsupported backend allowed")
+		}
 	}
 }
