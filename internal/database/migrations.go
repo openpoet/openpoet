@@ -151,6 +151,7 @@ var migrations = []Migration{
 	{Version: 130, Description: "Keep scoped issuances active independently", Up: migrateV130},
 	{Version: 131, Description: "Remember unconfirmed closure independently of event retention", Up: migrateV131},
 	{Version: 132, Description: "Bound canceled exchanges across versions and clients", Up: migrateV132},
+	{Version: 133, Description: "Retire scoped versions on the last matching revocation", Up: migrateV133},
 }
 
 // RunMigrations applies all pending migrations to the database.

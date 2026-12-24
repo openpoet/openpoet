@@ -27,7 +27,7 @@ func (b *Broker) Capture(ctx context.Context, owner, id string, src io.Reader) e
 	}
 	var version int64
 	if err := b.db.Reader().GetContext(ctx, &version, `SELECT version FROM access_versions v JOIN access_credentials c ON c.id=v.credential
- JOIN access_principals p ON p.id=c.owner WHERE c.id=? AND p.id=? AND p.kind='owner' AND p.enabled=1 AND c.enabled=1 AND v.active=1 ORDER BY version DESC LIMIT 1`, id, owner); err != nil {
+ JOIN access_principals p ON p.id=c.owner WHERE c.id=? AND p.id=? AND p.kind='owner' AND p.enabled=1 AND c.enabled=1 ORDER BY version DESC LIMIT 1`, id, owner); err != nil {
 		return ErrDenied
 	}
 	buf := make([]byte, 65537)
@@ -41,8 +41,9 @@ func (b *Broker) Capture(ctx context.Context, owner, id string, src io.Reader) e
 		return ErrUnavailable
 	}
 	err = b.write(ctx, func(tx *sqlx.Tx) error {
-		res, e := tx.ExecContext(ctx, `UPDATE access_versions SET active=0 WHERE credential=? AND ?=(SELECT max(version) FROM access_versions WHERE credential=? AND active=1) AND active=1 AND EXISTS (
- SELECT 1 FROM access_credentials c JOIN access_principals p ON p.id=c.owner WHERE c.id=? AND p.id=? AND p.enabled=1 AND c.enabled=1)`, id, version, id, id, owner)
+		// Match the latest generation even when every scoped version retired.
+		res, e := tx.ExecContext(ctx, `UPDATE access_versions SET active=0 WHERE credential=?1 AND ?2=(SELECT max(version) FROM access_versions WHERE credential=?1) AND (active=1 OR version=?2) AND EXISTS (
+ SELECT 1 FROM access_credentials c JOIN access_principals p ON p.id=c.owner WHERE c.id=?1 AND p.id=?3 AND p.enabled=1 AND c.enabled=1)`, id, version, owner)
 		if e != nil {
 			return ErrUnavailable
 		}

@@ -28,7 +28,8 @@ const scopeSQL = `SELECT h.owner,h.id,h.environment,h.os,t.id,t.verified_key,r.a
  JOIN projects p ON p.id=s.project AND p.type='remote' AND lower(p.ssh_host)=r.address
   AND coalesce(nullif(p.ssh_port,0),22)=r.port AND p.ssh_user=a.login
  JOIN access_credentials c ON c.account=a.id AND c.owner=h.owner AND c.enabled=1
- JOIN access_versions v ON v.credential=c.id AND v.active=1 AND v.version=(SELECT max(version) FROM access_versions WHERE credential=c.id AND active=1)
+ JOIN access_versions v ON v.credential=c.id AND v.version=(SELECT max(version) FROM access_versions WHERE credential=c.id)
+ AND (v.active=1 OR EXISTS(SELECT 1 FROM access_recipients r WHERE r.credential=v.credential AND r.version=v.version))
  JOIN access_principals owner ON owner.id=h.owner AND owner.kind='owner' AND owner.enabled=1
  JOIN access_principals agent ON agent.id=? AND agent.kind='agent' AND agent.enabled=1
  JOIN access_principals client ON client.id=? AND client.kind='client' AND client.enabled=1
@@ -111,7 +112,8 @@ func (b *Broker) authorize(ctx context.Context, tx *sqlx.Tx, i Identity, id stri
 	if executor != d.Executor || revision != d.Revision || d.Pin != pin || owner != full.Owner {
 		return a, ErrDenied
 	}
-	// resolve returns the latest generation for the shared issuance lease.
+	// The latest generation remains the lease key even when retired.
+	// Only active issuances can supply scoped material below.
 	// An earlier issuance can still serve its own recipient and operation.
 	scoped := full
 	err = tx.QueryRowContext(ctx, `SELECT v.version,v.handle,v.expires_at FROM access_versions v

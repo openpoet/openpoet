@@ -37,7 +37,7 @@ type GrantState struct {
 // Manifest is a simulator for an independent recovery authority. It
 // exports only control state and opaque version references.
 func (b *Broker) Manifest(ctx context.Context) (RecoveryManifest, error) {
-	m := RecoveryManifest{IncludesCuts: true, Grants: map[string]GrantState{}, ActiveHandles: map[string]string{}}
+	m := RecoveryManifest{IncludesCuts: true, Grants: map[string]GrantState{}}
 	err := b.write(ctx, func(tx *sqlx.Tx) error {
 		if tx.GetContext(ctx, &m.HighWater, "SELECT max(watermark,coalesce((SELECT max(seq) FROM access_events),0)) FROM access_retention_checkpoints WHERE id=1") != nil ||
 			tx.SelectContext(ctx, &m.Cuts, "SELECT scope,target,reason,owner,actor,at FROM access_cuts") != nil || tx.SelectContext(ctx, &m.Intents, "SELECT digest FROM access_intents UNION ALL SELECT '/'||lower(hex(digest)) FROM access_replay_fences") != nil ||
@@ -54,23 +54,30 @@ func (b *Broker) Manifest(ctx context.Context) (RecoveryManifest, error) {
 		for _, g := range grants {
 			m.Grants[g.ID] = GrantState{g.Revision, g.Actor, g.Reason, g.At}
 		}
-		var versions []struct {
-			Credential, Handle string
-			Version            string
-		}
-		if tx.SelectContext(ctx, &versions, `SELECT v.credential,v.handle,v.version FROM access_versions v JOIN access_credentials c ON c.id=v.credential WHERE v.active=1 AND c.enabled=1 ORDER BY v.version DESC`) != nil {
-			return ErrUnavailable
-		}
-		for _, v := range versions {
-			key := v.Credential
-			if _, latest := m.ActiveHandles[key]; latest {
-				key += "/" + v.Version
-			}
-			m.ActiveHandles[key] = v.Handle
-		}
-		return nil
+		var err error
+		m.ActiveHandles, err = activeHandles(ctx, tx)
+		return err
 	})
 	return m, err
+}
+
+func activeHandles(ctx context.Context, tx *sqlx.Tx) (map[string]string, error) {
+	handles := map[string]string{}
+	var versions []struct {
+		Credential, Handle string
+		Version            string
+	}
+	if tx.SelectContext(ctx, &versions, `SELECT v.credential,v.handle,v.version FROM access_versions v JOIN access_credentials c ON c.id=v.credential WHERE v.active=1 AND c.enabled=1 ORDER BY v.version DESC`) != nil {
+		return nil, ErrUnavailable
+	}
+	for _, v := range versions {
+		key := v.Credential
+		if _, latest := handles[key]; latest {
+			key += "/" + v.Version
+		}
+		handles[key] = v.Handle
+	}
+	return handles, nil
 }
 
 // Restore is called offline before serving requests. Unknown grants and
@@ -150,7 +157,13 @@ func Restore(ctx context.Context, db *database.DB, v Vault, now func() time.Time
 				return ErrUnavailable
 			}
 		}
-		for id, handle := range local.ActiveHandles {
+		// Recompute after replay. Revocation can retire the newest issuance
+		// and promote another recipient to the unsuffixed manifest key.
+		remaining, err := activeHandles(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for id, handle := range remaining {
 			if m.ActiveHandles[id] != handle {
 				id, _, _ = strings.Cut(id, "/")
 				if _, err := tx.ExecContext(ctx, "UPDATE access_credentials SET enabled=0 WHERE id=?", id); err != nil {

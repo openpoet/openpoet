@@ -166,7 +166,7 @@ func (b *Broker) renew(ctx context.Context, i Identity, u Use) error {
 			case <-time.After(100 * time.Millisecond):
 			}
 			var running int
-			if b.db.Reader().GetContext(op, &running, `SELECT count(*) FROM access_renewals r JOIN access_versions v ON v.credential=r.credential AND v.version=r.version AND v.active=1 WHERE r.credential=? AND r.version=? AND r.state='running'`, c.a.Credential, c.a.Version) != nil {
+			if b.db.Reader().GetContext(op, &running, `SELECT count(*) FROM access_renewals r JOIN access_versions v ON v.credential=r.credential AND v.version=r.version AND v.version=(SELECT max(version) FROM access_versions WHERE credential=r.credential) WHERE r.credential=? AND r.version=? AND r.state='running'`, c.a.Credential, c.a.Version) != nil {
 				return ErrUnavailable
 			}
 			if running == 0 {
