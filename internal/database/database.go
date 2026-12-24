@@ -82,6 +82,7 @@ func New(path string) (*DB, error) {
 
 	d := &DB{DB: db, writePool: writePool}
 	if err := d.migrate(); err != nil {
+		_ = db.Close()
 		return nil, fmt.Errorf("failed to run migrations: %w", err)
 	}
 
