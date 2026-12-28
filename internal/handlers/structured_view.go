@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -27,6 +28,9 @@ type StructuredViewHandler struct {
 	hub                  *websocket.Hub
 	decryptFunc          func(string, string) (string, error)
 	recordEffectiveModel func(context.Context, string, string) error
+	recordTitle          func(context.Context, string, string) error
+	awaitsTitle          func(context.Context, string) bool
+	titleWatched         sync.Map // session ids WatchForTitle already followed
 
 	mu                    sync.Mutex
 	watchers              map[string]*watcherEntry // sessionID → watcher
@@ -130,6 +134,9 @@ func (h *StructuredViewHandler) GetSessionEvents(w http.ResponseWriter, r *http.
 // ReconcileEffectiveModel reads the trusted transcript source for a session and
 // records the latest main-agent assistant model. It is invoked after Stop hooks
 // so /model changes are reflected even when Structured View is closed.
+//
+// The same read yields the title the program gave the conversation, so a
+// remote session needs no second connection for it.
 func (h *StructuredViewHandler) ReconcileEffectiveModel(ctx context.Context, sessionID string) {
 	if h.recordEffectiveModel == nil {
 		return
@@ -138,7 +145,13 @@ func (h *StructuredViewHandler) ReconcileEffectiveModel(ctx context.Context, ses
 	if reason != "" {
 		return
 	}
-	events, err := h.readRecentSessionEvents(source)
+	tail, err := h.readTranscriptTail(source, effectiveModelTranscriptTailBytes)
+	if err != nil {
+		log.Printf("[StructuredView] Failed to reconcile model for session %s: %v", sessionID, err)
+		return
+	}
+	h.recordLatestTitle(ctx, sessionID, tail)
+	events, _, err := jsonlview.ParseReaderFromOffset(bytes.NewReader(tail), int64(len(tail)), 0)
 	if err != nil {
 		log.Printf("[StructuredView] Failed to reconcile model for session %s: %v", sessionID, err)
 		return
@@ -146,9 +159,76 @@ func (h *StructuredViewHandler) ReconcileEffectiveModel(ctx context.Context, ses
 	h.recordLatestEffectiveModel(ctx, sessionID, events)
 }
 
+// SetTitleRecorder receives the title found in a session's transcript;
+// awaits says whether a session still has no title worth waiting for.
+func (h *StructuredViewHandler) SetTitleRecorder(record func(ctx context.Context, sessionID, title string) error, awaits func(ctx context.Context, sessionID string) bool) {
+	h.recordTitle, h.awaitsTitle = record, awaits
+}
+
+// titleWatchDelays is when, after a session's first request, its transcript is
+// read for a title. Claude Code writes it seconds after the request, while
+// the read at the end of the turn may be an hour away.
+var titleWatchDelays = []time.Duration{20 * time.Second, 70 * time.Second}
+
+const titleTranscriptTailBytes int64 = 256 * 1024
+
+// WatchForTitle looks for the title of a session that just took a request,
+// without waiting for the turn to end. It does so once per session: later
+// titles are read when each turn ends.
+func (h *StructuredViewHandler) WatchForTitle(sessionID string) {
+	if h.recordTitle == nil || h.awaitsTitle == nil {
+		return
+	}
+	if _, seen := h.titleWatched.LoadOrStore(sessionID, struct{}{}); seen {
+		return
+	}
+	go func() {
+		for _, delay := range titleWatchDelays {
+			time.Sleep(delay)
+			ctx, cancel := context.WithTimeout(context.Background(), remoteTranscriptTimeout)
+			done := !h.awaitsTitle(ctx, sessionID)
+			if !done {
+				h.readTitle(ctx, sessionID)
+			}
+			cancel()
+			if done {
+				return
+			}
+		}
+	}()
+}
+
+func (h *StructuredViewHandler) readTitle(ctx context.Context, sessionID string) {
+	source, reason := h.resolveJSONLSourceContext(ctx, sessionID)
+	if reason != "" {
+		return
+	}
+	tail, err := h.readTranscriptTail(source, titleTranscriptTailBytes)
+	if err != nil {
+		log.Printf("[StructuredView] Failed to read the title of session %s: %v", sessionID, err)
+		return
+	}
+	h.recordLatestTitle(ctx, sessionID, tail)
+}
+
+func (h *StructuredViewHandler) recordLatestTitle(ctx context.Context, sessionID string, tail []byte) {
+	if h.recordTitle == nil {
+		return
+	}
+	title := jsonlview.LatestTitle(tail)
+	if title == "" {
+		return
+	}
+	if err := h.recordTitle(ctx, sessionID, title); err != nil {
+		log.Printf("[StructuredView] Failed to record the title of session %s: %v", sessionID, err)
+	}
+}
+
 const effectiveModelTranscriptTailBytes int64 = 4 * 1024 * 1024
 
-func (h *StructuredViewHandler) readRecentSessionEvents(source *jsonlSource) ([]*jsonlview.SessionEvent, error) {
+// readTranscriptTail returns the last limit bytes of a transcript, which may
+// begin in the middle of a line.
+func (h *StructuredViewHandler) readTranscriptTail(source *jsonlSource, limit int64) ([]byte, error) {
 	if !source.isRemote {
 		file, err := os.Open(source.localPath)
 		if err != nil {
@@ -162,7 +242,7 @@ func (h *StructuredViewHandler) readRecentSessionEvents(source *jsonlSource) ([]
 		if err != nil {
 			return nil, err
 		}
-		return parseRecentSessionEvents(file, info.Size())
+		return readTail(file, info.Size(), limit)
 	}
 
 	fm := files.NewRemoteFileManager(source.project, h.decryptFunc)
@@ -186,16 +266,16 @@ func (h *StructuredViewHandler) readRecentSessionEvents(source *jsonlSource) ([]
 	if err != nil {
 		return nil, err
 	}
-	return parseRecentSessionEvents(file, info.Size())
+	return readTail(file, info.Size(), limit)
 }
 
-func parseRecentSessionEvents(reader io.ReadSeeker, size int64) ([]*jsonlview.SessionEvent, error) {
-	offset := size - effectiveModelTranscriptTailBytes
-	if offset < 0 {
-		offset = 0
+func readTail(reader io.ReadSeeker, size, limit int64) ([]byte, error) {
+	if size > limit {
+		if _, err := reader.Seek(size-limit, io.SeekStart); err != nil {
+			return nil, err
+		}
 	}
-	events, _, err := jsonlview.ParseReaderFromOffset(reader, size, offset)
-	return events, err
+	return io.ReadAll(reader)
 }
 
 func (h *StructuredViewHandler) recordLatestEffectiveModel(ctx context.Context, sessionID string, events []*jsonlview.SessionEvent) {

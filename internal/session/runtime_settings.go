@@ -8,6 +8,7 @@ import (
 
 	"openpoet/internal/database"
 	"openpoet/internal/sessionmeta"
+	"openpoet/internal/sessionname"
 )
 
 // ErrSessionSettingsUnresolved means a session has no explicit model or effort
@@ -30,6 +31,16 @@ func takeRuntimeRequest(envVars map[string]string) (model, effort string) {
 	delete(envVars, RequestModelEnv)
 	delete(envVars, RequestEffortEnv)
 	return strings.TrimSpace(model), strings.TrimSpace(effort)
+}
+
+// RequestNameEnv carries the name a session starts with (sessionname.State,
+// encoded), so that its row is never written without one.
+const RequestNameEnv = "OPENPOET_REQUEST_SESSION_NAME"
+
+func takeNameRequest(envVars map[string]string) sessionname.State {
+	encoded := envVars[RequestNameEnv]
+	delete(envVars, RequestNameEnv)
+	return sessionname.Decode(encoded)
 }
 
 // RuntimeDefaults returns a backend's global default model and effort.

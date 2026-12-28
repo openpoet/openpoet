@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+
+	"openpoet/internal/sessionname"
 )
 
 // ProjectTaskTx exposes the persistence operations needed by the project-task
@@ -359,10 +361,10 @@ func (t *ProjectTaskTx) UpdateDocumentStatus(ctx context.Context, documentID, st
 	return SetDocumentReviewStatusTx(ctx, t.tx, documentID, status)
 }
 
-func (t *ProjectTaskTx) LinkSession(ctx context.Context, sessionID string, taskID int64, name string) error {
+func (t *ProjectTaskTx) LinkSession(ctx context.Context, sessionID string, taskID int64) error {
 	result, err := t.tx.ExecContext(ctx, `
-		UPDATE sessions SET task_id = ?, name = ?, last_activity_at = ? WHERE id = ?`,
-		taskID, name, time.Now(), sessionID)
+		UPDATE sessions SET task_id = ?, last_activity_at = ? WHERE id = ?`,
+		taskID, time.Now(), sessionID)
 	if err != nil {
 		return err
 	}
@@ -376,9 +378,16 @@ func (t *ProjectTaskTx) LinkSession(ctx context.Context, sessionID string, taskI
 	return nil
 }
 
-func (t *ProjectTaskTx) UnlinkSession(ctx context.Context, sessionID, name string) error {
+// SetSessionName proposes a name for the session and returns the one in use
+// afterwards.
+func (t *ProjectTaskTx) SetSessionName(ctx context.Context, sessionID string, name sessionname.Name) (string, error) {
+	state, _, err := SetSessionNameTx(ctx, t.tx, sessionID, name)
+	return state.Shown.Text, err
+}
+
+func (t *ProjectTaskTx) UnlinkSession(ctx context.Context, sessionID string) error {
 	result, err := t.tx.ExecContext(ctx,
-		"UPDATE sessions SET task_id = NULL, name = ? WHERE id = ?", name, sessionID)
+		"UPDATE sessions SET task_id = NULL WHERE id = ?", sessionID)
 	if err != nil {
 		return err
 	}

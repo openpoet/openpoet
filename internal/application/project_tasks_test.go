@@ -584,7 +584,7 @@ func TestLinkSessionCommitsRenameStatusAndHistoryTogether(t *testing.T) {
 	task := createTaskThroughService(t, service, project.ID, "Work", nil)
 	session := &database.Session{
 		ID: "session-valid-link", ProjectID: project.ID, Status: "running", Name: "Original",
-		StartTime: time.Now(), Backend: "claude_code",
+		StartTime: time.Now(), Backend: "codex", // named after its task, unlike Claude Code
 	}
 	if err := db.CreateSession(context.Background(), session); err != nil {
 		t.Fatal(err)

@@ -385,8 +385,12 @@ func (d *DB) ReplaceProjectTagIDs(ctx context.Context, projectID int64, tagIDs [
 
 // Session operations
 func (d *DB) CreateSession(ctx context.Context, s *Session) error {
+	return insertSession(ctx, d, s)
+}
+
+func insertSession(ctx context.Context, q sqlx.ExecerContext, s *Session) error {
 	query := `INSERT INTO sessions (id, project_id, status, pid, name, task_id, start_time, backend, skip_permissions, model, requested_model, effort, harness, work_dir, workspace_id, parent_session_id, spawned_by, effective_effort, model_source, effort_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-	_, err := d.ExecContext(ctx, query, s.ID, s.ProjectID, s.Status, s.PID, s.Name, s.TaskID, s.StartTime, s.Backend, s.SkipPermissions, s.Model, s.RequestedModel, s.Effort, s.Harness, s.WorkDir, s.WorkspaceID, s.ParentSessionID, s.SpawnedBy, s.EffectiveEffort, s.ModelSource, s.EffortSource)
+	_, err := q.ExecContext(ctx, query, s.ID, s.ProjectID, s.Status, s.PID, s.Name, s.TaskID, s.StartTime, s.Backend, s.SkipPermissions, s.Model, s.RequestedModel, s.Effort, s.Harness, s.WorkDir, s.WorkspaceID, s.ParentSessionID, s.SpawnedBy, s.EffectiveEffort, s.ModelSource, s.EffortSource)
 	return err
 }
 

@@ -30,6 +30,7 @@ func TestSessionManagementToolsAvailableInChatAndMCP(t *testing.T) {
 	wantMCP := []string{
 		"openpoet_get_my_task",
 		"openpoet_get_session_info",
+		"openpoet_rename_session",
 		"openpoet_request_task_evaluation",
 		"openpoet_start_session",
 		"openpoet_stop_session",

@@ -5,10 +5,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"openpoet/internal/database"
+	runtime "openpoet/internal/session"
+	"openpoet/internal/sessionname"
 )
 
 type semanticPathValidator struct{ calls []string }
@@ -212,13 +215,6 @@ func (p semanticSessionEnvironment) SessionEnvironment(context.Context, *databas
 	return p.values, nil
 }
 
-type semanticSessionNames struct{ id, name string }
-
-func (s *semanticSessionNames) RenameSession(_ context.Context, id, name string) error {
-	s.id, s.name = id, name
-	return nil
-}
-
 type semanticTaskLinker struct{ task *database.ProjectTask }
 
 func (l semanticTaskLinker) LinkSession(context.Context, LinkSessionTaskCommand) (*LinkSessionTaskResult, error) {
@@ -244,12 +240,11 @@ func TestSessionServiceCreateOwnsProviderEnvironmentNamingAndTaskNotification(t 
 	task := &database.ProjectTask{ID: 9, ProjectID: 7, Title: "Integrate the client", Description: "full integration"}
 	store := &semanticSessionStore{project: project, task: task}
 	manager := &semanticSessionManager{}
-	names := &semanticSessionNames{}
 	notifier := &semanticTaskNotifier{}
 	effects := &phase3SessionEffects{}
 	service := NewSessionService(store, manager, semanticSyncer{}, semanticTaskLinker{task: task}, nil, nil, nil, effects, SessionCreationCollaborators{
 		Environment: semanticSessionEnvironment{values: map[string]string{"ANTHROPIC_API_KEY": "runtime-secret"}},
-		Names:       names, Tasks: notifier, Now: func() time.Time { return time.Date(2026, 7, 9, 14, 5, 6, 0, time.UTC) },
+		Tasks:       notifier, Now: func() time.Time { return time.Date(2026, 7, 9, 14, 5, 6, 0, time.UTC) },
 	})
 
 	taskID := task.ID
@@ -273,8 +268,46 @@ func TestSessionServiceCreateOwnsProviderEnvironmentNamingAndTaskNotification(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.Name != "OpenPoet (14:05:06)" || names.id != created.ID || names.name != created.Name {
-		t.Fatalf("automatic name not persisted: session=%+v names=%+v", created, names)
+	if created.Name != "OpenPoet · 09/07 14:05" || startedAs(manager) != (sessionname.Name{Text: created.Name, Source: sessionname.SourceClock}) {
+		t.Fatalf("automatic name not handed to the manager: session=%+v name=%+v", created, startedAs(manager))
+	}
+}
+
+// startedAs is the name the manager was told to write with the session's row.
+func startedAs(manager *semanticSessionManager) sessionname.Name {
+	return sessionname.Decode(manager.environment[runtime.RequestNameEnv]).Shown
+}
+
+func TestSessionServiceCreateNamesTheSessionBeforeItStarts(t *testing.T) {
+	task := &database.ProjectTask{ID: 9, ProjectID: 7, Title: "Fix login"}
+	for _, tc := range []struct {
+		what, backend string
+		command       CreateSessionCommand
+		actor         Actor
+		want          sessionname.Name
+	}{
+		{"request", "claude_code", CreateSessionCommand{CustomPrompt: "Study the login"}, phase3Actor.Actor, sessionname.Name{Text: "Study the login", Source: sessionname.SourceRequest}},
+		{"standard request", "claude_code", CreateSessionCommand{TaskID: &task.ID, AutoStartTaskPrompt: true}, phase3Actor.Actor, sessionname.Name{Text: "Fix login", Source: sessionname.SourceRequest}},
+		{"secret in the request", "claude_code", CreateSessionCommand{CustomPrompt: "use password=" + strings.Repeat("x", 12)}, phase3Actor.Actor, sessionname.Name{Text: "use [REDACTED]", Source: sessionname.SourceRequest}},
+		{"named by a client", "claude_code", CreateSessionCommand{Name: " Login ", CustomPrompt: "Study"}, Actor{Type: "automation_client", ID: "c"}, sessionname.Name{Text: "Login", Source: sessionname.SourceExternal}},
+		{"named by a parent session", "claude_code", CreateSessionCommand{Name: "Login"}, Actor{Type: "session", ID: "s"}, sessionname.Name{Text: "Login", Source: sessionname.SourceSession}},
+		{"codex", "codex", CreateSessionCommand{CustomPrompt: "Study the login"}, phase3Actor.Actor, sessionname.Name{Text: "OpenPoet (14:05:06)", Source: sessionname.SourceEarlier}},
+		{"codex on a task", "codex", CreateSessionCommand{TaskID: &task.ID, AutoStartTaskPrompt: true}, phase3Actor.Actor, sessionname.Name{Text: "Task: Fix login", Source: sessionname.SourceEarlier}},
+	} {
+		manager := &semanticSessionManager{}
+		service := NewSessionService(
+			&semanticSessionStore{project: &database.Project{ID: 7, Name: "OpenPoet", Type: "local", Backend: tc.backend}, task: task},
+			manager, semanticSyncer{}, semanticTaskLinker{task: task}, nil, nil, nil, nil, SessionCreationCollaborators{
+				Now: func() time.Time { return time.Date(2026, 7, 9, 14, 5, 6, 0, time.UTC) },
+			})
+		tc.command.ProjectID, tc.command.Authorization = 7, phase3Actor
+		tc.command.Authorization.Actor = tc.actor
+		if _, err := service.Create(context.Background(), tc.command); err != nil {
+			t.Fatalf("%s: %v", tc.what, err)
+		}
+		if got := startedAs(manager); got != tc.want {
+			t.Errorf("%s: started as %+v, want %+v", tc.what, got, tc.want)
+		}
 	}
 }
 

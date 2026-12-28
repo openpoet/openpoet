@@ -36,7 +36,6 @@ func configureSessionPlatformFixture(t *testing.T, api *API, db *database.DB, ma
 		db, manager, nil, api.taskService, nil, nil, nil, nil,
 		application.SessionCreationCollaborators{
 			Environment:  sessionFixtureEnvironment{binary: binary},
-			Names:        platformSessionNameStore{db: db},
 			Input:        platformSessionInputSubmitter{api: api},
 			InitialInput: platformSessionInitialPromptSubmitter{api: api},
 			Settings:     platformSessionRuntimeSettings{api: api},

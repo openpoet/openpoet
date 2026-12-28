@@ -17,6 +17,7 @@ import (
 	runtime "openpoet/internal/session"
 	"openpoet/internal/sessioninput"
 	"openpoet/internal/sessionmeta"
+	"openpoet/internal/sessionname"
 )
 
 const (
@@ -85,10 +86,6 @@ type SessionEnvironmentProvider interface {
 	SessionEnvironment(context.Context, *database.Project) (map[string]string, error)
 }
 
-type SessionNameStore interface {
-	RenameSession(context.Context, string, string) error
-}
-
 type SessionTaskNotifier interface {
 	NotifyTaskLoaded(context.Context, string, *database.ProjectTask) error
 }
@@ -126,7 +123,6 @@ type SessionSignalPort interface {
 
 type SessionCreationCollaborators struct {
 	Environment  SessionEnvironmentProvider
-	Names        SessionNameStore
 	Tasks        SessionTaskNotifier
 	Input        SessionInputSubmitter
 	InitialInput SessionInitialPromptSubmitter
@@ -230,6 +226,9 @@ type CreateSessionCommand struct {
 	AutoStartTaskPrompt        bool
 	PlanningMode               bool
 	CustomPrompt               string
+	// Name is an optional name the caller gives the session. It counts as a
+	// rename by the same actor.
+	Name string
 	// WorkspaceID runs the session inside an existing ready workspace lane
 	// (its git worktree becomes the runner cwd and sync target).
 	WorkspaceID string
@@ -390,6 +389,12 @@ func (s *SessionService) Create(ctx context.Context, command CreateSessionComman
 	if err != nil {
 		return nil, err
 	}
+	var chosenName sessionname.Name
+	if strings.TrimSpace(command.Name) != "" {
+		if chosenName, err = chosenSessionName(command.Name, command.Authorization.Actor); err != nil {
+			return nil, err
+		}
+	}
 	if s.creation.Environment != nil {
 		providerEnvironment, providerErr := s.creation.Environment.SessionEnvironment(ctx, project)
 		if providerErr != nil {
@@ -423,6 +428,11 @@ func (s *SessionService) Create(ctx context.Context, command CreateSessionComman
 	if err := s.prepareRuntimeSettings(ctx, project, command.Model, command.Effort, environment); err != nil {
 		return nil, err
 	}
+	name := firstSessionName(project, linkedTask, initialPrompt, s.creation.Now())
+	if chosenName.Text != "" {
+		name.Shown = chosenName
+	}
+	environment[runtime.RequestNameEnv] = name.Encode()
 	var created *database.Session
 	if project.Type == "remote" {
 		if s.decrypt == nil {
@@ -439,6 +449,7 @@ func (s *SessionService) Create(ctx context.Context, command CreateSessionComman
 	// disconnecting) may kill it: every remaining step runs detached from the
 	// caller's cancellation.
 	ctx = context.WithoutCancel(ctx)
+	created.Name = name.Shown.Text
 	if linkedTask != nil {
 		if s.linker == nil {
 			err := validationError("session_task_linker_unavailable", "Session task linker is unavailable")
@@ -457,13 +468,6 @@ func (s *SessionService) Create(ctx context.Context, command CreateSessionComman
 			if err := s.creation.Tasks.NotifyTaskLoaded(ctx, created.ID, linkedTask); err != nil {
 				s.compensateFailedCreate(ctx, created.ID, err)
 				return nil, err
-			}
-		}
-	} else {
-		if s.creation.Names != nil {
-			created.Name = project.Name + " (" + s.creation.Now().Format("15:04:05") + ")"
-			if err := s.creation.Names.RenameSession(ctx, created.ID, created.Name); err != nil {
-				log.Printf("[Sessions] naming session %s failed (session keeps running): %v", created.ID, err)
 			}
 		}
 	}

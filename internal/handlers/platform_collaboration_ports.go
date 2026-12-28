@@ -16,6 +16,7 @@ import (
 	"openpoet/internal/database"
 	"openpoet/internal/llm"
 	"openpoet/internal/notifications"
+	"openpoet/internal/sessionname"
 )
 
 type platformMemoryMirror struct{ api *API }
@@ -986,13 +987,8 @@ func (b platformAIConversationBackend) AcceptSuggestionAtomic(ctx context.Contex
 		if err = tx.GetContext(ctx, &taskTitle, `SELECT title FROM project_tasks WHERE id=?`, *payload.TaskID); err != nil {
 			return application.AISuggestionAcceptance{}, err
 		}
-		sessionRename = "Task: " + taskTitle
-		linkResult, updateErr := tx.ExecContext(ctx, `UPDATE sessions SET task_id=?, name=?, last_activity_at=CURRENT_TIMESTAMP WHERE id=?`, *payload.TaskID, sessionRename, suggestion.SessionID)
-		if updateErr != nil {
-			return application.AISuggestionAcceptance{}, updateErr
-		}
-		if affected, _ := linkResult.RowsAffected(); affected != 1 {
-			return application.AISuggestionAcceptance{}, sql.ErrNoRows
+		if sessionRename, err = linkSessionInTx(ctx, tx, suggestion.SessionID, *payload.TaskID, taskTitle); err != nil {
+			return application.AISuggestionAcceptance{}, err
 		}
 		historyTaskID = *payload.TaskID
 		resultMessage = fmt.Sprintf("Session linked to task %d", *payload.TaskID)
@@ -1013,8 +1009,7 @@ func (b platformAIConversationBackend) AcceptSuggestionAtomic(ctx context.Contex
 		taskBroadcastAction = "created"
 		historyTaskID = taskForBroadcast.ID
 		if suggestion.SessionID != "" {
-			sessionRename = "Task: " + title
-			if _, err = tx.ExecContext(ctx, `UPDATE sessions SET task_id=?, name=?, last_activity_at=CURRENT_TIMESTAMP WHERE id=?`, taskForBroadcast.ID, sessionRename, suggestion.SessionID); err != nil {
+			if sessionRename, err = linkSessionInTx(ctx, tx, suggestion.SessionID, taskForBroadcast.ID, title); err != nil {
 				return application.AISuggestionAcceptance{}, err
 			}
 		}
@@ -1081,8 +1076,7 @@ func (b platformAIConversationBackend) AcceptSuggestionAtomic(ctx context.Contex
 		}
 		taskBroadcastAction = "created"
 		historyTaskID = taskForBroadcast.ID
-		sessionRename = "Task: " + taskForBroadcast.Title
-		if _, err = tx.ExecContext(ctx, `UPDATE sessions SET task_id=?,name=?,last_activity_at=CURRENT_TIMESTAMP WHERE id=?`, taskForBroadcast.ID, sessionRename, suggestion.SessionID); err != nil {
+		if sessionRename, err = linkSessionInTx(ctx, tx, suggestion.SessionID, taskForBroadcast.ID, taskForBroadcast.Title); err != nil {
 			return application.AISuggestionAcceptance{}, err
 		}
 		if oldTaskID.Valid && oldTaskID.Int64 > 0 {
@@ -1150,6 +1144,27 @@ func (b platformAIConversationBackend) AcceptSuggestionAtomic(ctx context.Contex
 	}
 	_ = authorization
 	return application.AISuggestionAcceptance{Status: "accepted", Message: resultMessage}, nil
+}
+
+// linkSessionInTx links a task to a session and returns the session's name
+// afterwards.
+func linkSessionInTx(ctx context.Context, tx *sqlx.Tx, sessionID string, taskID int64, taskTitle string) (string, error) {
+	var current struct {
+		Name    string `db:"name"`
+		Backend string `db:"backend"`
+	}
+	if err := tx.GetContext(ctx, &current, `SELECT name, COALESCE(backend,'') AS backend FROM sessions WHERE id=?`, sessionID); err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET task_id=?, last_activity_at=CURRENT_TIMESTAMP WHERE id=?`, taskID, sessionID); err != nil {
+		return "", err
+	}
+	name, ok := sessionname.AfterLink(current.Backend, taskTitle)
+	if !ok {
+		return current.Name, nil
+	}
+	state, _, err := database.SetSessionNameTx(ctx, tx, sessionID, name)
+	return state.Shown.Text, err
 }
 
 func createAISuggestionTaskInTx(ctx context.Context, tx *sqlx.Tx, projectID int64, title, description, priority string) (*database.ProjectTask, error) {

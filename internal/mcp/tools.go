@@ -809,6 +809,23 @@ func executeToolWithOptions(client *APIClient, name string, args json.RawMessage
 		return fmt.Sprintf("Linked Task [%d]: %s\nStatus: %s | Priority: %s\nProject ID: %d\nDescription: %s",
 			task.ID, task.Title, task.Status, task.Priority, task.ProjectID, task.Description), nil
 
+	case "openpoet_rename_session":
+		if sessionID == "" {
+			return "Not running within a OpenPoet session (no session ID available).", nil
+		}
+		payload, _ := json.Marshal(map[string]string{"name": stringParam(params, "name")})
+		body, err := client.Post(fmt.Sprintf("/api/sessions/%s/name", sessionID), string(payload))
+		if err != nil {
+			return "", err
+		}
+		var renamed struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(body, &renamed) != nil || renamed.Name == "" {
+			return string(body), nil
+		}
+		return fmt.Sprintf("This session is now called %q", renamed.Name), nil
+
 	case "openpoet_get_session_info":
 		if sessionID == "" {
 			return "Not running within a OpenPoet session (no session ID available).", nil

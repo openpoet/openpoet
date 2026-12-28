@@ -86,6 +86,9 @@ Automation API.
   global/project policies in atomic batches.
 - `SessionService`: create/stop/reopen/input/evaluate and image hint, with state
   transitions, explicit env/unsafe flags and post-success effects.
+- `SessionNameService`: session names (rename, release to the automatic name)
+  under one precedence: the person, then the session or an automation client,
+  then the program's title, then the provisional name.
 - `SessionEventWatcherService`: watcher start/stop through a direct adapter,
   without a synthetic HTTP request.
 - `HookResponseService`: permission responses and task notifications; hook

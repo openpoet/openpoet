@@ -142,16 +142,6 @@ func openAIClaudeEnvironment(baseURL, model, smallModel string, remote bool) map
 	return env
 }
 
-type platformSessionNameStore struct{ db *database.DB }
-
-func (s platformSessionNameStore) RenameSession(ctx context.Context, id, name string) error {
-	if s.db == nil {
-		return errors.New("session name store unavailable")
-	}
-	_, err := s.db.ExecContext(ctx, "UPDATE sessions SET name = ? WHERE id = ?", name, id)
-	return err
-}
-
 type platformSessionTaskNotifier struct{ hook *HookHandler }
 
 func (n platformSessionTaskNotifier) NotifyTaskLoaded(_ context.Context, sessionID string, task *database.ProjectTask) error {

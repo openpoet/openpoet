@@ -53,8 +53,9 @@ const (
 	// decisions.create/update/cancel/next/open/snooze/answer/complement
 	// (mutations): +11 capabilities, +8 mutations, +3 reads.
 	// sessions.escalate_prompt (mutation): +1 capability, +1 mutation.
-	expectedPlatformCapabilities = 214
-	expectedPlatformMutations    = 143
+	// sessions.rename (mutation): +1 capability, +1 mutation.
+	expectedPlatformCapabilities = 215
+	expectedPlatformMutations    = 144
 	expectedPlatformReads        = 71
 )
 
@@ -137,7 +138,6 @@ func (a *API) ConfigurePlatformServices(services PlatformServices) error {
 		services.HookHandler, services.HookHandler, a.DecryptFunc(), effects,
 		application.SessionCreationCollaborators{
 			Environment:     platformSessionEnvironmentProvider{handler: services.AIHandler},
-			Names:           platformSessionNameStore{db: services.DB},
 			Tasks:           platformSessionTaskNotifier{hook: services.HookHandler},
 			Input:           platformSessionInputSubmitter{api: a},
 			InitialInput:    platformSessionInitialPromptSubmitter{api: a, questions: questions},
@@ -148,6 +148,18 @@ func (a *API) ConfigurePlatformServices(services PlatformServices) error {
 			RuntimeSettings: runtimeSettings,
 		},
 	)
+	sessionNames := application.NewSessionNameService(services.DB, a)
+	services.StructuredView.SetTitleRecorder(sessionNames.ObserveTitle, sessionNames.AwaitsTitle)
+	services.HookHandler.OnSessionRequest = func(sessionID, request string) {
+		go func() {
+			if err := sessionNames.ObserveRequest(context.Background(), sessionID, request); err != nil {
+				log.Printf("[Sessions] naming session %s after its request failed: %v", sessionID, err)
+			}
+			if sessionNames.AwaitsTitle(context.Background(), sessionID) {
+				services.StructuredView.WatchForTitle(sessionID)
+			}
+		}()
+	}
 	sessionQuestions := application.NewSessionQuestionService(services.DB, questions, effects)
 	sessionQuestions.SetInputRecorder(services.HookHandler)
 	sessionQuestions.SetEscalator(decisionPromptEscalator{api: a})
@@ -155,6 +167,7 @@ func (a *API) ConfigurePlatformServices(services PlatformServices) error {
 	execution := automation.ExecutionPlatformServices{
 		Sessions:           sessionService,
 		SessionQuestions:   sessionQuestions,
+		SessionNames:       sessionNames,
 		SessionWatchers:    application.NewSessionEventWatcherService(services.DB, NewSessionEventWatcherAdapter(services.StructuredView), effects),
 		SessionSuggestions: application.NewSessionTaskSuggestionService(services.DB, services.SessionManager, platformSessionSuggestionProvider{handler: services.AIHandler}, effects),
 		FileMutations:      application.NewFileMutationService(services.DB, services.FileHandler, effects),

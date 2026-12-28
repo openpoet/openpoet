@@ -34,6 +34,7 @@ var (
 type ExecutionPlatformServices struct {
 	Sessions           *application.SessionService
 	SessionQuestions   *application.SessionQuestionService // optional: sessions.answer_prompt and awaiting_input
+	SessionNames       *application.SessionNameService
 	SessionWatchers    *application.SessionEventWatcherService
 	SessionSuggestions *application.SessionTaskSuggestionService
 	FileMutations      *application.FileMutationService
@@ -81,7 +82,7 @@ func RegisterExecutionPlatformCapabilities(registry *PlatformCapabilityRegistry,
 		definitions []PlatformCapabilityDefinition
 		executor    PlatformDomainExecutor
 	}{
-		{sessionPlatformDefinitions(), &sessionPlatformExecutor{service: services.Sessions, questions: services.SessionQuestions, queries: services.SessionQueries, runtime: services.SessionRuntime, messages: services.SessionMessages, links: services.Links}},
+		{sessionPlatformDefinitions(), &sessionPlatformExecutor{service: services.Sessions, questions: services.SessionQuestions, names: services.SessionNames, queries: services.SessionQueries, runtime: services.SessionRuntime, messages: services.SessionMessages, links: services.Links}},
 		{sessionWatcherPlatformDefinitions(), &sessionWatcherPlatformExecutor{service: services.SessionWatchers, statuses: services.SessionEvents}},
 		{sessionSuggestionPlatformDefinitions(), &sessionSuggestionPlatformExecutor{service: services.SessionSuggestions}},
 		{fileExecutionPlatformDefinitions(), &fileExecutionPlatformExecutor{service: services.FileMutations, reader: services.Files}},

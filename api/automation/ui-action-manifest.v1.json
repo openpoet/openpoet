@@ -52,6 +52,7 @@
     {"route":"/api/sessions/{id}/model","method":"POST","capability":"sessions.set_model","domain":"sessions","risk":"R2","scopes":["sessions:write"],"application_service":"SessionService","ui_binding":"shared_application_service","status":"implemented"},
     {"route":"/api/sessions/{id}/effort","method":"POST","capability":"sessions.set_effort","domain":"sessions","risk":"R2","scopes":["sessions:write"],"application_service":"SessionService","ui_binding":"shared_application_service","status":"implemented"},
     {"route":"/api/sessions/{id}/permission-mode","method":"POST","capability":"sessions.set_permission_mode","domain":"sessions","risk":"R2","scopes":["sessions:write"],"application_service":"SessionService","ui_binding":"shared_application_service","status":"implemented"},
+    {"route":"/api/sessions/{id}/name","method":"POST","capability":"sessions.rename","domain":"sessions","risk":"R2","scopes":["sessions:write"],"application_service":"SessionNameService","ui_binding":"shared_application_service","status":"implemented"},
     {"route":"/api/sessions/{id}/link-task","method":"POST","capability":"tasks.link_session","domain":"task_links","risk":"R2","scopes":["tasks:write","sessions:write"],"application_service":"ProjectTaskService","ui_binding":"shared_application_service","status":"implemented"},
     {"route":"/api/sessions/{id}/unlink-task","method":"POST","capability":"tasks.unlink_session","domain":"task_links","risk":"R2","scopes":["tasks:write","sessions:write"],"application_service":"ProjectTaskService","ui_binding":"shared_application_service","status":"implemented"},
     {"route":"/api/sessions/{id}/evaluate","method":"POST","capability":"sessions.evaluate","domain":"sessions","risk":"R2","scopes":["sessions:write","tasks:write"],"application_service":"SessionService","ui_binding":"shared_application_service","status":"implemented"},
@@ -197,14 +198,14 @@
     "app.openTerminal", "app.refreshComposeStatus", "app.showAIConfigModal", "app.showAISkillCreator",
     "app.showAgentModal", "app.showComposeFile", "app.showComposeLogs", "app.showComposeModal",
     "app.showMCPModal", "app.showManageTagsModal", "app.showPairForm", "app.showProjectCustomToolModal",
-    "app.showBrowserProfileModal", "app.showProjectDetail", "app.showProjectMCPServerModal", "app.showProjectSkillModal",
+    "app.showBrowserProfileModal", "app.showProjectDetail", "app.showProjectMCPServerModal", "app.showProjectSkillModal", "app.showRenameSessionModal",
     "app.showScaffoldProjectModal", "app.showSharesModal", "app.showSkillModal", "app.showSkillVersions",
     "app.showTaskModal", "app.showToast", "app.switchSkillEditorTab", "app.toggleDoneSection",
     "app.toggleProjectGroup", "app.toggleProjectToolPolicy", "app.toggleTPContext", "app.toggleTaskCollapse",
     "app.tpProjectSelectAll", "app.tpSelectAll", "app.viewTaskDetail", "theme.applyTheme"
   ],
   "business_event_actions": [
-    "element#btn-mark-all-read","element#btn-stop-session","element#btn-upload-file","element#hook-ask-user-chat","element#hook-ask-user-submit","element#hook-permission-allow","element#hook-permission-allow-always","element#hook-permission-deny","element#hook-plan-submit","element#hook-task-loaded-add-prompt","element#hook-task-loaded-plan","element#hook-task-loaded-send-extra","element#hook-task-loaded-start","element#image-paste-add-btn","element#image-paste-send","element#link-task-submit","element#task-menu-link","element#task-menu-new","element#task-menu-unlink","element#update-btn"
+    "element#rename-session-form", "element#rename-session-release", "element#btn-mark-all-read","element#btn-stop-session","element#btn-upload-file","element#hook-ask-user-chat","element#hook-ask-user-submit","element#hook-permission-allow","element#hook-permission-allow-always","element#hook-permission-deny","element#hook-plan-submit","element#hook-task-loaded-add-prompt","element#hook-task-loaded-plan","element#hook-task-loaded-send-extra","element#hook-task-loaded-start","element#image-paste-add-btn","element#image-paste-send","element#link-task-submit","element#task-menu-link","element#task-menu-new","element#task-menu-unlink","element#update-btn"
   ],
   "presentation_event_actions": [
     "element#btn-add-project", "element#btn-back-projects", "element#btn-back-sessions",

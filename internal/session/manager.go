@@ -227,7 +227,8 @@ func (m *Manager) StartSession(ctx context.Context, project *database.Project, e
 	}
 	applyResolvedSettings(session, backend.Type(), settings)
 
-	if err := m.db.CreateSession(ctx, session); err != nil {
+	name := takeNameRequest(envVars)
+	if err := m.db.CreateNamedSession(ctx, session, name); err != nil {
 		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
 
@@ -253,6 +254,7 @@ func (m *Manager) StartSession(ctx context.Context, project *database.Project, e
 		cfg.AppendSystemPrompt = prompt
 		delete(envVars, "OPENPOET_APPEND_SYSTEM_PROMPT")
 	}
+	m.askForName(ctx, project, name, cfg)
 	if v, ok := envVars["OPENPOET_DANGEROUSLY_SKIP_PERMISSIONS"]; ok && v == "true" {
 		cfg.DangerouslySkipPermissions = true
 		m.db.UpdateSessionSkipPermissions(ctx, sessionID, true)
@@ -1877,23 +1879,10 @@ func (m *Manager) buildMCPConfigJSON(ctx context.Context, project *database.Proj
 	// If the project has no explicit policy, the global session policy is inherited.
 	shouldInjectOpenPoet := false
 	if m.serverAddr != "" {
-		globalPolicy := mcp.ToolPolicy{Mode: "deny_all"}
-		globalPolicyStr, _ := m.db.GetSetting(ctx, "mcp_tool_policy_session")
-		if globalPolicyStr != "" {
-			globalPolicy = mcp.ParsePolicy(globalPolicyStr)
-		}
-		effectivePolicy := mcp.ResolveProjectPolicy(globalPolicy, project.ToolPolicy)
-		// If the project has shares configured, auto-allow the share tools in the policy.
-		shares, sharesErr := m.db.ListProjectShares(ctx, project.ID)
-		if sharesErr == nil && len(shares) > 0 {
-			effectivePolicy = effectivePolicy.AllowTools(mcp.ShareToolNames)
-		}
-		// The decision tools are always allowed, so every session gets the
-		// OpenPoet MCP server to put its questions in the decision queue.
-		effectivePolicy = effectivePolicy.WithSessionDefaults()
+		effectivePolicy := m.sessionToolPolicy(ctx, project)
 		shouldInjectOpenPoet = effectivePolicy.HasTools(mcp.AllTools())
-		log.Printf("[MCP inject] project=%d globalPolicy=%q projectPolicy=%q effectiveMode=%s shares=%d inject=%v",
-			project.ID, globalPolicyStr, project.ToolPolicy, effectivePolicy.Mode, len(shares), shouldInjectOpenPoet)
+		log.Printf("[MCP inject] project=%d projectPolicy=%q effectiveMode=%s inject=%v",
+			project.ID, project.ToolPolicy, effectivePolicy.Mode, shouldInjectOpenPoet)
 	}
 
 	if shouldInjectOpenPoet && m.execPath != "" {
@@ -2021,7 +2010,8 @@ func (m *Manager) StartRemoteSession(ctx context.Context, project *database.Proj
 	}
 	applyResolvedSettings(session, backend.Type(), settings)
 
-	if err := m.db.CreateSession(ctx, session); err != nil {
+	name := takeNameRequest(envVars)
+	if err := m.db.CreateNamedSession(ctx, session, name); err != nil {
 		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
 
@@ -2043,6 +2033,7 @@ func (m *Manager) StartRemoteSession(ctx context.Context, project *database.Proj
 		cfg.AppendSystemPrompt = prompt
 		delete(envVars, "OPENPOET_APPEND_SYSTEM_PROMPT")
 	}
+	m.askForName(ctx, project, name, cfg)
 	if v, ok := envVars["OPENPOET_DANGEROUSLY_SKIP_PERMISSIONS"]; ok && v == "true" {
 		cfg.DangerouslySkipPermissions = true
 		delete(envVars, "OPENPOET_DANGEROUSLY_SKIP_PERMISSIONS")

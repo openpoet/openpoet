@@ -25,6 +25,7 @@ import (
 	"openpoet/internal/mcp"
 	"openpoet/internal/sessioninput"
 	"openpoet/internal/sessionmeta"
+	"openpoet/internal/sessionname"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -3223,10 +3224,11 @@ func (h *AIHandler) executeTool(ctx context.Context, name string, input map[stri
 			return "", err
 		}
 		newName := sess.Name
-		if strings.HasPrefix(newName, "Task: ") {
-			newName = "Session " + sessionID[:8]
+		if name, ok := sessionname.AfterUnlink(sess.Backend, sessionID, sess.Name); ok {
+			if state, _, err := h.api.db.SetSessionName(ctx, sessionID, name); err == nil {
+				newName = state.Shown.Text
+			}
 		}
-		h.api.db.ExecContext(ctx, "UPDATE sessions SET name = ? WHERE id = ?", newName, sessionID)
 		h.api.hub.BroadcastStateUpdate("session", map[string]interface{}{"action": "renamed", "session_id": sessionID, "name": newName})
 		h.api.recordTaskHistory(ctx, task.ID, task.ProjectID, "session_unlinked", map[string]interface{}{"session_id": sessionID, "session_name": sess.Name}, "user", sessionID)
 		return fmt.Sprintf("Session %s unlinked from task #%d.", sessionID, task.ID), nil
@@ -4938,11 +4940,15 @@ func (h *AIHandler) linkSessionTaskForTool(ctx context.Context, sess *database.S
 		h.api.hub.BroadcastStateUpdate("task", map[string]interface{}{"action": "created", "project_id": sess.ProjectID, "task": task})
 	}
 
-	newName := "Task: " + task.Title
 	if err := h.api.db.LinkSessionToTask(ctx, sess.ID, task.ID); err != nil {
 		return nil, err
 	}
-	h.api.db.ExecContext(ctx, "UPDATE sessions SET name = ? WHERE id = ?", newName, sess.ID)
+	newName := sess.Name
+	if name, ok := sessionname.AfterLink(sess.Backend, task.Title); ok {
+		if state, _, err := h.api.db.SetSessionName(ctx, sess.ID, name); err == nil {
+			newName = state.Shown.Text
+		}
+	}
 	h.api.hub.BroadcastStateUpdate("session", map[string]interface{}{"action": "renamed", "session_id": sess.ID, "name": newName})
 	h.api.recordTaskHistory(ctx, task.ID, task.ProjectID, "session_linked", map[string]interface{}{"session_id": sess.ID, "session_name": newName}, "user", sess.ID)
 	h.api.recordTaskHistory(ctx, task.ID, task.ProjectID, "task_assigned", map[string]interface{}{"session_id": sess.ID, "session_name": newName}, "system", sess.ID)

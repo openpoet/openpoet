@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"openpoet/internal/database"
+	"openpoet/internal/sessionname"
 )
 
 const (
@@ -966,9 +967,14 @@ func (s *ProjectTaskService) LinkSession(ctx context.Context, command LinkSessio
 			mutation.history = append(mutation.history, history)
 		}
 
-		newName := "Task: " + linked.Title
-		if err := tx.LinkSession(ctx, command.SessionID, linked.ID, newName); err != nil {
+		if err := tx.LinkSession(ctx, command.SessionID, linked.ID); err != nil {
 			return err
+		}
+		newName := session.Name
+		if name, ok := sessionname.AfterLink(session.Backend, linked.Title); ok {
+			if newName, err = tx.SetSessionName(ctx, command.SessionID, name); err != nil {
+				return err
+			}
 		}
 		if existing != nil {
 			history, err := createHistory(ctx, tx, existing.ID, existing.ProjectID, "session_unlinked",
@@ -1051,16 +1057,14 @@ func (s *ProjectTaskService) UnlinkSession(ctx context.Context, sessionID string
 		if task == nil {
 			return conflictError("session_has_no_task", "Session has no linked task")
 		}
-		name := session.Name
-		if strings.HasPrefix(name, "Task: ") {
-			prefix := sessionID
-			if len(prefix) > 8 {
-				prefix = prefix[:8]
-			}
-			name = "Session " + prefix
-		}
-		if err := tx.UnlinkSession(ctx, sessionID, name); err != nil {
+		if err := tx.UnlinkSession(ctx, sessionID); err != nil {
 			return err
+		}
+		name := session.Name
+		if proposed, ok := sessionname.AfterUnlink(session.Backend, sessionID, session.Name); ok {
+			if name, err = tx.SetSessionName(ctx, sessionID, proposed); err != nil {
+				return err
+			}
 		}
 		history, err := createHistory(ctx, tx, task.ID, task.ProjectID, "session_unlinked",
 			map[string]any{"session_id": sessionID, "session_name": session.Name}, actor, sessionID)

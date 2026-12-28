@@ -153,6 +153,7 @@ var migrations = []Migration{
 	{Version: 132, Description: "Bound canceled exchanges across versions and clients", Up: migrateV132},
 	{Version: 133, Description: "Retire scoped versions on the last matching revocation", Up: migrateV133},
 	{Version: 134, Description: "Use SQLite 3.37 compatible project and replay triggers", Up: migrateV134},
+	{Version: 136, Description: "Name every session and record where the name came from", Up: migrateV136},
 }
 
 // RunMigrations applies all pending migrations to the database.

@@ -958,6 +958,8 @@ func main() {
 		r.Post("/sessions/{id}/model", api.SetSessionModel)
 		r.Post("/sessions/{id}/effort", api.SetSessionEffort)
 		r.Post("/sessions/{id}/permission-mode", api.SetSessionPermissionMode)
+		r.Get("/sessions/{id}/name", api.GetSessionName)
+		r.Post("/sessions/{id}/name", api.RenameSession)
 		r.Get("/sessions/{id}/tools", api.GetResolvedSessionTools)
 
 		// Session-Task integration

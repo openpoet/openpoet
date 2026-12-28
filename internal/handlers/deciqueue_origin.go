@@ -19,11 +19,37 @@ import (
 // "<project> (15:36:51)", the clock time it was created.
 var defaultSessionName = regexp.MustCompile(`^.* \((\d{2}):(\d{2}):(\d{2})\)$`)
 
+// clockSessionName is the same for a session named by package sessionname:
+// "<project> · 24/12 15:15".
+var clockSessionName = regexp.MustCompile(`^.* · (\d{2})/(\d{2}) (\d{2}):(\d{2})$`)
+
+// clockNameTime reads the day and time in such a name. The year is the last
+// one in which that moment came before the card was made.
+func clockNameTime(name string, cardMade time.Time) (time.Time, bool) {
+	m := clockSessionName.FindStringSubmatch(strings.TrimSpace(name))
+	if m == nil || cardMade.IsZero() {
+		return time.Time{}, false
+	}
+	day, _ := strconv.Atoi(m[1])
+	month, _ := strconv.Atoi(m[2])
+	h, _ := strconv.Atoi(m[3])
+	mi, _ := strconv.Atoi(m[4])
+	made := cardMade.In(time.Local)
+	at := time.Date(made.Year(), time.Month(month), day, h, mi, 0, 0, time.Local)
+	if at.After(made) {
+		at = at.AddDate(-1, 0, 0)
+	}
+	return at, true
+}
+
 // sessionStarted is when a session began. start_time moves each time the
 // session is resumed (a restart resumes them all), so for a session nobody
 // named it is the clock time in its name, on the last day that time came
 // before the card was made.
 func sessionStarted(name string, start, cardMade time.Time) time.Time {
+	if at, ok := clockNameTime(name, cardMade); ok {
+		return at
+	}
 	m := defaultSessionName.FindStringSubmatch(strings.TrimSpace(name))
 	if m == nil || cardMade.IsZero() {
 		return start
@@ -144,7 +170,7 @@ func sessionTitle(name string, start time.Time, task string) string {
 	if task != "" && (name == "Task: "+task || name == task) {
 		return ""
 	}
-	if name == "" || defaultSessionName.MatchString(name) {
+	if name == "" || defaultSessionName.MatchString(name) || clockSessionName.MatchString(name) {
 		if start.IsZero() {
 			return ""
 		}

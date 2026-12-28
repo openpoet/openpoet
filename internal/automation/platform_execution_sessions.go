@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -12,6 +13,7 @@ import (
 	"openpoet/internal/database"
 	"openpoet/internal/sessioninput"
 	"openpoet/internal/sessionmeta"
+	"openpoet/internal/sessionname"
 	"openpoet/internal/sessionprompt"
 )
 
@@ -329,6 +331,8 @@ func sessionPlatformDefinitions() []PlatformCapabilityDefinition {
 		withPayloadSchema(executionWriteCapability("sessions.set_effort", "sessions", "sessions:write"), session, sessionEffortPayload{}, `{"effort":"high"}`, sessionSetEffortNotes),
 		withPayloadSchema(executionWriteCapability("sessions.set_permission_mode", "sessions", "sessions:write"), session, sessionPermissionModePayload{},
 			`{"mode":"acceptEdits"}`, sessionSetPermissionModeNotes),
+		withPayloadSchema(executionWriteCapability("sessions.rename", "sessions", "sessions:write"), session, sessionRenamePayload{},
+			`{"name":"Login fix (client A)"}`, sessionRenameNotes),
 		withPayloadSchema(executionWriteCapability("sessions.evaluate", "sessions", "sessions:write", "tasks:write"), session, nil, "", ""),
 		withPayloadSchema(executionPayloadLimit(platformMutation(executionReadCapability("sessions.image_prompt_hint", "sessions", "sessions:write")), 20<<10), session, sessionImageHintPayload{},
 			`{"image_count":1,"user_prompt":"Describe this photo"}`,
@@ -339,6 +343,7 @@ func sessionPlatformDefinitions() []PlatformCapabilityDefinition {
 type sessionPlatformExecutor struct {
 	service   *application.SessionService
 	questions *application.SessionQuestionService
+	names     *application.SessionNameService
 	queries   SessionOperationalReadPort
 	runtime   SessionRuntimeReadPort
 	// messages backs sessions.messages (optional).
@@ -361,6 +366,7 @@ type sessionCreatePayload struct {
 	AutoStartTaskPrompt        *bool             `json:"auto_start_task_prompt,omitempty" doc:"legacy, ignored: automation sessions always start their prompt"`
 	PlanningMode               bool              `json:"planning_mode,omitempty" doc:"ask the agent to plan the linked task before changing anything (not with custom_prompt)"`
 	CustomPrompt               string            `json:"custom_prompt,omitempty" doc:"initial prompt instead of the task prompt (at most 16 KiB)"`
+	Name                       string            `json:"name,omitempty" doc:"name of the session in OpenPoet's lists (at most 120 characters; default: OpenPoet names it, see sessions.rename)"`
 	WorkspaceID                string            `json:"workspace_id,omitempty" doc:"run in this workspace lane instead of the project's main path"`
 	// Backend, when set, must name a known backend; the session runs with it
 	// even when it differs from the project's backend (Phase 7.3 heterogeneous
@@ -415,6 +421,10 @@ type sessionEffortPayload struct {
 
 type sessionPermissionModePayload struct {
 	Mode string `json:"mode" doc:"auto, acceptEdits, default (shown as manual) or plan; bypassPermissions and dontAsk are refused"`
+}
+
+type sessionRenamePayload struct {
+	Name string `json:"name" doc:"what the session is called in OpenPoet's lists, at most 120 characters"`
 }
 
 type sessionImageHintPayload struct {
@@ -476,6 +486,10 @@ const sessionSetPermissionModeNotes = "Switches a running Claude Code session's 
 	"in the event outbox (platform.session.permission_mode_recorded, also written for no-ops and for failed attempts that pressed keys; platform.session.permission_mode_changed signals an actual change) and in the linked task's history (session_permission_mode_changed). " +
 	"Refused with session_awaiting_input while a question is open (answer it first); session_setting_unsupported when the target is not offered by the session's cycle (e.g. auto mode unavailable; the error names the mode it ended in) or the backend is not claude_code; " +
 	"permission_mode_unconfirmed when no indicator repainted (re-read sessions.get permission_mode). Already in the mode returns changed false with no key pressed. The current mode is permission_mode in sessions.get."
+
+const sessionRenameNotes = "Names a session, running or ended. The person's own name always wins and locks: then this is refused with session_name_locked and the name must be left as it is. " +
+	"Between automation clients and the session itself (it can call openpoet_rename_session) the latest name wins, and either one wins over the title the agent's program gives the conversation and over OpenPoet's provisional name. " +
+	"Linking the session to another task does not change a chosen name. The result carries name, source, locked, automatic_name and changed (false when it already had that name)."
 
 const sessionSetModelNotes = "Switches a running session's model to an explicit one. claude_code accepts best, opus, sonnet, haiku, opusplan, fable, or a claude-* model id (e.g. claude-opus-5-5), each optionally suffixed [1m]; " +
 	"Claude Code with OpenAI OAuth needs an OpenAI model id; codex accepts only models from its own catalog; other backends cannot change model in a live session (session_setting_unsupported). " +
@@ -727,6 +741,7 @@ func (e *sessionPlatformExecutor) Validate(_ context.Context, input PlatformExec
 				AutoStartTaskPrompt: true,
 				PlanningMode:        payload.PlanningMode,
 				CustomPrompt:        payload.CustomPrompt,
+				Name:                payload.Name,
 				WorkspaceID:         payload.WorkspaceID,
 				Isolation:           payload.Isolation,
 				Backend:             payload.Backend,
@@ -1031,6 +1046,32 @@ func (e *sessionPlatformExecutor) Validate(_ context.Context, input PlatformExec
 				"session_id": sessionID, "from": result.From, "to": result.To, "changed": result.Changed,
 				"presses": result.Presses, "session": e.view(ctx, *result.Session),
 			}, nil
+		}}, nil
+	case "sessions.rename":
+		sessionID, err := executionStringID(target, "session id")
+		if err != nil {
+			return nil, err
+		}
+		var payload sessionRenamePayload
+		if err := decodeExecutionPayload(input.Payload, &payload); err != nil {
+			return nil, err
+		}
+		payload.Name = strings.TrimSpace(payload.Name)
+		if payload.Name == "" || utf8.RuneCountInString(payload.Name) > sessionname.MaxLength {
+			return nil, missingPayloadField("name", fmt.Sprintf("the session name, 1 to %d characters", sessionname.MaxLength))
+		}
+		return &executionValidatedCommand{preview: executionPreview(input.Handler, map[string]any{"session_id": sessionID}), execute: func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
+			if e.names == nil || e.queries == nil {
+				return nil, platformFailure("platform_service_unavailable", "session names are unavailable", false)
+			}
+			item, err := e.queries.GetSession(ctx, sessionID)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			if err != nil || item == nil || !input.ProjectScope.Allows(item.ProjectID) {
+				return nil, platformFailure("session_not_found", "session not found", false)
+			}
+			return e.names.Rename(ctx, application.RenameSessionCommand{SessionID: sessionID, Name: payload.Name, Authorization: authorization})
 		}}, nil
 	case "sessions.evaluate":
 		return e.sessionWithoutPayload(input, target, func(ctx context.Context, sessionID string, authorization application.ActionAuthorization) (any, error) {

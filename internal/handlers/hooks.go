@@ -118,6 +118,10 @@ type HookHandler struct {
 	// ends asking the person something without a card. It must not block.
 	OnTurnBoundary func(sessionID, eventName string, hookEvent map[string]interface{})
 
+	// OnSessionRequest is told each request the agent of a session accepted,
+	// with its text. It must not block.
+	OnSessionRequest func(sessionID, request string)
+
 	// OnAttention reports a question parked here for a backend whose terminal
 	// never paints it (Codex app-server), where the PTY attention sentinel
 	// cannot see it. Wired to the conflict radar (session.awaiting_input).
@@ -1631,6 +1635,9 @@ func (h *HookHandler) observeSessionInput(sessionID, eventName string, hookEvent
 		return
 	}
 	h.inputs.Observe(sessionID, prompt, hasText)
+	if hasText && h.OnSessionRequest != nil {
+		h.OnSessionRequest(sessionID, prompt)
+	}
 }
 
 // ExpectSessionInput announces input about to be typed into a session, so the

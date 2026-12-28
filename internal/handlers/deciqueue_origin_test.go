@@ -150,6 +150,7 @@ func TestSessionTitle(t *testing.T) {
 	for _, c := range []struct{ name, task, want string }{
 		{"OpenPoet (15:36:51)", "", "Sessão de 12/12, 15:36"},
 		{"", "", "Sessão de 12/12, 15:36"},
+		{"OpenPoet · 12/12 15:36", "", "Sessão de 12/12, 15:36"},
 		{"Task: Login", "Login", ""},
 		{"Revisão do contrato", "", "Revisão do contrato"},
 		{"Revisão do contrato", "Login", "Revisão do contrato"},
@@ -157,6 +158,9 @@ func TestSessionTitle(t *testing.T) {
 		if got := sessionTitle(c.name, start, c.task); got != c.want {
 			t.Errorf("sessionTitle(%q, %q) = %q, want %q", c.name, c.task, got, c.want)
 		}
+	}
+	if got := sessionStarted("Loja · 31/12 22:14", start, time.Date(2027, 1, 2, 9, 0, 0, 0, time.Local)); !got.Equal(time.Date(2026, 12, 31, 22, 14, 0, 0, time.Local)) {
+		t.Errorf("sessionStarted (last year) = %v", got)
 	}
 	// A resumed session's start_time is the restart; the name keeps when it began.
 	restart := time.Date(2026, 12, 13, 13, 12, 0, 0, time.Local)

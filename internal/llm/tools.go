@@ -1061,6 +1061,19 @@ func AllToolDefs() []ToolDef {
 			Context: ToolContextSession,
 		},
 		{
+			Name: "rename_session",
+			Description: "Name the current session in OpenPoet's lists, once you understand the work and its name does not already tell the user what it is. " +
+				"A name the user chose is locked: the call is refused, and the name must be left as it is. Only works within a OpenPoet session.",
+			InputSchema: ToolDefinitionInput{
+				Type: "object",
+				Properties: map[string]ToolPropertySchema{
+					"name": {Type: "string", Description: "Short name saying what the session is about, up to 60 characters, in the language of the user"},
+				},
+				Required: []string{"name"},
+			},
+			Context: ToolContextSession,
+		},
+		{
 			Name:        "get_session_info",
 			Description: "Get information about the current OpenPoet session, including session ID, project, status, and linked task. Only works within a OpenPoet session.",
 			InputSchema: ToolDefinitionInput{

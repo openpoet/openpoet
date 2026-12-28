@@ -3754,6 +3754,46 @@ func (a *API) SetSessionPermissionMode(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// GetSessionName handles GET /api/sessions/{id}/name: the name, where it came
+// from and whether the person locked it.
+func (a *API) GetSessionName(w http.ResponseWriter, r *http.Request) {
+	services, ok := requirePlatformApplicationServices(a, w)
+	if !ok {
+		return
+	}
+	view, err := services.Execution.SessionNames.Get(platformUIContext(r), chi.URLParam(r, "id"))
+	if err != nil {
+		respondApplicationError(w, err)
+		return
+	}
+	respondJSON(w, http.StatusOK, view)
+}
+
+// RenameSession handles POST /api/sessions/{id}/name: {"name"} names the
+// session, {"release":true} returns it to its automatic name.
+func (a *API) RenameSession(w http.ResponseWriter, r *http.Request) {
+	services, ok := requirePlatformApplicationServices(a, w)
+	if !ok {
+		return
+	}
+	var input struct {
+		Name    string `json:"name"`
+		Release bool   `json:"release"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&input); err != nil {
+		respondError(w, http.StatusBadRequest, "Invalid JSON")
+		return
+	}
+	view, err := services.Execution.SessionNames.Rename(platformUIContext(r), application.RenameSessionCommand{
+		SessionID: chi.URLParam(r, "id"), Name: input.Name, Release: input.Release, Authorization: platformUIAuthorization(r),
+	})
+	if err != nil {
+		respondApplicationError(w, err)
+		return
+	}
+	respondJSON(w, http.StatusOK, view)
+}
+
 func respondSessionSettingError(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
 	switch {
