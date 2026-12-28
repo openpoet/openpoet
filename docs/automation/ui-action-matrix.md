@@ -14,7 +14,7 @@ Automation API.
 | Inline business actions | 70 |
 | `presentation_only` actions | 61 |
 | Static business listeners | 20 |
-| Static presentation listeners | 28 |
+| Static presentation listeners | 30 |
 | Explicit telemetry/test exceptions | 12 |
 
 | Status | Count | Meaning |

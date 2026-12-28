@@ -6,6 +6,7 @@
  *
  * Options:
  *   actions: [{label, class, onClick}]  — custom footer buttons
+ *   throwOnError: true                  — open() rejects when the document cannot be loaded
  */
 class DocViewer {
     constructor() {
@@ -69,7 +70,7 @@ class DocViewer {
         }
         try {
             const resp = await fetch(`/api/documents/${docId}`);
-            if (!resp.ok) throw new Error('Document not found');
+            if (!resp.ok) throw Object.assign(new Error('Document not found'), { status: resp.status });
             const doc = await resp.json();
 
             // The id may stand for an artifact: a proposal, a task's
@@ -89,6 +90,7 @@ class DocViewer {
             });
         } catch (e) {
             console.error('DocViewer: failed to open document', e);
+            if (opts.throwOnError) throw e;
         }
     }
 
