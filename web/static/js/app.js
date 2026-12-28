@@ -64,6 +64,8 @@ class OpenPoet {
         // prevents browser back/forward restoration from creating new entries.
         this._restoringURLState = false;
         this._initialURLRestored = false;
+        this._pendingLink = null; // { token, version }: the link being opened, or that failed to open
+        this._linkSlowTimer = null;
 
         // All-tasks view mode: 'grouped' (default) or 'flat'
         this._allTasksViewMode = localStorage.getItem('openpoet-tasks-view-mode') || 'grouped';
@@ -77,6 +79,7 @@ class OpenPoet {
 
     init() {
         this.setupNavigation();
+        this._announceLinkInAddress();
         this._initTunnelEncryption();
         this.setupWebSocket();
         this.loadInitialData();
@@ -174,6 +177,8 @@ class OpenPoet {
     }
 
     showView(viewName, options = {}) {
+        if (options.updateURL !== false) this._abandonPendingLink();
+
         // Capture state of current view before leaving
         if (this.currentView) {
             this._captureViewState(this.currentView);
@@ -288,6 +293,7 @@ class OpenPoet {
 
     // Ensure the terminal view is visible (switch from any other view)
     showTerminalView(options = {}) {
+        if (options.updateURL !== false) this._abandonPendingLink();
         if (!document.querySelector('.terminal-view.active')) {
             document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
             document.getElementById('view-terminal').classList.add('active');
@@ -340,6 +346,11 @@ class OpenPoet {
         if (doc) state.doc = doc;
         // An artifact opened on an older version keeps that version in the URL.
         if (doc && docRoute?.kind === 'artifact' && docRoute.version) state.docVersion = String(docRoute.version);
+        // A link that is still opening, or failed to open, keeps its place.
+        if (!doc && this._pendingLink) {
+            state.doc = this._pendingLink.token;
+            if (this._pendingLink.version) state.docVersion = this._pendingLink.version;
+        }
         if (!state.project && docRoute?.projectId) state.project = String(docRoute.projectId);
         if (!state.project && docRoute?.kind === 'plan' && docRoute.sessionId) {
             const planSession = this.sessions.find(s => s.id === docRoute.sessionId);
@@ -398,6 +409,9 @@ class OpenPoet {
         url.hash = '';
         return `${url.pathname}${url.search}`;
     }
+
+    // How long a link may take to open before a retry is offered.
+    static LINK_SLOW_MS = 15000;
 
     // Links handed out by the server are paths (see docs/links.md). The app
     // keeps its state in the query string, so a path link is translated into
@@ -531,48 +545,156 @@ class OpenPoet {
         };
     }
 
-    async _waitForDocViewer() {
-        if (window.docViewer) return window.docViewer;
-        await new Promise(resolve => {
-            const finish = () => setTimeout(resolve, 0);
-            if (document.readyState === 'loading') {
-                document.addEventListener('DOMContentLoaded', finish, { once: true });
-            } else {
-                finish();
-            }
-            setTimeout(resolve, 1500);
-        });
-        return window.docViewer;
+    // The viewers live in scripts that load after this one, and on a slow
+    // connection that takes many seconds. Waits for as long as the page is
+    // still loading them, and throws when it finished without them (a script
+    // failed to load).
+    async _waitForViewers(token) {
+        const once = (target, type) => new Promise(resolve => target.addEventListener(type, () => setTimeout(resolve, 0), { once: true }));
+        if (this._viewersReady(token)) return;
+        if (document.readyState === 'loading') await once(document, 'DOMContentLoaded');
+        if (this._viewersReady(token)) return;
+        if (document.readyState !== 'complete') await once(window, 'load');
+        if (this._viewersReady(token)) return;
+        const error = new Error('The viewer scripts did not load');
+        error.viewerMissing = true;
+        throw error;
     }
 
+    // Whether the viewers a document token may need exist. A task and a plan
+    // open in the document viewer; a document may turn out to be an artifact.
+    _viewersReady(token) {
+        if (token.startsWith('artifact:')) return !!window.artifactViewer;
+        if (/^(task|plan):/.test(token)) return !!window.docViewer;
+        return !!window.docViewer && !!window.artifactViewer;
+    }
+
+    // Opens the item the address names. Until it is open, the item is this
+    // app's pending link: it stays in the address (see _currentURLState), so a
+    // failure can be tried again, here or by reloading the page.
     async _restoreDocumentFromURL(token, version = '') {
         if (!token) return;
-        const viewer = await this._waitForDocViewer();
-        if (!viewer) return;
+        const link = { token, version: String(version || '') };
+        this._pendingLink = link;
+        this._showLinkStatus('opening');
+        try {
+            await this._waitForViewers(token);
+            if (this._pendingLink !== link) return; // the user went elsewhere meanwhile
+            await this._openDocumentToken(token, link.version);
+            if (this._pendingLink === link) this._clearPendingLink();
+        } catch (error) {
+            if (this._pendingLink !== link) return;
+            console.error('Failed to open the link', token, error);
+            window.artifactViewer?.dismiss?.({ updateURL: false });
+            this._viewingTaskDetail = null;
+            this._showLinkStatus('failed', error);
+        }
+    }
 
+    async _openDocumentToken(token, version) {
+        const opts = { recordHistory: false, throwOnError: true };
         if (token.startsWith('artifact:')) {
-            const opts = { recordHistory: false };
             if (version) opts.version = Number(version);
-            await window.artifactViewer?.open(token.slice('artifact:'.length), opts);
+            await window.artifactViewer.open(token.slice('artifact:'.length), opts);
             return;
         }
 
         const taskMatch = token.match(/^task:(\d+):(\d+)$/);
         if (taskMatch) {
-            await this.viewTaskDetail(Number(taskMatch[1]), Number(taskMatch[2]), { recordHistory: false });
+            await this.viewTaskDetail(Number(taskMatch[1]), Number(taskMatch[2]), opts);
             return;
         }
 
         if (token.startsWith('plan:')) {
-            await this.openTaskDoc(token, 'plan', { recordHistory: false });
+            await this.openTaskDoc(token, 'plan', opts);
             return;
         }
 
-        await viewer.open(token, { recordHistory: false });
+        await window.docViewer.open(token, opts);
+    }
+
+    _clearPendingLink() {
+        this._pendingLink = null;
+        this._hideLinkStatus();
+    }
+
+    // The user moved on before the link opened: it must neither open over what
+    // they are doing now nor hold the address any longer.
+    _abandonPendingLink() {
+        if (!this._pendingLink) return;
+        this._clearPendingLink();
+        this._restoringURLState = false;
+        this._initialURLRestored = true;
+    }
+
+    _retryPendingLink() {
+        const link = this._pendingLink;
+        // Without the viewer scripts only loading the page again can help. The
+        // address still holds the link.
+        if (!link || !this._viewersReady(link.token)) {
+            window.location.reload();
+            return;
+        }
+        this._hideLinkStatus(); // the wait starts over
+        this._restoreURLState();
+    }
+
+    _dismissPendingLink() {
+        this._abandonPendingLink();
+        this._hideLinkStatus();
+        this._syncURLState({ replace: true });
+    }
+
+    // Says what is happening to a link being opened: 'opening' (which offers a
+    // retry once it takes long) or 'failed'.
+    _showLinkStatus(state, error = null) {
+        const el = document.getElementById('link-status');
+        if (!el) return;
+        // Opening goes through several steps: they count as one wait.
+        if (state === 'opening' && el.dataset.state === state && !el.classList.contains('hidden')) return;
+        clearTimeout(this._linkSlowTimer);
+        let message = 'Abrindo…';
+        if (state === 'failed') {
+            if (error?.status === 404) {
+                message = 'Este item não existe neste OpenPoet. O link pode ser de outra instância, ou o item foi removido.';
+            } else if (error?.viewerMissing) {
+                message = 'Não foi possível abrir o link: parte da página não carregou.';
+            } else {
+                message = 'Não foi possível abrir o link. Confira a conexão.';
+            }
+        } else {
+            this._linkSlowTimer = setTimeout(() => {
+                document.getElementById('link-status-text').textContent = 'Abrindo… A conexão está lenta.';
+                document.getElementById('link-status-retry').classList.remove('hidden');
+            }, OpenPoet.LINK_SLOW_MS);
+        }
+        document.getElementById('link-status-text').textContent = message;
+        document.getElementById('link-status-retry').classList.toggle('hidden', state !== 'failed');
+        document.getElementById('link-status-close').classList.toggle('hidden', state !== 'failed');
+        el.dataset.state = state;
+        el.classList.remove('hidden');
+    }
+
+    _hideLinkStatus() {
+        clearTimeout(this._linkSlowTimer);
+        document.getElementById('link-status')?.classList.add('hidden');
+    }
+
+    // The projects and sessions load before a link is opened: show from the
+    // start that the link was understood.
+    _announceLinkInAddress() {
+        document.getElementById('link-status-retry')?.addEventListener('click', () => this._retryPendingLink());
+        document.getElementById('link-status-close')?.addEventListener('click', () => this._dismissPendingLink());
+        const route = OpenPoet.routeFromAppPath(window.location.pathname, window.location.search);
+        if (route?.doc || new URLSearchParams(window.location.search).get('doc')) this._showLinkStatus('opening');
     }
 
     async _restoreURLState() {
         const state = this._readURLState();
+        this._pendingLink = null;
+        // The view below may take a while too, so the notice comes first.
+        if (state.doc) this._showLinkStatus('opening');
+        else this._hideLinkStatus();
         this._restoringURLState = true;
         try {
             window.artifactViewer?.dismiss?.({ updateURL: false });
@@ -616,6 +738,11 @@ class OpenPoet {
     }
 
     _onDocumentURLStateChanged(options = {}) {
+        // A viewer opened, or was closed: either way the pending link is settled.
+        if (this._pendingLink) {
+            if (window.artifactViewer?.getURLState?.() || window.docViewer?.getURLState?.()) this._clearPendingLink();
+            else this._abandonPendingLink();
+        }
         this._syncURLState(options);
     }
 
@@ -1148,7 +1275,10 @@ class OpenPoet {
         // is then written back as the canonical query-string URL.
         if (location.hash) {
             this._initialURLRestored = true;
-            if (this._handleHashNavigation()) return;
+            if (this._handleHashNavigation()) {
+                if (!this._pendingLink) this._hideLinkStatus();
+                return;
+            }
         }
 
         if (this._hasExplicitURLState()) {
@@ -2496,6 +2626,7 @@ class OpenPoet {
             this.showView('project-detail', { updateURL: false });
         }
         if (options.updateURL !== false) {
+            this._abandonPendingLink();
             this._syncURLState();
         }
     }
@@ -4074,6 +4205,7 @@ class OpenPoet {
 
     async openTerminal(sessionId, sessionData = null, customName = null, options = {}) {
         console.log('openTerminal called with:', sessionId);
+        if (options.updateURL !== false) this._abandonPendingLink();
 
         // Set pending session flag to prevent race conditions with restoreTabsFromStorage
         this.pendingSessionOpen = { sessionId, timestamp: Date.now() };
@@ -4508,6 +4640,7 @@ class OpenPoet {
     // Shows a tab's session, connecting its terminal on first use: tabs start
     // unconnected (syncSessionTabs) and get a terminal only when opened.
     _activateTab(sessionId) {
+        this._abandonPendingLink();
         const tabData = this.openTabs.get(sessionId);
         if (tabData && !(tabData.connected && window.terminalManager.hasSession(sessionId))) {
             const session = this.sessions.find(s => s.id === sessionId);
@@ -11317,6 +11450,7 @@ class OpenPoet {
             }
 
         } catch (e) {
+            if (options.throwOnError) throw e;
             this.showToast('Error', 'Failed to load task details', 'error');
         }
     }
@@ -11787,6 +11921,7 @@ class OpenPoet {
                     this.showToast('Info', 'Empty plan', 'info');
                 }
             } catch (e) {
+                if (options.throwOnError) throw e;
                 this.showToast('Error', 'Failed to load plan', 'error');
             }
         } else {

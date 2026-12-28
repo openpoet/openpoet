@@ -38,8 +38,14 @@ says so instead of handing out `localhost`.
 
 The app keeps its state in the query string, so a link path is rewritten on
 load into the canonical form (`/?view=projects&doc=artifact%3A<id>`) and then
-opened. An `/app/...` path that is not a link goes to the home page. A link to
-an artifact that does not exist opens the viewer with a message saying so.
+opened. An `/app/...` path that is not a link goes to the home page.
+
+While an artifact, document or task link opens, the app says "Abrindo…" and
+waits for as long as the page is loading, however slow the connection. If the
+item cannot be opened (a script or the item itself failed to load, or the item
+does not exist), it says so and offers "Tentar de novo". The link stays in the
+address the whole time, so reloading the page tries it again; going to another
+view, or "Fechar", lets go of it.
 
 Through the tunnel, a device that is not paired is sent to the pairing page
 with the link it was opening (`/pair?next=<path>`), and lands on it once the

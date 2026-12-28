@@ -22,6 +22,7 @@
  * Usage:
  *   window.artifactViewer.open(artifactId)             // current version
  *   window.artifactViewer.open(artifactId, {version})  // a specific version
+ *   window.artifactViewer.open(artifactId, {throwOnError: true}) // reject when it cannot be loaded
  */
 class ArtifactViewer {
     constructor() {
@@ -185,6 +186,7 @@ class ArtifactViewer {
             this._setStatus(/HTTP 404/.test(e?.message || '')
                 ? 'This artifact does not exist in this OpenPoet instance. The link may be from another instance, or the artifact was removed.'
                 : 'This artifact could not be loaded.');
+            if (opts.throwOnError) throw e;
         }
     }
 
@@ -241,7 +243,7 @@ class ArtifactViewer {
 
     async _fetchArtifact(artifactId) {
         const resp = await fetch(`/api/artifacts/${encodeURIComponent(artifactId)}`);
-        if (!resp.ok) throw new Error(`artifact ${artifactId}: HTTP ${resp.status}`);
+        if (!resp.ok) throw Object.assign(new Error(`artifact ${artifactId}: HTTP ${resp.status}`), { status: resp.status });
         return resp.json();
     }
 

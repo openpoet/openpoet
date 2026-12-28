@@ -7453,6 +7453,63 @@ body {
     animation: spin 1s linear infinite;
 }
 
+/* A link being opened, or that failed to open. Above the viewers (10001). */
+.link-status {
+    position: fixed;
+    top: 40%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 10002;
+    box-sizing: border-box;
+    width: max-content;
+    max-width: min(420px, calc(100vw - 32px));
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 16px 20px;
+    font-size: 14px;
+    line-height: 1.4;
+    color: var(--color-text);
+    background-color: var(--color-bg-secondary);
+    border: 1px solid var(--color-border);
+    border-radius: 10px;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+}
+
+.link-status.hidden,
+.link-status .hidden {
+    display: none;
+}
+
+/* A link that opens at once does not flash the notice. */
+.link-status[data-state="opening"] {
+    animation: link-status-in 0.2s ease 0.4s backwards;
+}
+
+.link-status[data-state="failed"] .link-status-text {
+    flex: 1 1 100%;
+    text-align: center;
+}
+
+.link-status-spinner {
+    width: 14px;
+    height: 14px;
+    border: 2px solid var(--color-border);
+    border-top-color: var(--color-primary);
+    border-radius: 50%;
+    animation: spin 1s linear infinite;
+}
+
+.link-status[data-state="failed"] .link-status-spinner {
+    display: none;
+}
+
+@keyframes link-status-in {
+    from { opacity: 0; }
+}
+
 /* Button loading state */
 .btn.is-loading {
     position: relative;

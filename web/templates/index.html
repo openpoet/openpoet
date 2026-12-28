@@ -25,6 +25,14 @@
     <div id="network-activity-bar" class="network-activity-bar"></div>
     <div id="network-status-banner" class="network-status-banner"></div>
 
+    <!-- A link (/app/artifact/..., /app/doc/..., /app/task/...) being opened, or that failed to open -->
+    <div id="link-status" class="link-status hidden" role="status" aria-live="polite" lang="pt-BR">
+        <span class="link-status-spinner" aria-hidden="true"></span>
+        <span id="link-status-text" class="link-status-text"></span>
+        <button type="button" id="link-status-retry" class="btn btn-primary btn-sm hidden">Tentar de novo</button>
+        <button type="button" id="link-status-close" class="btn btn-secondary btn-sm hidden">Fechar</button>
+    </div>
+
     <div id="app">
         <!-- Sidebar -->
         <aside id="sidebar" class="sidebar">

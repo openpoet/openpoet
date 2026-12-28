@@ -215,7 +215,7 @@
     "element#git-commit-collapse", "element#git-status-refresh", "element#git-viewer-close",
     "element#hook-ask-user-dismiss", "element#hook-permission-dismiss", "element#hook-plan-dismiss",
     "element#hook-task-loaded-dismiss", "element#image-paste-cancel", "element#image-paste-close",
-    "element#image-paste-voice-btn", "element#modal-overlay", "element#sidebar-toggle",
+    "element#image-paste-voice-btn", "element#link-status-close", "element#link-status-retry", "element#modal-overlay", "element#sidebar-toggle",
     "element#task-menu-view"
   ],
   "allowlist": [
