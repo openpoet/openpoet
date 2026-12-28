@@ -1,11 +1,31 @@
 # One supervised Secret Manager read
 
-This is a proposed procedure after approval. The Terraform root creates
-an empty secret. It does not provision the test harness, token issuer
-permissions, counters or a writer. Keep the application disabled. Use
-only disposable random data that grants no access to anything.
+Run only after [project recovery](resume.md) and explicit authorization.
+Keep the application disabled. The reader, verifier, counters and secure
+delivery path must be ready first. This test uses disposable random bytes
+that grant no access to anything. No SSH connection is required.
 
-## Prerequisites beyond the root
+## Review each plan before applying
+
+Present the operator with the resource addresses, actions and checksum of
+each new plan before any apply. Check the live project and backend before
+each step. Stop on drift or an unexpected change. Use only Terraform for
+account and IAM changes. Never create service account keys. Fix the UTC
+deadlines once, without sliding them forward on subsequent plans.
+
+| Phase | Inputs | Only expected changes |
+| --- | --- | --- |
+| Normal | Both inputs null | No test resources |
+| Prepare | `temporary_issuer` for the operator (15 minutes), `test_writer_expires_at` at 60 minutes | Create writer account, writer role, secret binding, mint role and two account bindings |
+| Stop issuance | Null issuer, unchanged writer deadline | Remove two mint bindings and the mint role |
+| Finish | Both null | Remove writer secret binding, writer role and writer account |
+
+The two custom roles are defined in the pilot project. Their bindings
+are limited to the individual identities and secret. Record the writer's
+unique numeric account ID for deletion checks. Never assume that the
+same email implies the same identity.
+
+## Effective permissions and external prerequisites
 
 * Verify budget recipients, clock, expiry, project number, IAM inheritance
   and Data Read logging with no exemptions or sink exclusions. Check that
@@ -13,17 +33,16 @@ only disposable random data that grants no access to anything.
   Allow Logging API use and restricted log viewing, e.g. a separate auditor
   with roles/logging.privateLogViewer. Verify serviceusage.services.use on
   the quota project where required.
-* Enable iamcredentials.googleapis.com on the approved consumer project
-  through reviewed infrastructure. Temporarily allow a trusted operator
-  iam.serviceAccounts.getAccessToken only on the executor account, with
-  an expiration condition. Prefer a custom role over the broader Service
-  Account Token Creator. Never give the executor token minting rights.
-* Authorize a separate supervised writer on the pilot secret for
+* Check the configured IAM Credentials API and the operator's temporary
+  iam.serviceAccounts.getAccessToken bindings on the two accounts. Check
+  expiry, no signing rights, and no self-issuance. Verify the reader has
+  only the expected secret access. Check project and ancestor roles too.
+* Verify the temporary writer has only the pilot secret binding for
   secretmanager.versions.add, list, get, disable and destroy. Verify
   secretmanager.versions.access is absent for that identity, including
   inherited and group grants. Use that writer as the negative control.
   Keep both privileged operator identities off the executor host.
-* Provision a reviewed one-shot reader, private input channel, independent
+* Provision a one-shot reader, private input channel, independent
   counters and an audit verifier. Use no shell interpolation, terminal
   echo, request tracing, core dumps, local credential files or ambient
   fallback. Never send the payload or bearer credentials to Terraform.
@@ -51,16 +70,22 @@ conflicts or exhausted limits. Disable automatic retries and redirects.
 
 ## Procedure
 
-1. Start from an empty pilot secret. Record UTC start time and the
-   canonical resource name. From a trusted writer generate 32 random
-   bytes with the OS random source in memory. Retain their SHA-256 digest
+1. Start from an empty pilot secret. Verify independent evidence capture.
+   Record UTC start time and canonical resource name. Reserve both read
+   attempts and one version addition. Review the stop-issuance plan before
+   minting. On a trusted controller use IAM Credentials GenerateAccessToken
+   for the writer and reader separately with the cloud-platform scope and
+   300-second lifetimes. Record only the identities and deadlines. Keep
+   the writer token on the controller. Apply only the reviewed removal
+   of issuance permissions immediately after minting. If there is too
+   little time to clean up, abort before writing. Removing minting rights
+   does not invalidate tokens already issued.
+2. As the writer, generate 32 random bytes in memory with the OS
+   random source. Retain their SHA-256 digest
    in the verifier. Send the bytes once via AddSecretVersion over TLS.
    Clear the writer buffers. Record only the returned numeric version.
    Validate its parent and ENABLED state through metadata.
-2. From the trusted operator call IAM Credentials GenerateAccessToken
-   for the executor with a 300-second lifetime and the cloud-platform
-   scope. Remove the temporary minting grant after issuance. Pass only
-   the short-lived token to the single-use reader via an authenticated
+   Pass only the reader token to the single-use reader via an authenticated
    confidential channel and inherited private pipe. Independently verify
    issuer, target, lifetime and version. Keep admin tokens off this path.
 3. Construct NewSecretManagerVault with a fixed authenticated transport,
@@ -77,8 +102,11 @@ conflicts or exhausted limits. Disable automatic retries and redirects.
 5. Always clean up, even on error. Disable the version immediately after
    the probes, then request destruction and verify DESTROYED by metadata.
    If destruction is delayed keep it disabled, count it and track final
-   destruction. Remove temporary privileges and verify token expiration.
-   Removing the minting grant alone does not invalidate an issued token.
+   destruction. If cleanup cannot complete before token expiry, block the
+   next test, preserve evidence and request an approved recovery plan.
+   Never extend grants automatically. Once destruction is confirmed, set
+   both inputs to null and present the removal plan before applying it.
+   Verify removal even if the access checks failed.
 6. Query Cloud Logging in the test interval with the following filter.
    Check project, secret, version, timestamps, caller and delegation against
    the two reservations. Record only sanitized evidence. Require one
@@ -91,3 +119,28 @@ protoPayload.serviceName="secretmanager.googleapis.com"
 protoPayload.methodName="google.cloud.secretmanager.v1.SecretManagerService.AccessSecretVersion"
 (log_id("cloudaudit.googleapis.com/data_access") OR log_id("cloudaudit.googleapis.com/policy"))
 ```
+
+## Evidence of removal
+
+Keep only sanitized results outside the temporary runtime. Do not restore
+a deleted identity to test it.
+
+1. Check the reader IAM policy for removal of the temporary issuer. Verify
+   removal of the writer issuer binding before account deletion. Check secret IAM
+   policy version 3 for absence of the writer, including deleted-principal
+   references. Verify the reader grant is unchanged. Check project IAM for
+   unexpected grants. Query the two custom roles including deleted roles
+   and require absence or deleted status.
+2. Under the same authorized operator, require the writer absent from a
+   complete active-account listing and GET by the recorded unique ID to
+   return NOT_FOUND. Confirm the reader is still present. A permission
+   error proves nothing. Corroborate with a successful DeleteServiceAccount
+   Admin Activity event matching the writer ID or its verified email, the
+   operator and the test interval. Recheck after IAM propagation if needed.
+3. Confirm the version is DESTROYED and the two tokens have expired.
+   Confirm the six temporary addresses are absent from remote state and
+   the refreshed null-input plan has zero changes. Preserve the two access
+   outcomes and the removal audit references separately. A missing proof
+   leaves the test incomplete. IAM soft deletion can allow recovery during
+   Google's retention period. These checks prove removal from active use,
+   not immediate permanent erasure.

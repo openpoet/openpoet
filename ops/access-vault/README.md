@@ -27,6 +27,9 @@ It leaves the application and its feature switches untouched.
   Local state is only for disposable planning. Keep plans and inputs out of Git.
   Run with short-lived credentials from a trusted provisioning environment.
 
+If creation stopped at the billing link, follow [the recovery checks](resume.md)
+before planning. Never rerun bootstrap against that project.
+
 ## State bootstrap
 
 The separate `state/` root creates just the protected bucket in an existing
@@ -58,11 +61,13 @@ local state for existing resources.
 | `region` | Approved single replica location |
 | `pilot_expires_at` | Absolute UTC timestamp in YYYY-MM-DDThh:mm:ssZ format |
 | `temporary_issuer` | Optional supervised operator email and fixed UTC expiry, at most two hours ahead |
+| `test_writer_expires_at` | Optional fixed UTC deadline for the writer, within two hours and the pilot window |
 
-The temporary custom role allows only access token issuance. Its only
-binding is on the reader service account. A deadline stops new issuance
-without revoking existing tokens. Set the input to null and review removal
-of both IAM resources after use. No writer is provisioned by this root.
+The token issuer gets only access token issuance on the executor and, when
+enabled, the temporary writer. Closing issuance does not revoke issued tokens.
+The writer receives a separate custom role bound only on the test secret.
+Keep both inputs null except for the supervised [read test](first-read.md).
+The writer deadline ends access. Terraform cleanup removes the identity.
 
 ## Cost controls and access
 
@@ -115,9 +120,12 @@ Run in `terraform/` with the provider available and no cloud credentials.
 terraform fmt -check -recursive
 terraform init -backend=false -input=false -lockfile=readonly
 terraform validate
+# Terraform 1.7+ for mock providers. Use a disposable local copy.
+terraform test -filter=tests/writer.tftest.hcl
 ```
 
-These checks verify configuration syntax and provider schema only.
+These checks cover syntax, provider schema and mock plans. They do not
+verify live permissions, billing or deletion.
 The [Secret Manager price table](https://cloud.google.com/secret-manager/pricing)
 counts enabled and disabled versions per location, and access operations.
 Cloud Logging, host capacity and identity integration are separate.
