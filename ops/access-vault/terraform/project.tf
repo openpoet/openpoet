@@ -18,6 +18,7 @@ resource "google_project_service" "pilot" {
   for_each = toset([
     "billingbudgets.googleapis.com",
     "iam.googleapis.com",
+    "iamcredentials.googleapis.com",
     "secretmanager.googleapis.com",
   ])
 

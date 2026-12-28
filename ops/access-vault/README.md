@@ -1,6 +1,6 @@
 # Secret Manager for the Linux version probe
 
-This root owns a new disposable project, its billing link, three service
+This root owns a new disposable project, its billing link, four service
 enrollments, a monthly project budget, one reader service account, a read
 audit policy, an empty Secret Manager secret and a time-limited IAM binding.
 It leaves the application and its feature switches untouched.
@@ -11,8 +11,8 @@ It leaves the application and its feature switches untouched.
   creation, billing association, budget, service usage, project IAM, service
   account and Secret Manager administration permissions for the provisioner.
   Check organization policies, default services and any default networking.
-  This root does not request Compute Engine, network provisioning, a key,
-  token issuance permissions or an external identity provider.
+  This root does not request Compute Engine, network provisioning, a key
+  or an external identity provider. Temporary issuance is opt-in.
 * Use an **open BRL billing account**. The proposed amount uses BRL and must
   match the account currency. For other currencies stop and approve a local
   amount and exchange-rate margin first. A plan with a placeholder billing ID
@@ -27,6 +27,27 @@ It leaves the application and its feature switches untouched.
   Local state is only for disposable planning. Keep plans and inputs out of Git.
   Run with short-lived credentials from a trusted provisioning environment.
 
+## State bootstrap
+
+The separate `state/` root creates just the protected bucket in an existing
+trusted administration project using `state_project_id` and `state_bucket`.
+Review inherited administration and storage access before use. Never grant
+the executor access to either state. The project budget excludes this bucket.
+Archived generations become eligible for removal after 30 days with at
+least ten newer generations.
+
+On first use, review both initial plans in private working directories.
+Create only the bucket from its saved plan. Verify uniform access, public
+access prevention, versioning and IAM. In each working copy install
+`backend.tf.example` as `backend.tf`. Migrate the bucket state with
+`terraform init -migrate-state` using backend arguments for the approved
+bucket and prefix `state-bootstrap`. Confirm state parity before removing
+the local backup. Initialize the pilot with prefix `vault-pilot`, then
+regenerate and compare its plan against the reviewed resource list before
+applying. For later runs, configure both remote backends before planning.
+Keep authorization exclusively in memory. Never initialize a second
+local state for existing resources.
+
 ## Inputs
 
 | Input | Meaning |
@@ -36,6 +57,12 @@ It leaves the application and its feature switches untouched.
 | `billing_account_id` | Existing BRL billing account ID |
 | `region` | Approved single replica location |
 | `pilot_expires_at` | Absolute UTC timestamp in YYYY-MM-DDThh:mm:ssZ format |
+| `temporary_issuer` | Optional supervised operator email and fixed UTC expiry, at most two hours ahead |
+
+The temporary custom role allows only access token issuance. Its only
+binding is on the reader service account. A deadline stops new issuance
+without revoking existing tokens. Set the input to null and review removal
+of both IAM resources after use. No writer is provisioned by this root.
 
 ## Cost controls and access
 
