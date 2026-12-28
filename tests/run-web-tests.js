@@ -52,6 +52,7 @@ const GROUPS = {
     'tests/decision-decline-smoke.js',
     'tests/codex-transcript-snapshot-smoke.js',
     'tests/session-restore-lazy-smoke.js',
+    'tests/session-rename-smoke.js',
     'tests/structured-view-resume-smoke.js',
   ],
 };

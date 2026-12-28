@@ -884,6 +884,36 @@ body {
     text-overflow: ellipsis;
 }
 
+.session-rename-btn {
+    display: inline-flex;
+    align-self: center;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: inherit;
+    opacity: 0.6;
+    cursor: pointer;
+}
+
+.session-rename-btn:hover,
+.session-rename-btn:focus-visible {
+    opacity: 1;
+}
+
+/* A finger needs a larger target than the icon. */
+@media (pointer: coarse) {
+    .session-rename-btn {
+        width: 32px;
+        height: 32px;
+    }
+}
+
 .session-card-stop {
     flex-shrink: 0;
     margin-left: auto;
