@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -302,7 +303,12 @@ func (cs *ConfigSyncer) syncToLocalAntigravityMode(ctx context.Context, project 
 		names = append(names, e.Name)
 	}
 	mcpPath := filepath.Join(projectPath, antigravityMCPRelPath)
-	existingMCP, _ := os.ReadFile(mcpPath)
+	existingMCP, err := os.ReadFile(mcpPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		// Going on would rewrite the file without the user's own entries.
+		cs.reportProgress(project.ID, "mcps", "error", err.Error())
+		return fmt.Errorf("failed to read %s: %w", antigravityMCPRelPath, err)
+	}
 	mcpJSON, err := buildAntigravityMCPConfigLocal(existingMCP, names)
 	if err != nil {
 		cs.reportProgress(project.ID, "mcps", "error", err.Error())
@@ -315,10 +321,7 @@ func (cs *ConfigSyncer) syncToLocalAntigravityMode(ctx context.Context, project 
 	cs.reportProgress(project.ID, "mcps", "done", "Antigravity MCP config written")
 
 	if materializeOnly {
-		if doc, docErr := cs.db.GetMemoryDoc(ctx, project.ID); docErr == nil {
-			_ = os.WriteFile(filepath.Join(projectPath, "AGENTS.md"), []byte(doc.Content), 0644)
-		}
-		return nil
+		return cs.materializeAgentsMD(ctx, project)
 	}
 
 	cs.reportProgress(project.ID, "memory_doc", "running", "Syncing AGENTS.md...")

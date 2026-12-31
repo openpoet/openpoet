@@ -3,6 +3,7 @@ package configsync
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -38,6 +39,24 @@ func (cs *ConfigSyncer) dialRemote(project *database.Project) (*ssh.Client, *sft
 		return nil, nil, fmt.Errorf("SFTP connection failed: %w", err)
 	}
 	return client, sftpClient, nil
+}
+
+// readRemoteFileStrict returns the file's content, nil when it does not exist,
+// and an error when it exists but could not be read.
+func readRemoteFileStrict(sftpClient *sftp.Client, path string) ([]byte, error) {
+	f, err := sftpClient.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to open remote %s: %w", path, err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read remote %s: %w", path, err)
+	}
+	return data, nil
 }
 
 // materializeToRemoteLane provisions a REMOTE lane's agent config layer over
@@ -82,32 +101,25 @@ func (cs *ConfigSyncer) materializeToRemoteLane(ctx context.Context, laneProject
 				return err
 			}
 			mcpPath := filepath.Join(laneProject.Path, antigravityMCPRelPath)
-			var existing []byte
-			if f, openErr := sftpClient.Open(mcpPath); openErr == nil {
-				existing, _ = io.ReadAll(f)
-				f.Close()
+			// An unreadable file is not an absent one: rewriting it would drop
+			// the user's own entries.
+			existing, err := readRemoteFileStrict(sftpClient, mcpPath)
+			if err != nil {
+				return err
 			}
 			mcpJSON, err := buildAntigravityMCPConfigRemote(existing, entries)
 			if err != nil {
 				return err
 			}
-			f, err := sftpClient.Create(mcpPath)
-			if err != nil {
+			if err := writeRemoteFile(sftpClient, mcpPath, mcpJSON); err != nil {
 				return err
 			}
-			_, writeErr := f.Write(mcpJSON)
-			f.Close()
-			if writeErr != nil {
-				return writeErr
-			}
 		}
-		if doc, docErr := cs.db.GetMemoryDoc(ctx, laneProject.ID); docErr == nil {
-			if mf, createErr := sftpClient.Create(filepath.Join(laneProject.Path, "AGENTS.md")); createErr == nil {
-				_, _ = mf.Write([]byte(doc.Content))
-				mf.Close()
-			}
+		doc, err := cs.memoryDocToMaterialize(ctx, laneProject.ID)
+		if err != nil || doc == nil {
+			return err
 		}
-		return nil
+		return writeRemoteFile(sftpClient, filepath.Join(laneProject.Path, "AGENTS.md"), []byte(doc.Content))
 	}
 
 	claudeDir := filepath.Join(laneProject.Path, ".claude")

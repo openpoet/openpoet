@@ -65,6 +65,34 @@ func (cs *ConfigSyncer) reportProgress(projectID int64, step, status, detail str
 	}
 }
 
+// memoryDocToMaterialize returns the shared memory doc of a project, or nil when
+// it has none. A read failure is not the same thing and is returned.
+func (cs *ConfigSyncer) memoryDocToMaterialize(ctx context.Context, projectID int64) (*database.MemoryDoc, error) {
+	doc, err := cs.db.GetMemoryDoc(ctx, projectID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read memory doc: %w", err)
+	}
+	return doc, nil
+}
+
+// materializeAgentsMD writes the shared memory doc into a workspace lane
+// (DB -> disk only).
+func (cs *ConfigSyncer) materializeAgentsMD(ctx context.Context, project *database.Project) error {
+	doc, err := cs.memoryDocToMaterialize(ctx, project.ID)
+	if err == nil && doc != nil {
+		if err = os.WriteFile(filepath.Join(project.Path, "AGENTS.md"), []byte(doc.Content), 0644); err != nil {
+			err = fmt.Errorf("write AGENTS.md: %w", err)
+		}
+	}
+	if err != nil {
+		cs.reportProgress(project.ID, "memory_doc", "error", err.Error())
+	}
+	return err
+}
+
 // syncDirection compares file mtime vs DB updated_at with 1-second tolerance.
 // Returns "file" if file is newer, "db" if DB is newer, "equal" if within tolerance.
 func syncDirection(fileMtime, dbUpdatedAt time.Time) string {
@@ -1560,10 +1588,7 @@ func (cs *ConfigSyncer) syncToLocalCodexMode(ctx context.Context, project *datab
 
 	if materializeOnly {
 		// DB -> disk only so workspace lanes never ping-pong memory docs into DB.
-		if doc, docErr := cs.db.GetMemoryDoc(ctx, project.ID); docErr == nil {
-			_ = os.WriteFile(filepath.Join(projectPath, "AGENTS.md"), []byte(doc.Content), 0644)
-		}
-		return nil
+		return cs.materializeAgentsMD(ctx, project)
 	}
 
 	cs.reportProgress(project.ID, "memory_doc", "running", "Syncing AGENTS.md...")
