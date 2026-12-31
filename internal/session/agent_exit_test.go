@@ -69,11 +69,8 @@ func TestCrossHarnessSwitchKeepsAnAgentThatDoesNotExit(t *testing.T) {
 	mgr, db, proj, sess := openSwitchTestManager(t)
 	flushed := []string{}
 	mgr.OnSessionFlush = func(id string) { flushed = append(flushed, id) }
-	r, rs, dir := registerStubborn(t, mgr, sess, "claude_code")
-	old := &stubbornRetirable{neverExits: r}
-	mgr.mu.Lock()
-	rs.runner = old
-	mgr.mu.Unlock()
+	old := &stubbornRetirable{neverExits: newNeverExits(sess.ProviderSessionID)}
+	r, rs, dir := registerStubbornRunner(t, mgr, sess, "claude_code", old.neverExits, old)
 	next := newFakeSwitchRunner("codex", true)
 	stageRunner(mgr, next)
 	_, err := mgr.SwitchSessionHarness(context.Background(), switchRequest(sess, proj, "codex"))

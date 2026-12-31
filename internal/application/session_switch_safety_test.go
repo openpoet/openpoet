@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ type busySimRunner struct {
 	onStop func()
 	idle   bool
 	// stubborn makes it ignore the stop.
-	stubborn bool
+	stubborn atomic.Bool
 }
 
 func (r *busySimRunner) IsTurnActive() bool { return !r.idle }
@@ -37,7 +38,7 @@ func (r *busySimRunner) Stop() error {
 		r.onStop()
 		r.onStop = nil
 	}
-	if r.stubborn {
+	if r.stubborn.Load() {
 		return nil
 	}
 	return r.simApplicationRunner.Stop()
@@ -468,7 +469,8 @@ func TestSwitchRefusesToLeaveAnAgentThatDoesNotExit(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			defer runtime.SetSwitchStopWaitForTest(50 * time.Millisecond)()
 			f := newForcedSwitchFixture(t)
-			f.old.idle, f.old.stubborn = c.idle, true
+			f.old.idle = c.idle
+			f.old.stubborn.Store(true)
 			started := 0
 			var next *simApplicationRunner
 			f.mgr.SetSwitchRunnerFactory(func(*database.Project, runtime.BackendStrategy, map[string]string, func([]byte), []string, *runtime.SessionConfig, func(string, string) (string, error)) (runtime.Runner, error) {
@@ -491,7 +493,7 @@ func TestSwitchRefusesToLeaveAnAgentThatDoesNotExit(t *testing.T) {
 					started, f.lanes.releasedFor, f.mgr.IsSessionRunning(f.sess.ID), row.Backend, row.Status)
 			}
 			// When it can be stopped after all, the same request goes through.
-			f.old.stubborn = false
+			f.old.stubborn.Store(false)
 			if _, err := f.svc.SwitchHarness(context.Background(), command); err != nil || started != 1 {
 				t.Fatalf("second try = %v, new agents = %d", err, started)
 			}

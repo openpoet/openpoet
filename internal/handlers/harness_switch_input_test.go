@@ -93,7 +93,12 @@ func TestTerminalMessageIsNeverSplitBetweenTwoAgents(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			f := newSwitchFixture(t)
 			f.goLive(t)
+			// The state of a switch is sent once the server listens to the view:
+			// what arrives before that is dropped.
+			ready := f.mgr.BeginSessionSwitch(f.sess.ID)
 			send, next := f.dial(t)
+			next("session_switching")
+			ready()
 			send(kind, data)
 			for deadline := time.Now().Add(10 * time.Second); f.runner.text() == ""; time.Sleep(time.Millisecond) {
 				if time.Now().After(deadline) {

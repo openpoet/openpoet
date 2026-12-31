@@ -495,10 +495,15 @@ func (r *neverExits) Stop() error { r.calls <- "stop"; return nil }
 // production, on a session that owns a temporary directory.
 func registerStubborn(t *testing.T, mgr *Manager, sess *database.Session, backend string) (*neverExits, *runningSession, string) {
 	t.Helper()
+	r := newNeverExits(sess.ProviderSessionID)
+	return registerStubbornRunner(t, mgr, sess, backend, r, r)
+}
+
+func registerStubbornRunner(t *testing.T, mgr *Manager, sess *database.Session, backend string, r *neverExits, runner Runner) (*neverExits, *runningSession, string) {
+	t.Helper()
 	t.Setenv("TMPDIR", t.TempDir())
 	sess.Backend = backend
-	r := newNeverExits(sess.ProviderSessionID)
-	rs := registerLive(mgr, sess, r)
+	rs := registerLive(mgr, sess, runner)
 	rs.cancel = func() { r.calls <- "cancel" }
 	dir := antigravityTempDir(sess.ID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
