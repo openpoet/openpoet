@@ -641,3 +641,60 @@ func TestCodexTranscriptUniqueUUIDsAcrossSegmentsAndPreservesCommandsReasoningEr
 		seenUUIDs[ev.UUID] = true
 	}
 }
+
+func TestUserPromptSubmitHookMarksSegmentHandoffDelivered(t *testing.T) {
+	db, err := database.New(filepath.Join(t.TempDir(), "hook-handoff.db"))
+	if err != nil {
+		t.Fatalf("database.New: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	proj := &database.Project{Name: "demo", Path: t.TempDir(), Type: "local", Backend: "claude_code"}
+	if err := db.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	sess := &database.Session{
+		ID: "sess-hook-deliver", ProjectID: proj.ID, Status: "running",
+		Backend: "antigravity", Harness: "antigravity", StartTime: time.Now(),
+	}
+	if err := db.CreateSession(ctx, sess); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, _, err := db.CommitHarnessSwitch(ctx, database.HarnessSwitchCommitParams{
+		SessionID:      sess.ID,
+		ClosingSegment: database.SessionSegment{Backend: "antigravity", Harness: "antigravity", TranscriptSnapshotJSON: "[]"},
+		OpeningSegment: database.SessionSegment{
+			Backend:       "claude_code",
+			Harness:       "claude_code",
+			HandoffPrompt: "# OpenPoet Harness Handoff Context\nPENDING_UNTIL_HOOK",
+			HandoffStatus: "pending",
+		},
+		SessionUpdate: database.SessionHarnessSwitchUpdate{
+			Backend: "claude_code", Harness: "claude_code", Status: "running",
+		},
+	}); err != nil {
+		t.Fatalf("CommitHarnessSwitch: %v", err)
+	}
+
+	hub := websocket.NewHub()
+	go hub.Run()
+	hh := NewHookHandler(hub, nil, nil)
+	hh.OnHandoffDelivered = func(sessionID string) {
+		_ = db.MarkActiveSegmentHandoffDelivered(context.Background(), sessionID)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/hooks/event", strings.NewReader(
+		`{"hook_event_name":"UserPromptSubmit","prompt":"Continue work"}`))
+	req.Header.Set("X-Session-ID", sess.ID)
+	rr := httptest.NewRecorder()
+	hh.HandleEvent(rr, req)
+	if rr.Code != http.StatusOK && rr.Code != http.StatusNoContent {
+		t.Fatalf("HandleEvent status=%d body=%s", rr.Code, rr.Body.String())
+	}
+
+	seg, err := db.GetActiveSessionSegment(ctx, sess.ID)
+	if err != nil || seg == nil || seg.HandoffStatus != "delivered" {
+		t.Fatalf("expected UserPromptSubmit hook to mark handoff_status=delivered, got %+v err=%v", seg, err)
+	}
+}

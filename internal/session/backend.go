@@ -69,6 +69,7 @@ type SessionConfig struct {
 	AppendSystemPrompt           string // task context or harness handoff prompt
 	AppendSystemPromptFile       string // optional 0600 file path for --append-system-prompt-file
 	PreferAppendSystemPromptFile bool   // hint to launch_files to materialize AppendSystemPrompt as a 0600 file
+	HandoffPending               bool   // true while a switched segment's persisted handoff awaits its first accepted turn
 	DangerouslySkipPermissions   bool   // whether to skip permission prompts
 	BackendConfig                string // JSON blob with backend-specific settings; carries the resolved model and effort
 	// TranscriptAfterRowID scopes codex_transcript_events loading to rows

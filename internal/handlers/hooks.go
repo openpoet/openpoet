@@ -108,6 +108,10 @@ type HookHandler struct {
 	// Claude turn so mid-session /model changes are reflected in session metadata.
 	OnReconcileEffectiveModel func(sessionID string)
 
+	// OnHandoffDelivered is called when a session accepts a user prompt
+	// (UserPromptSubmit), marking any pending harness-switch handoff delivered.
+	OnHandoffDelivered func(sessionID string)
+
 	// OnToolEvent taps the hook firehose for the conflict radar: fired for
 	// PreToolUse/PostToolUse/PostToolUseFailure (tool_input intact) and Stop.
 	// Implementations must only enqueue — this runs on the hook response path.
@@ -1455,6 +1459,9 @@ func (h *HookHandler) applyHookEvent(sessionID, backend string, hookEvent map[st
 		msgType = websocket.MsgTypeHookStop
 	case "UserPromptSubmit":
 		msgType = websocket.MsgTypeHookNotify
+		if h.OnHandoffDelivered != nil {
+			h.OnHandoffDelivered(sessionID)
+		}
 	default:
 		msgType = websocket.MsgTypeHookNotify
 	}

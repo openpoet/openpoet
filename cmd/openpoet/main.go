@@ -355,6 +355,11 @@ func main() {
 	hookHandler.OnReconcileEffectiveModel = func(sessionID string) {
 		svHandler.ReconcileEffectiveModel(context.Background(), sessionID)
 	}
+	hookHandler.OnHandoffDelivered = func(sessionID string) {
+		if err := db.MarkActiveSegmentHandoffDelivered(context.Background(), sessionID); err != nil {
+			log.Printf("[hooks] Failed to mark segment handoff delivered for %s: %v", sessionID, err)
+		}
+	}
 
 	// Initialize other handlers
 	fileHandler := handlers.NewFileHandler(api)

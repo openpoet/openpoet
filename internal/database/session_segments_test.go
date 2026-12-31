@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -361,5 +362,55 @@ func TestCommitHarnessSwitchMultiSegmentRoundTripAndIdentityPreserved(t *testing
 	active, err := db.GetActiveSessionSegment(ctx, sess.ID)
 	if err != nil || active == nil || active.ProviderSessionID != "claude-uuid-4-observed" {
 		t.Fatalf("expected updated active provider id, got %+v err=%v", active, err)
+	}
+}
+
+func TestSessionSegmentHandoffPendingDeliveredLifecycle(t *testing.T) {
+	db := openTestDBForSegments(t)
+	ctx := context.Background()
+
+	proj := &Project{Name: "demo", Path: "/home/dev/demo", Type: "local", Backend: "claude_code"}
+	if err := db.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	sess := &Session{
+		ID: "sess-handoff-state", ProjectID: proj.ID, Status: "running",
+		Backend: "claude_code", Harness: "claude_code", StartTime: time.Now(),
+	}
+	if err := db.CreateSession(ctx, sess); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	_, opened, err := db.CommitHarnessSwitch(ctx, HarnessSwitchCommitParams{
+		SessionID:      sess.ID,
+		ClosingSegment: SessionSegment{Backend: "claude_code", Harness: "claude_code", TranscriptSnapshotJSON: "[]"},
+		OpeningSegment: SessionSegment{
+			Backend:       "antigravity",
+			Harness:       "antigravity",
+			HandoffPrompt: "# OpenPoet Harness Handoff Context\nCARRY_THIS_OVER_RESTART",
+			HandoffChars:  58,
+		},
+		SessionUpdate: SessionHarnessSwitchUpdate{
+			Backend: "antigravity", Harness: "antigravity", Status: "running",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CommitHarnessSwitch: %v", err)
+	}
+	if opened.HandoffStatus != "pending" || !strings.Contains(opened.HandoffPrompt, "CARRY_THIS_OVER_RESTART") {
+		t.Fatalf("expected pending handoff persisted on opened segment, got status=%q prompt=%q", opened.HandoffStatus, opened.HandoffPrompt)
+	}
+
+	active, err := db.GetActiveSessionSegment(ctx, sess.ID)
+	if err != nil || active == nil || active.HandoffStatus != "pending" || !strings.Contains(active.HandoffPrompt, "CARRY_THIS_OVER_RESTART") {
+		t.Fatalf("GetActiveSessionSegment did not return persisted pending handoff: %+v err=%v", active, err)
+	}
+
+	if err := db.MarkActiveSegmentHandoffDelivered(ctx, sess.ID); err != nil {
+		t.Fatalf("MarkActiveSegmentHandoffDelivered: %v", err)
+	}
+	active, _ = db.GetActiveSessionSegment(ctx, sess.ID)
+	if active.HandoffStatus != "delivered" {
+		t.Fatalf("expected handoff_status=delivered, got %q", active.HandoffStatus)
 	}
 }

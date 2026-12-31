@@ -882,3 +882,145 @@ func TestSwitchSessionHarnessDedicatedCleanupAndSameBackendFailure(t *testing.T)
 		t.Fatalf("expected DB status stopped after failed same-backend switch, got %q", dbSess2.Status)
 	}
 }
+
+func TestPendingHandoffSurvivesRestartBeforeFirstMessageAndClearsAfterTurn(t *testing.T) {
+	mgr, db, proj, sess := openSwitchTestManager(t)
+	ctx := context.Background()
+
+	// Start on Antigravity and switch to Claude Code with a handoff prompt.
+	sess.Backend = "antigravity"
+	sess.Harness = "antigravity"
+	proj.Backend = "antigravity"
+	const handoffText = "# OpenPoet Harness Handoff Context\nRESTART_SURVIVAL_FACT_909"
+
+	origRunner := newFakeSwitchRunner("agy-orig", false)
+	_, c0 := context.WithCancel(context.Background())
+	mgr.mu.Lock()
+	mgr.sessions[sess.ID] = &runningSession{
+		session: sess, runner: origRunner, cancel: c0, outputBuffer: NewOutputBuffer(4096),
+	}
+	mgr.mu.Unlock()
+
+	mgr.switchRunnerFactory = func(p *database.Project, b BackendStrategy, env map[string]string, out func([]byte), args []string, cfg *SessionConfig, _ func(string, string) (string, error)) (Runner, error) {
+		return newFakeSwitchRunner(cfg.ProviderSessionID, cfg.Staging), nil
+	}
+
+	res, err := mgr.SwitchSessionHarness(ctx, SwitchHarnessManagerRequest{
+		Session:       sess,
+		Project:       proj,
+		TargetBackend: "claude_code",
+		TargetModel:   "opus",
+		TargetEffort:  "high",
+		HandoffPrompt: handoffText,
+		HandoffChars:  len(handoffText),
+	})
+	if err != nil {
+		t.Fatalf("SwitchSessionHarness -> claude_code: %v", err)
+	}
+	if res.OpenedSegment.HandoffStatus != "pending" {
+		t.Fatalf("expected new segment handoff_status=pending, got %q", res.OpenedSegment.HandoffStatus)
+	}
+
+	// Simulate OpenPoet restart BEFORE the first message was sent to Claude:
+	// tear down in-memory runner and reopen the session via Manager.ReopenSession.
+	if err := mgr.StopSession(ctx, sess.ID); err != nil {
+		t.Fatalf("StopSession simulating restart: %v", err)
+	}
+	reloadedSess, err := db.GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+
+	var capturedCfg *SessionConfig
+	var capturedArgs []string
+	mgr.reopenRunnerFactory = func(p *database.Project, b BackendStrategy, env map[string]string, out func([]byte), args []string, cfg *SessionConfig, _ func(string, string) (string, error)) (Runner, error) {
+		cp := *cfg
+		capturedCfg = &cp
+		capturedArgs = append([]string(nil), args...)
+		return newFakeSwitchRunner(cfg.ProviderSessionID, false), nil
+	}
+
+	if err := mgr.ReopenSession(ctx, reloadedSess, proj, map[string]string{}, nil); err != nil {
+		t.Fatalf("ReopenSession before first message failed: %v", err)
+	}
+	if capturedCfg == nil || !capturedCfg.HandoffPending || capturedCfg.AppendSystemPrompt != handoffText {
+		t.Fatalf("ReopenSession before first message dropped pending handoff: cfg=%+v", capturedCfg)
+	}
+	if !strings.Contains(strings.Join(capturedArgs, " "), "RESTART_SURVIVAL_FACT_909") {
+		t.Fatalf("Claude reopen CLI args missing pending handoff prompt: %v", capturedArgs)
+	}
+
+	// Once the first turn is accepted, MarkActiveSegmentHandoffDelivered flips
+	// status to delivered so a subsequent restart does NOT re-inject the handoff.
+	if err := db.MarkActiveSegmentHandoffDelivered(ctx, sess.ID); err != nil {
+		t.Fatalf("MarkActiveSegmentHandoffDelivered: %v", err)
+	}
+	if err := mgr.StopSession(ctx, sess.ID); err != nil {
+		t.Fatalf("StopSession after first turn: %v", err)
+	}
+	capturedCfg = nil
+	reloadedSess2, _ := db.GetSession(ctx, sess.ID)
+	if err := mgr.ReopenSession(ctx, reloadedSess2, proj, map[string]string{}, nil); err != nil {
+		t.Fatalf("ReopenSession after delivery failed: %v", err)
+	}
+	if capturedCfg == nil || capturedCfg.HandoffPending || capturedCfg.AppendSystemPrompt != "" {
+		t.Fatalf("delivered handoff should NOT be re-injected on later restart: cfg=%+v", capturedCfg)
+	}
+
+	// Also verify AntigravityACPRunner re-attaches pendingPreamble when reopened
+	// before the first turn, keeps it pending on pre-output error, and marks DB
+	// delivered once a real turn succeeds.
+	_, _, err = db.CommitHarnessSwitch(ctx, database.HarnessSwitchCommitParams{
+		SessionID:      sess.ID,
+		ClosingSegment: database.SessionSegment{Backend: "claude_code", Harness: "claude_code", TranscriptSnapshotJSON: "[]"},
+		OpeningSegment: database.SessionSegment{
+			Backend:           "antigravity",
+			Harness:           "antigravity",
+			ProviderSessionID: "agy-reopen-1",
+			HandoffPrompt:     handoffText,
+			HandoffStatus:     "pending",
+		},
+		SessionUpdate: database.SessionHarnessSwitchUpdate{
+			Backend: "antigravity", Harness: "antigravity", ProviderSessionID: "agy-reopen-1", Status: "running",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CommitHarnessSwitch -> agy: %v", err)
+	}
+
+	agyReopen := newAntigravityACPRunner(t.TempDir(), nil, nil, nil, &SessionConfig{
+		SessionID:          sess.ID,
+		ProviderSessionID:  "agy-reopen-1",
+		IsReopen:           true,
+		HandoffPending:     true,
+		AppendSystemPrompt: handoffText,
+	}, db, nil)
+	// Simulate pre-output 429 failure: handoff must stay pending in RAM & DB.
+	agyReopen.activeTurnID = "t1"
+	agyReopen.turnDone = make(chan struct{})
+	agyReopen.inflight = 1
+	agyReopen.inflightPreamble = handoffText
+	agyReopen.inflightPreambleTurnID = "t1"
+	agyReopen.finishPrompt("t1", acp.PromptResult{}, errors.New("429 quota"))
+	if agyReopen.pendingPreamble != handoffText {
+		t.Fatalf("expected pendingPreamble restored after pre-output failure")
+	}
+	segAfterErr, _ := db.GetActiveSessionSegment(ctx, sess.ID)
+	if segAfterErr.HandoffStatus != "pending" {
+		t.Fatalf("DB handoff_status must remain pending after pre-output failure, got %q", segAfterErr.HandoffStatus)
+	}
+
+	// Simulate accepted turn producing output: DB handoff_status flips to delivered.
+	agyReopen.activeTurnID = "t2"
+	agyReopen.turnDone = make(chan struct{})
+	agyReopen.inflight = 1
+	agyReopen.agentTail = "Handled with prior context."
+	agyReopen.inflightPreamble = handoffText
+	agyReopen.inflightPreambleTurnID = "t2"
+	agyReopen.pendingPreamble = ""
+	agyReopen.finishPrompt("t2", acp.PromptResult{StopReason: "end_turn"}, nil)
+	segAfterOK, _ := db.GetActiveSessionSegment(ctx, sess.ID)
+	if segAfterOK.HandoffStatus != "delivered" {
+		t.Fatalf("DB handoff_status must flip to delivered after accepted turn, got %q", segAfterOK.HandoffStatus)
+	}
+}

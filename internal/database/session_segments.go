@@ -33,6 +33,8 @@ type SessionSegment struct {
 	HandoffChars           int          `db:"handoff_chars" json:"handoff_chars"`
 	HandoffMessages        int          `db:"handoff_messages" json:"handoff_messages"`
 	HandoffTruncated       bool         `db:"handoff_truncated" json:"handoff_truncated"`
+	HandoffPrompt          string       `db:"handoff_prompt" json:"-"`
+	HandoffStatus          string       `db:"handoff_status" json:"handoff_status,omitempty"` // "", "pending", "delivered"
 	CodexRowIDStart        int64        `db:"codex_row_id_start" json:"codex_row_id_start"`
 	CodexRowIDEnd          int64        `db:"codex_row_id_end" json:"codex_row_id_end"`
 	TranscriptSnapshotJSON string       `db:"transcript_snapshot_json" json:"-"`
@@ -93,12 +95,34 @@ func migrateV137(tx *sqlx.Tx) error {
 		handoff_chars            INTEGER NOT NULL DEFAULT 0,
 		handoff_messages         INTEGER NOT NULL DEFAULT 0,
 		handoff_truncated        BOOLEAN NOT NULL DEFAULT 0,
+		handoff_prompt           TEXT NOT NULL DEFAULT '',
+		handoff_status           TEXT NOT NULL DEFAULT '',
 		codex_row_id_start       INTEGER NOT NULL DEFAULT 0,
 		codex_row_id_end         INTEGER NOT NULL DEFAULT 0,
 		transcript_snapshot_json TEXT NOT NULL DEFAULT '',
 		UNIQUE(session_id, seq)
 	)`); err != nil {
 		return fmt.Errorf("migrateV137 create session_segments failed: %w", err)
+	}
+	// Ensure handoff_prompt/handoff_status exist on dev databases created
+	// before these columns were added to V137.
+	var colNames []string
+	if err := tx.Select(&colNames, `SELECT name FROM pragma_table_info('session_segments')`); err != nil {
+		return fmt.Errorf("migrateV137 inspect session_segments columns failed: %w", err)
+	}
+	hasCol := map[string]bool{}
+	for _, name := range colNames {
+		hasCol[name] = true
+	}
+	if !hasCol["handoff_prompt"] {
+		if _, err := tx.Exec(`ALTER TABLE session_segments ADD COLUMN handoff_prompt TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("migrateV137 add handoff_prompt failed: %w", err)
+		}
+	}
+	if !hasCol["handoff_status"] {
+		if _, err := tx.Exec(`ALTER TABLE session_segments ADD COLUMN handoff_status TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("migrateV137 add handoff_status failed: %w", err)
+		}
 	}
 	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_session_segments_session_seq
 		ON session_segments(session_id, seq)`); err != nil {
@@ -168,12 +192,14 @@ func (d *DB) CommitHarnessSwitch(ctx context.Context, p HarnessSwitchCommitParam
 				model, requested_model, effort, effective_effort,
 				started_at, ended_at, switch_reason, switched_by,
 				handoff_chars, handoff_messages, handoff_truncated,
+				handoff_prompt, handoff_status,
 				codex_row_id_start, codex_row_id_end, transcript_snapshot_json
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			closedSeg.SessionID, closedSeg.Seq, closedSeg.Backend, closedSeg.Harness, closedSeg.ProviderSessionID,
 			closedSeg.Model, closedSeg.RequestedModel, closedSeg.Effort, closedSeg.EffectiveEffort,
 			closedSeg.StartedAt, closedSeg.EndedAt, closedSeg.SwitchReason, closedSeg.SwitchedBy,
 			closedSeg.HandoffChars, closedSeg.HandoffMessages, closedSeg.HandoffTruncated,
+			closedSeg.HandoffPrompt, closedSeg.HandoffStatus,
 			closedSeg.CodexRowIDStart, closedSeg.CodexRowIDEnd, closedSeg.TranscriptSnapshotJSON,
 		)
 		if err != nil {
@@ -213,6 +239,7 @@ func (d *DB) CommitHarnessSwitch(ctx context.Context, p HarnessSwitchCommitParam
 				effort = ?,
 				effective_effort = ?,
 				ended_at = ?,
+				handoff_status = CASE WHEN handoff_status = 'pending' THEN 'delivered' ELSE handoff_status END,
 				codex_row_id_end = ?,
 				transcript_snapshot_json = ?
 			WHERE id = ?`,
@@ -237,6 +264,9 @@ func (d *DB) CommitHarnessSwitch(ctx context.Context, p HarnessSwitchCommitParam
 		openSeg.StartedAt = now
 	}
 	openSeg.EndedAt = sql.NullTime{}
+	if openSeg.HandoffStatus == "" && strings.TrimSpace(openSeg.HandoffPrompt) != "" {
+		openSeg.HandoffStatus = "pending"
+	}
 
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO session_segments (
@@ -244,12 +274,14 @@ func (d *DB) CommitHarnessSwitch(ctx context.Context, p HarnessSwitchCommitParam
 			model, requested_model, effort, effective_effort,
 			started_at, ended_at, switch_reason, switched_by,
 			handoff_chars, handoff_messages, handoff_truncated,
+			handoff_prompt, handoff_status,
 			codex_row_id_start, codex_row_id_end, transcript_snapshot_json
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, '')`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`,
 		openSeg.SessionID, openSeg.Seq, openSeg.Backend, openSeg.Harness, openSeg.ProviderSessionID,
 		openSeg.Model, openSeg.RequestedModel, openSeg.Effort, openSeg.EffectiveEffort,
 		openSeg.StartedAt, openSeg.SwitchReason, openSeg.SwitchedBy,
 		openSeg.HandoffChars, openSeg.HandoffMessages, openSeg.HandoffTruncated,
+		openSeg.HandoffPrompt, openSeg.HandoffStatus,
 		openSeg.CodexRowIDStart, openSeg.CodexRowIDEnd,
 	)
 	if err != nil {
@@ -394,6 +426,22 @@ func (d *DB) UpdateActiveSessionSegmentProviderID(ctx context.Context, sessionID
 		SET provider_session_id = ?
 		WHERE id = (SELECT id FROM session_segments WHERE session_id = ? ORDER BY seq DESC LIMIT 1)`,
 		providerSessionID, sessionID)
+	return err
+}
+
+// MarkActiveSegmentHandoffDelivered marks the latest segment's persisted
+// handoff prompt as delivered once the first turn on the new harness is
+// accepted, so subsequent restarts do not re-inject it.
+func (d *DB) MarkActiveSegmentHandoffDelivered(ctx context.Context, sessionID string) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	_, err := d.ExecContext(ctx, `
+		UPDATE session_segments
+		SET handoff_status = 'delivered'
+		WHERE id = (SELECT id FROM session_segments WHERE session_id = ? ORDER BY seq DESC LIMIT 1)
+		  AND handoff_status = 'pending'`,
+		sessionID)
 	return err
 }
 

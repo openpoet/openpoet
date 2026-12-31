@@ -750,14 +750,29 @@ func (r *CodexRunner) openThread(ctx context.Context) error {
 	var err error
 
 	if r.cfg.IsReopen {
-		if strings.TrimSpace(r.cfg.ProviderSessionID) == "" {
+		if strings.TrimSpace(r.cfg.ProviderSessionID) == "" && !r.cfg.HandoffPending {
 			return fmt.Errorf("cannot resume Codex thread: provider session id is missing")
 		}
-		params["threadId"] = r.cfg.ProviderSessionID
-		params["excludeTurns"] = true
-		result, err = r.request(ctx, "thread/resume", params)
+		if strings.TrimSpace(r.cfg.ProviderSessionID) != "" {
+			params["threadId"] = r.cfg.ProviderSessionID
+			params["excludeTurns"] = true
+			result, err = r.request(ctx, "thread/resume", params)
+		} else {
+			err = errors.New("provider session id missing")
+		}
 		if err != nil {
-			return fmt.Errorf("resume codex thread %s: %w", r.cfg.ProviderSessionID, err)
+			if r.cfg.HandoffPending {
+				// Reopening before the first turn on a newly switched Codex
+				// segment: start a fresh thread carrying developerInstructions.
+				delete(params, "threadId")
+				delete(params, "excludeTurns")
+				result, err = r.request(ctx, "thread/start", params)
+				if err != nil {
+					return fmt.Errorf("open codex thread after pending handoff restart: %w", err)
+				}
+			} else {
+				return fmt.Errorf("resume codex thread %s: %w", r.cfg.ProviderSessionID, err)
+			}
 		}
 	} else {
 		result, err = r.request(ctx, "thread/start", params)
@@ -940,6 +955,17 @@ func (r *CodexRunner) startOrSteerTurn(ctx context.Context, text string) (string
 		r.mu.Lock()
 		r.activeTurnID = turnID
 		r.mu.Unlock()
+	}
+	r.mu.Lock()
+	markDelivered := r.cfg != nil && r.cfg.HandoffPending
+	if markDelivered {
+		r.cfg.HandoffPending = false
+	}
+	r.mu.Unlock()
+	if markDelivered && r.db != nil && r.cfg != nil {
+		if derr := r.db.MarkActiveSegmentHandoffDelivered(context.Background(), r.cfg.SessionID); derr != nil {
+			log.Printf("[Codex] mark handoff delivered for %s: %v", r.cfg.SessionID, derr)
+		}
 	}
 	r.setCodexPhase("thinking", "Request sent")
 	return method, turnID, nil

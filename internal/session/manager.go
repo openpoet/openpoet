@@ -87,6 +87,9 @@ type Manager struct {
 	// switchRunnerFactory overrides runner creation in SwitchSessionHarness for
 	// deterministic tests without spawning real CLIs. Nil uses production runners.
 	switchRunnerFactory func(project *database.Project, backend BackendStrategy, envVars map[string]string, outputHandler func([]byte), cliArgs []string, cfg *SessionConfig, decryptFunc func(string, string) (string, error)) (Runner, error)
+	// reopenRunnerFactory overrides runner creation in ReopenSession for
+	// deterministic tests without spawning real CLIs. Nil uses production runners.
+	reopenRunnerFactory func(project *database.Project, backend BackendStrategy, envVars map[string]string, outputHandler func([]byte), cliArgs []string, cfg *SessionConfig, decryptFunc func(string, string) (string, error)) (Runner, error)
 	// switchEarlyHealthWait bounds the post-Start health probe for PTY runners
 	// during harness switching (0 uses the default 250ms; negative disables).
 	switchEarlyHealthWait time.Duration
@@ -452,18 +455,25 @@ func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, 
 
 	// Build backend-agnostic session config
 	var transcriptAfterRowID int64
+	var pendingHandoffPrompt string
 	if activeSeg, segErr := m.db.GetActiveSessionSegment(ctx, sessionID); segErr == nil && activeSeg != nil {
 		transcriptAfterRowID = activeSeg.CodexRowIDStart
+		if activeSeg.HandoffStatus == "pending" && strings.TrimSpace(activeSeg.HandoffPrompt) != "" {
+			pendingHandoffPrompt = activeSeg.HandoffPrompt
+		}
 	}
 	cfg := &SessionConfig{
-		SessionID:            sessionID,
-		ProviderSessionID:    session.ProviderSessionID,
-		ServerAddr:           m.serverAddr,
-		ExecPath:             m.execPath,
-		IsReopen:             true,
-		BackendConfig:        sessionmeta.ApplyRuntimeValues(project.BackendConfig, settings.Model, settings.Effort),
-		TranscriptAfterRowID: transcriptAfterRowID,
-		OnEffectiveSettings:  m.effectiveSettingsRecorder(sessionID),
+		SessionID:                    sessionID,
+		ProviderSessionID:            session.ProviderSessionID,
+		ServerAddr:                   m.serverAddr,
+		ExecPath:                     m.execPath,
+		IsReopen:                     true,
+		AppendSystemPrompt:           pendingHandoffPrompt,
+		PreferAppendSystemPromptFile: pendingHandoffPrompt != "",
+		HandoffPending:               pendingHandoffPrompt != "",
+		BackendConfig:                sessionmeta.ApplyRuntimeValues(project.BackendConfig, settings.Model, settings.Effort),
+		TranscriptAfterRowID:         transcriptAfterRowID,
+		OnEffectiveSettings:          m.effectiveSettingsRecorder(sessionID),
 	}
 
 	// Extract special env vars set by API handler
@@ -555,7 +565,9 @@ func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, 
 		m.checkForNotificationTriggers(sessionID, data)
 	}
 
-	if project.Type == "local" {
+	if m.reopenRunnerFactory != nil {
+		runner, err = m.reopenRunnerFactory(project, backend, envVars, outputHandler, cliArgs, cfg, decryptFunc)
+	} else if project.Type == "local" {
 		prepareAntigravityTempDir(backend, sessionID, envVars)
 		if useCodexAppServer(project.Backend, project.BackendConfig) {
 			runner, err = NewCodexRunner(project.Path, envVars, outputHandler, cfg, m.db, m.hub)

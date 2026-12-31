@@ -617,20 +617,32 @@ func (r *AntigravityACPRunner) openSession(ctx context.Context, init acp.Initial
 			r.writeWarning("Could not resume the Antigravity conversation; starting a new one", err.Error())
 		}
 	}
+	handoffPrompt := ""
+	handoffPending := false
+	if r.cfg != nil {
+		handoffPending = r.cfg.HandoffPending
+		if !reopen || handoffPending {
+			handoffPrompt = strings.TrimSpace(r.cfg.AppendSystemPrompt)
+		}
+	}
+	if opened != "" && handoffPending && handoffPrompt != "" {
+		// Resuming an idle Antigravity conversation before the first turn was
+		// accepted: restore the inline preamble so restarting OpenPoet does not
+		// drop the pending handoff context.
+		r.mu.Lock()
+		r.pendingPreamble = neutralizeAgySlashCommands(handoffPrompt)
+		r.mu.Unlock()
+	}
 	if opened == "" {
 		params := acp.NewSessionParams{CWD: r.workDir, MCPServers: mcpServers}
-		prompt := ""
-		if r.cfg != nil && !reopen {
-			prompt = strings.TrimSpace(r.cfg.AppendSystemPrompt)
-		}
-		if prompt != "" {
+		if handoffPrompt != "" {
 			if agyAppendsSystemPrompt(caps) {
 				params.Meta, _ = json.Marshal(map[string]interface{}{
-					"antigravity": map[string]interface{}{"systemPrompt": map[string]interface{}{"append": prompt}},
+					"antigravity": map[string]interface{}{"systemPrompt": map[string]interface{}{"append": handoffPrompt}},
 				})
 			} else {
 				r.mu.Lock()
-				r.pendingPreamble = neutralizeAgySlashCommands(prompt)
+				r.pendingPreamble = neutralizeAgySlashCommands(handoffPrompt)
 				r.mu.Unlock()
 			}
 		}
@@ -1095,17 +1107,28 @@ func (r *AntigravityACPRunner) finishPrompt(turnID string, result acp.PromptResu
 	r.inflight = 0
 	interrupted := r.cancelRequested || result.StopReason == "cancelled"
 	failed := r.turnFailed && !interrupted
+	preOutputFailure := failed && strings.TrimSpace(r.agentTail) == ""
 	if r.inflightPreambleTurnID == turnID {
 		// If the prompt failed before the agent emitted any output (e.g. 429 /
 		// rate limit / rejected before prompt), keep the handoff preamble
-		// pending so the retry still receives prior context.
-		if failed && strings.TrimSpace(r.agentTail) == "" && r.pendingPreamble == "" {
+		// pending so the retry (or a restart) still receives prior context.
+		if preOutputFailure && r.pendingPreamble == "" {
 			r.pendingPreamble = r.inflightPreamble
 		}
 		r.inflightPreamble = ""
 		r.inflightPreambleTurnID = ""
 	}
+	markDelivered := !preOutputFailure && !interrupted && r.pendingPreamble == "" && r.cfg != nil && r.cfg.HandoffPending
+	if markDelivered {
+		r.cfg.HandoffPending = false
+	}
 	r.mu.Unlock()
+
+	if markDelivered && r.db != nil && r.cfg != nil {
+		if derr := r.db.MarkActiveSegmentHandoffDelivered(context.Background(), r.cfg.SessionID); derr != nil {
+			log.Printf("[antigravity] %s: mark handoff delivered: %v", r.sessionLabel(), derr)
+		}
+	}
 
 	if err != nil && !stopping && !interrupted {
 		r.reportPromptError(err)

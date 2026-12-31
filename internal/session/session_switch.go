@@ -281,6 +281,7 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 		HookToken:                    hookToken,
 		AppendSystemPrompt:           req.HandoffPrompt,
 		PreferAppendSystemPromptFile: true,
+		HandoffPending:               strings.TrimSpace(req.HandoffPrompt) != "",
 		DangerouslySkipPermissions:   skipPermissions,
 		BackendConfig:                appliedBackendConfig,
 		TranscriptAfterRowID:         req.CodexRowIDWatermark,
@@ -511,6 +512,8 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 			HandoffChars:      req.HandoffChars,
 			HandoffMessages:   req.HandoffMessages,
 			HandoffTruncated:  req.HandoffTruncated,
+			HandoffPrompt:     req.HandoffPrompt,
+			HandoffStatus:     handoffStatusForPrompt(req.HandoffPrompt),
 			CodexRowIDStart:   req.CodexRowIDWatermark,
 		},
 		SessionUpdate: database.SessionHarnessSwitchUpdate{
@@ -682,6 +685,13 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 		ClosedSegment: closedSeg,
 		OpenedSegment: openedSeg,
 	}, nil
+}
+
+func handoffStatusForPrompt(prompt string) string {
+	if strings.TrimSpace(prompt) == "" {
+		return ""
+	}
+	return "pending"
 }
 
 func (m *Manager) createSwitchRunner(
