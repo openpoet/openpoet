@@ -264,10 +264,15 @@ func (d *DB) HoldWorkspaceLease(ctx context.Context, sessionID string) (bool, er
 // HoldRemoteLeasesAfterRestart runs once at start, before any session does. An
 // orderly stop frees the lanes of the sessions it ends, so a remote session that
 // still has one was cut off with the service: nobody saw its agent exit.
+//
+// Only launches on record without a confirmed exit are held. A session last
+// started by a build without session_remote_launches has no record, so no later
+// start could ever prove its agent gone: holding its lane would refuse the
+// session for good.
 func (d *DB) HoldRemoteLeasesAfterRestart(ctx context.Context) (int64, error) {
 	res, err := d.ExecContext(ctx,
 		`UPDATE workspaces SET leased_by_session_id = 'unconfirmed:' || leased_by_session_id, updated_at = CURRENT_TIMESTAMP
-		 WHERE status = 'leased' AND leased_by_session_id IN (SELECT id FROM sessions)
+		 WHERE status = 'leased' AND leased_by_session_id IN (SELECT session_id FROM session_remote_launches WHERE confirmed = 0)
 			AND project_id IN (SELECT id FROM projects WHERE type = 'remote')`)
 	if err != nil {
 		return 0, err
