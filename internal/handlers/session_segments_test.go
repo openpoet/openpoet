@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -69,7 +70,7 @@ func TestStitchedMultiSegmentTimelineAcrossClaudeAgyCodexClaude(t *testing.T) {
 		ClosingSegment: database.SessionSegment{
 			Backend: "claude_code", Harness: "claude_code", ProviderSessionID: "claude-seg-1",
 			Model: "claude-opus-4-6", StartedAt: t0,
-			TranscriptSnapshotJSON: application.BuildSegmentSnapshotJSON(seg1Events),
+			TranscriptSnapshotJSON: mustSnapshot(t, seg1Events),
 		},
 		OpeningSegment: database.SessionSegment{
 			Backend: "antigravity", Harness: "antigravity", ProviderSessionID: "agy-seg-2",
@@ -103,7 +104,7 @@ func TestStitchedMultiSegmentTimelineAcrossClaudeAgyCodexClaude(t *testing.T) {
 		ClosingSegment: database.SessionSegment{
 			Backend: "antigravity", Harness: "antigravity", ProviderSessionID: "agy-seg-2",
 			Model: "gemini-4-neon", CodexRowIDEnd: wm2,
-			TranscriptSnapshotJSON: application.BuildSegmentSnapshotJSON(seg2Raw),
+			TranscriptSnapshotJSON: mustSnapshot(t, seg2Raw),
 		},
 		OpeningSegment: database.SessionSegment{
 			Backend: "codex", Harness: "codex/app-server", ProviderSessionID: "codex-seg-3",
@@ -169,7 +170,7 @@ func TestStitchedMultiSegmentTimelineAcrossClaudeAgyCodexClaude(t *testing.T) {
 		ClosingSegment: database.SessionSegment{
 			Backend: "codex", Harness: "codex/app-server", ProviderSessionID: "codex-seg-3",
 			Model: "gpt-5.3-codex", CodexRowIDEnd: wm3,
-			TranscriptSnapshotJSON: application.BuildSegmentSnapshotJSON(seg3Raw),
+			TranscriptSnapshotJSON: mustSnapshot(t, seg3Raw),
 		},
 		OpeningSegment: database.SessionSegment{
 			Backend: "claude_code", Harness: "claude_code", ProviderSessionID: "claude-seg-4",
@@ -362,8 +363,18 @@ func (m *httpBusySwitchMgr) IsSessionRunning(_ string) bool                { ret
 func (m *httpBusySwitchMgr) WriteToSession(_ string, _ []byte) error       { return nil }
 func (m *httpBusySwitchMgr) GetSessionOutput(_ string) ([]byte, error)     { return nil, nil }
 func (m *httpBusySwitchMgr) IsSessionBusy(_ string) bool                   { return m.busy }
+func (m *httpBusySwitchMgr) CheckSwitchTarget(_ context.Context, _ *database.Project, _, _ string) (session.SwitchTargetSettings, error) {
+	return session.SwitchTargetSettings{}, nil
+}
+func (m *httpBusySwitchMgr) InterruptForSwitch(_ context.Context, _ string) error {
+	m.busy = false
+	return nil
+}
+func (m *httpBusySwitchMgr) AbandonSwitch(_ context.Context, _ string, cause error) error {
+	return fmt.Errorf("%w: %w", session.ErrSwitchStoppedPrevious, cause)
+}
 func (m *httpBusySwitchMgr) SwitchSessionHarness(_ context.Context, req session.SwitchHarnessManagerRequest) (*session.SwitchHarnessManagerResult, error) {
-	if !req.Force && m.busy {
+	if m.busy {
 		return nil, session.ErrSessionBusy
 	}
 	return nil, context.DeadlineExceeded
@@ -457,7 +468,7 @@ func TestGetSessionEventsDoesNotOverwriteNewSegmentModelFromFrozenSegment(t *tes
 	}
 
 	// Segment 1 (Claude opus) frozen with an assistant event carrying model "claude-opus-4-6".
-	oldSnap := application.BuildSegmentSnapshotJSON([]*jsonlview.SessionEvent{
+	oldSnap := mustSnapshot(t, []*jsonlview.SessionEvent{
 		{
 			Type:      "assistant",
 			UUID:      "old-a1",
@@ -586,7 +597,7 @@ func TestCodexTranscriptUniqueUUIDsAcrossSegmentsAndPreservesCommandsReasoningEr
 	}
 
 	// Switch Antigravity (seg 1) -> Claude (seg 2) -> Antigravity (seg 3).
-	snap1 := application.BuildSegmentSnapshotJSON(seg1Events)
+	snap1 := mustSnapshot(t, seg1Events)
 	if _, _, err := db.CommitHarnessSwitch(ctx, database.HarnessSwitchCommitParams{
 		SessionID: sess.ID,
 		ClosingSegment: database.SessionSegment{
@@ -791,4 +802,13 @@ func TestHandleSessionSourceChangeMultiSegmentUsesStitchedReload(t *testing.T) {
 	if replaying, _ := msg.Data["replaying"].(bool); replaying {
 		t.Fatalf("multi-segment source change must send replaying=false so frontend reloads stitched /events (got %+v)", msg.Data)
 	}
+}
+
+func mustSnapshot(t *testing.T, events []*jsonlview.SessionEvent) string {
+	t.Helper()
+	raw, err := application.BuildSegmentSnapshotJSON(events)
+	if err != nil {
+		t.Fatalf("BuildSegmentSnapshotJSON: %v", err)
+	}
+	return raw
 }

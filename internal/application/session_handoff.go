@@ -970,9 +970,9 @@ func NeutralizeSlashCommandsForPrompt(text string) string {
 // JSON suitable for session_segments.transcript_snapshot_json. Base64 image
 // data is stripped and bulky tool blocks are bounded so SQLite stays lean while
 // keeping full user/assistant prose and UI tool cards intact.
-func BuildSegmentSnapshotJSON(events []*jsonlview.SessionEvent) string {
+func BuildSegmentSnapshotJSON(events []*jsonlview.SessionEvent) (string, error) {
 	if len(events) == 0 {
-		return "[]"
+		return "[]", nil
 	}
 	compact := make([]*jsonlview.SessionEvent, 0, len(events))
 	for _, ev := range events {
@@ -1009,22 +1009,23 @@ func BuildSegmentSnapshotJSON(events []*jsonlview.SessionEvent) string {
 	}
 	raw, err := json.Marshal(compact)
 	if err != nil {
-		return "[]"
+		return "", fmt.Errorf("encode segment snapshot: %w", err)
 	}
-	return string(raw)
+	return string(raw), nil
 }
 
-// ParseSegmentSnapshotJSON restores frozen segment events from JSON.
-func ParseSegmentSnapshotJSON(raw string) []*jsonlview.SessionEvent {
+// ParseSegmentSnapshotJSON restores frozen segment events from JSON. An
+// unreadable snapshot is an error, not an empty segment.
+func ParseSegmentSnapshotJSON(raw string) ([]*jsonlview.SessionEvent, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "[]" {
-		return nil
+		return nil, nil
 	}
 	var events []*jsonlview.SessionEvent
 	if err := json.Unmarshal([]byte(raw), &events); err != nil {
-		return nil
+		return nil, fmt.Errorf("decode segment snapshot: %w", err)
 	}
-	return events
+	return events, nil
 }
 
 func compactToolInput(input any) any {

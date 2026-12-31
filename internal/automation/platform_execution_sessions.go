@@ -407,7 +407,8 @@ type sessionSwitchHarnessPayload struct {
 	Effort                     string `json:"effort,omitempty" doc:"target reasoning effort (default: target backend's project/global default)"`
 	Prompt                     string `json:"prompt,omitempty" doc:"optional first prompt to send after switching; when omitted the new harness starts idle with the handoff context"`
 	Reason                     string `json:"reason,omitempty" doc:"audit reason for switching harnesses (e.g. quota exhausted)"`
-	Force                      bool   `json:"force,omitempty" doc:"interrupt and switch even when a turn or approval is active (default false: refuses with session_busy / 409)"`
+	Force                      bool   `json:"force,omitempty" doc:"stop the agent and switch even when a turn or approval is active (default false: refuses with session_busy / 409). If the switch then fails the session stays stopped, with its history kept"`
+	AllowMissingHistory        bool   `json:"allow_missing_history,omitempty" doc:"switch although the conversation of the current agent was not found (default false: refuses with history_not_found / 409)"`
 	DangerouslySkipPermissions *bool  `json:"dangerously_skip_permissions,omitempty" doc:"override bypass-permissions mode when allowed by project policy"`
 }
 
@@ -963,7 +964,7 @@ func (e *sessionPlatformExecutor) Validate(_ context.Context, input PlatformExec
 		return &executionValidatedCommand{
 			preview: executionPreview(input.Handler, map[string]any{
 				"session_id": sessionID, "backend": payload.Backend, "model": payload.Model,
-				"effort": payload.Effort, "force": payload.Force,
+				"effort": payload.Effort, "force": payload.Force, "allow_missing_history": payload.AllowMissingHistory,
 			}),
 			execute: func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
 				if _, err := e.scopedSession(ctx, input, sessionID); err != nil {
@@ -980,6 +981,7 @@ func (e *sessionPlatformExecutor) Validate(_ context.Context, input PlatformExec
 					Prompt:                     payload.Prompt,
 					Reason:                     payload.Reason,
 					Force:                      payload.Force,
+					AllowMissingHistory:        payload.AllowMissingHistory,
 					DangerouslySkipPermissions: payload.DangerouslySkipPermissions,
 					Authorization:              authorization,
 				})

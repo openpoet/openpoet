@@ -377,14 +377,19 @@ func TestSwitchSessionHarnessBusyGuardAndForceOverride(t *testing.T) {
 		t.Fatalf("busy runner must not be stopped when switch is rejected")
 	}
 
-	// With Force -> succeeds.
+	// Forced: the busy agent is stopped first, then the switch goes through.
+	if err := mgr.InterruptForSwitch(ctx, sess.ID); err != nil {
+		t.Fatalf("InterruptForSwitch: %v", err)
+	}
+	if !busyRunner.stopped {
+		t.Fatalf("forced switch must stop the busy runner before anything else")
+	}
 	res, err := mgr.SwitchSessionHarness(ctx, SwitchHarnessManagerRequest{
 		Session:       sess,
 		Project:       proj,
 		TargetBackend: "antigravity",
 		TargetModel:   "gemini-4-neon",
 		TargetEffort:  "high",
-		Force:         true,
 	})
 	if err != nil {
 		t.Fatalf("forced switch failed: %v", err)
@@ -951,7 +956,8 @@ func TestPendingHandoffSurvivesRestartBeforeFirstMessageAndClearsAfterTurn(t *te
 	}
 
 	// Once the first turn is accepted, MarkActiveSegmentHandoffDelivered flips
-	// status to delivered so a subsequent restart does NOT re-inject the handoff.
+	// status to delivered. Claude Code takes the appended system prompt from each
+	// launch, so later restarts repeat the handoff as background, not as pending.
 	if err := db.MarkActiveSegmentHandoffDelivered(ctx, sess.ID); err != nil {
 		t.Fatalf("MarkActiveSegmentHandoffDelivered: %v", err)
 	}
@@ -963,8 +969,9 @@ func TestPendingHandoffSurvivesRestartBeforeFirstMessageAndClearsAfterTurn(t *te
 	if err := mgr.ReopenSession(ctx, reloadedSess2, proj, map[string]string{}, nil); err != nil {
 		t.Fatalf("ReopenSession after delivery failed: %v", err)
 	}
-	if capturedCfg == nil || capturedCfg.HandoffPending || capturedCfg.AppendSystemPrompt != "" {
-		t.Fatalf("delivered handoff should NOT be re-injected on later restart: cfg=%+v", capturedCfg)
+	if capturedCfg == nil || capturedCfg.HandoffPending ||
+		!strings.HasPrefix(capturedCfg.AppendSystemPrompt, deliveredHandoffNote) || !strings.Contains(capturedCfg.AppendSystemPrompt, handoffText) {
+		t.Fatalf("delivered handoff must be repeated as background on later restarts: cfg=%+v", capturedCfg)
 	}
 
 	// Also verify AntigravityACPRunner re-attaches pendingPreamble when reopened

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -78,7 +79,11 @@ func (h *StructuredViewHandler) ReadCurrentSegmentEvents(ctx context.Context, se
 	if err != nil {
 		return nil, "not_found", nil
 	}
-	activeSeg, _ := h.db.GetActiveSessionSegment(ctx, sessionID)
+	activeSeg, err := h.db.GetActiveSessionSegment(ctx, sessionID)
+	if err != nil {
+		// Without the segment, rows of earlier harnesses would pass as its own.
+		return nil, "", fmt.Errorf("read active session segment: %w", err)
+	}
 	return h.readActiveSegmentTranscript(ctx, sess, activeSeg)
 }
 
@@ -98,10 +103,7 @@ func (h *StructuredViewHandler) readStitchedSessionTranscript(ctx context.Contex
 	}
 	segs, segErr := h.db.ListSessionSegments(ctx, sessionID)
 	if segErr != nil {
-		if strictActive {
-			return nil, "", segErr
-		}
-		return h.readActiveSegmentTranscript(ctx, sess, nil)
+		return nil, "", fmt.Errorf("read session segments: %w", segErr)
 	}
 	if len(segs) == 0 {
 		return h.readActiveSegmentTranscript(ctx, sess, nil)
@@ -111,9 +113,15 @@ func (h *StructuredViewHandler) readStitchedSessionTranscript(ctx context.Contex
 	for i := 0; i < len(segs)-1; i++ {
 		seg := segs[i]
 		next := segs[i+1]
-		if snap := application.ParseSegmentSnapshotJSON(seg.TranscriptSnapshotJSON); len(snap) > 0 {
-			stitched = append(stitched, snap...)
+		snap, snapErr := application.ParseSegmentSnapshotJSON(seg.TranscriptSnapshotJSON)
+		if snapErr != nil {
+			if strictActive {
+				return nil, "", fmt.Errorf("segment %d: %w", seg.Seq, snapErr)
+			}
+			log.Printf("[StructuredView] Session %s segment %d: %v", sessionID, seg.Seq, snapErr)
+			snap = []*jsonlview.SessionEvent{unreadableHistoryEvent(sessionID, seg)}
 		}
+		stitched = append(stitched, snap...)
 		stitched = append(stitched, &jsonlview.SessionEvent{
 			Type:      "harness_switch",
 			UUID:      "harness-switch-" + strconv.Itoa(next.Seq),
@@ -145,9 +153,13 @@ func (h *StructuredViewHandler) readStitchedSessionTranscript(ctx context.Contex
 		if strictActive || len(stitched) == 0 {
 			return nil, "", err
 		}
-		// UI display best-effort: still render frozen earlier segments if the
-		// active segment hit a transient error.
-		return stitched, "", nil
+		// The view still shows the earlier segments, and says that the current
+		// one is missing instead of ending as if nothing had been said.
+		log.Printf("[StructuredView] Session %s segment %d: %v", sessionID, activeSeg.Seq, err)
+		return append(stitched, unreadableHistoryEvent(sessionID, activeSeg)), "", nil
+	}
+	if strictActive && reason != "" && reason != "unsupported_backend" {
+		return nil, reason, nil
 	}
 	if reason == "" && len(activeEvents) > 0 {
 		stitched = append(stitched, activeEvents...)
@@ -156,6 +168,19 @@ func (h *StructuredViewHandler) readStitchedSessionTranscript(ctx context.Contex
 		return nil, reason, nil
 	}
 	return stitched, "", nil
+}
+
+// unreadableHistoryEvent marks a segment whose history could not be read.
+func unreadableHistoryEvent(sessionID string, seg database.SessionSegment) *jsonlview.SessionEvent {
+	return &jsonlview.SessionEvent{
+		Type:      "notice",
+		Level:     "error",
+		UUID:      "history-unreadable-" + strconv.Itoa(seg.Seq),
+		Timestamp: seg.StartedAt,
+		SessionID: sessionID,
+		Title:     "History unavailable",
+		Text:      "The history of this part of the session (" + seg.Backend + ") could not be read. Reload to try again.",
+	}
 }
 
 // platformSessionSegmentTranscriptReader bridges StructuredViewHandler to
@@ -193,6 +218,7 @@ func (a *API) SwitchSessionHarness(w http.ResponseWriter, r *http.Request) {
 		Prompt                     string `json:"prompt"`
 		Reason                     string `json:"reason"`
 		Force                      bool   `json:"force"`
+		AllowMissingHistory        bool   `json:"allow_missing_history"`
 		DangerouslySkipPermissions *bool  `json:"dangerously_skip_permissions"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -218,6 +244,7 @@ func (a *API) SwitchSessionHarness(w http.ResponseWriter, r *http.Request) {
 		Prompt:                     body.Prompt,
 		Reason:                     body.Reason,
 		Force:                      body.Force,
+		AllowMissingHistory:        body.AllowMissingHistory,
 		DangerouslySkipPermissions: body.DangerouslySkipPermissions,
 		Authorization:              authorization,
 	})

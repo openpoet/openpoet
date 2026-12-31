@@ -39,6 +39,9 @@ func executeSwitchSessionHarnessTool(client *APIClient, params map[string]interf
 	if force, ok := params["force"].(bool); ok && force {
 		reqBody["force"] = true
 	}
+	if allow, ok := params["allow_missing_history"].(bool); ok && allow {
+		reqBody["allow_missing_history"] = true
+	}
 
 	payload, err := json.Marshal(reqBody)
 	if err != nil {

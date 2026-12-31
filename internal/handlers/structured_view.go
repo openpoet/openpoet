@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -91,6 +93,13 @@ func NewStructuredViewHandler(db *database.DB, hub *websocket.Hub, decryptFunc f
 	}
 }
 
+// respondUnreadableEvents tells the view that the history exists but could not
+// be read; an empty list would read as "nothing was said yet".
+func respondUnreadableEvents(w http.ResponseWriter, sessionID string, err error) {
+	log.Printf("[StructuredView] Error reading events for session %s: %v", sessionID, err)
+	respondJSON(w, http.StatusOK, map[string]any{"events": []any{}, "reason": "read_failed"})
+}
+
 // GetSessionEvents returns parsed events for a session's structured view,
 // stitching prior frozen segments and harness_switch dividers for multi-segment
 // sessions.
@@ -99,7 +108,12 @@ func (h *StructuredViewHandler) GetSessionEvents(w http.ResponseWriter, r *http.
 
 	// Multi-segment sessions (and Codex/Antigravity sessions with segments)
 	// always read through the stitched reader so the UI sees the full timeline.
-	if segs, err := h.db.ListSessionSegments(r.Context(), sessionID); err == nil && len(segs) > 0 {
+	segs, segErr := h.db.ListSessionSegments(r.Context(), sessionID)
+	if segErr != nil {
+		respondUnreadableEvents(w, sessionID, segErr)
+		return
+	}
+	if len(segs) > 0 {
 		events, reason, err := h.readStitchedSessionTranscript(r.Context(), sessionID, false)
 		if reason != "" && len(events) == 0 {
 			respondJSON(w, http.StatusOK, map[string]any{
@@ -109,8 +123,7 @@ func (h *StructuredViewHandler) GetSessionEvents(w http.ResponseWriter, r *http.
 			return
 		}
 		if err != nil {
-			log.Printf("[StructuredView] Error reading stitched events for session %s: %v", sessionID, err)
-			respondJSON(w, http.StatusOK, []any{})
+			respondUnreadableEvents(w, sessionID, err)
 			return
 		}
 		if events == nil {
@@ -140,8 +153,7 @@ func (h *StructuredViewHandler) GetSessionEvents(w http.ResponseWriter, r *http.
 	}
 
 	if err != nil {
-		log.Printf("[StructuredView] Error reading events for session %s: %v", sessionID, err)
-		respondJSON(w, http.StatusOK, []any{})
+		respondUnreadableEvents(w, sessionID, err)
 		return
 	}
 	if events == nil {
@@ -416,7 +428,13 @@ func (h *StructuredViewHandler) resolveJSONLSourceContext(ctx context.Context, s
 		}, ""
 	}
 
-	// Remote project
+	// Remote project. A lane session runs in its own directory, which keys the
+	// transcript there too.
+	if sess.WorkDir != "" && sess.WorkDir != project.Path {
+		lane := *project
+		lane.Path = sess.WorkDir
+		project = &lane
+	}
 	source := &jsonlSource{
 		isRemote:  true,
 		project:   project,
@@ -493,9 +511,12 @@ func (h *StructuredViewHandler) readRemoteEvents(ctx context.Context, source *js
 	}
 
 	file, err := sftpClient.Open(remotePath)
+	if errors.Is(err, os.ErrNotExist) {
+		log.Printf("[StructuredView] No transcript yet for session %s at %s", source.sessionID, remotePath)
+		return nil, nil
+	}
 	if err != nil {
-		log.Printf("[StructuredView] No transcript yet for session %s at %s: %v", source.sessionID, remotePath, err)
-		return nil, nil // File doesn't exist yet
+		return nil, fmt.Errorf("open remote transcript: %w", err)
 	}
 	defer file.Close()
 	info, err := file.Stat()

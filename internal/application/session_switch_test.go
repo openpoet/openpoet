@@ -113,6 +113,16 @@ func (m *fakeSwitchMgr) IsSessionRunning(id string) bool               { return 
 func (m *fakeSwitchMgr) WriteToSession(_ string, _ []byte) error       { return nil }
 func (m *fakeSwitchMgr) GetSessionOutput(_ string) ([]byte, error)     { return nil, nil }
 func (m *fakeSwitchMgr) IsSessionBusy(_ string) bool                   { return m.busy }
+func (m *fakeSwitchMgr) CheckSwitchTarget(_ context.Context, _ *database.Project, _, _ string) (runtime.SwitchTargetSettings, error) {
+	return runtime.SwitchTargetSettings{}, nil
+}
+func (m *fakeSwitchMgr) InterruptForSwitch(_ context.Context, _ string) error {
+	m.busy = false
+	return nil
+}
+func (m *fakeSwitchMgr) AbandonSwitch(_ context.Context, _ string, cause error) error {
+	return fmt.Errorf("%w: %w", runtime.ErrSwitchStoppedPrevious, cause)
+}
 
 func (m *fakeSwitchMgr) SwitchSessionHarness(_ context.Context, req runtime.SwitchHarnessManagerRequest) (*runtime.SwitchHarnessManagerResult, error) {
 	m.mu.Lock()
@@ -120,7 +130,7 @@ func (m *fakeSwitchMgr) SwitchSessionHarness(_ context.Context, req runtime.Swit
 	m.calls++
 	cp := req
 	m.lastReq = &cp
-	if !req.Force && m.busy {
+	if m.busy {
 		return nil, runtime.ErrSessionBusy
 	}
 	if m.switchErr != nil {

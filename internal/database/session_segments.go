@@ -64,10 +64,17 @@ type SessionHarnessSwitchUpdate struct {
 // modified the session's active segment between preflight and commit.
 var ErrSegmentChanged = errors.New("session active segment changed during harness switch")
 
+// ErrTranscriptAdvanced is returned by CommitHarnessSwitch when the outgoing
+// agent recorded more of the conversation after its history was read.
+var ErrTranscriptAdvanced = errors.New("the conversation advanced during harness switch")
+
 // HarnessSwitchCommitParams describes an atomic harness switch commit.
 type HarnessSwitchCommitParams struct {
 	SessionID          string
 	ExpectedSegmentSeq *int // when non-nil, commit verifies latest segment seq matches (0 = no segments yet)
+	// ExpectedCodexRowID, when non-nil, is the last codex_transcript_events row
+	// the frozen snapshot covers; the commit fails if there is a newer one.
+	ExpectedCodexRowID *int64
 	ClosingSegment     SessionSegment
 	OpeningSegment     SessionSegment
 	SessionUpdate      SessionHarnessSwitchUpdate
@@ -167,6 +174,17 @@ func (d *DB) CommitHarnessSwitch(ctx context.Context, p HarnessSwitchCommitParam
 		}
 		if actualSeq != *p.ExpectedSegmentSeq {
 			return nil, nil, fmt.Errorf("%w: expected seq %d, found %d", ErrSegmentChanged, *p.ExpectedSegmentSeq, actualSeq)
+		}
+	}
+
+	if p.ExpectedCodexRowID != nil {
+		var lastRowID int64
+		if err := tx.GetContext(ctx, &lastRowID,
+			`SELECT COALESCE(MAX(id), 0) FROM codex_transcript_events WHERE session_id = ?`, p.SessionID); err != nil {
+			return nil, nil, fmt.Errorf("read last transcript row: %w", err)
+		}
+		if lastRowID > *p.ExpectedCodexRowID {
+			return nil, nil, ErrTranscriptAdvanced
 		}
 	}
 

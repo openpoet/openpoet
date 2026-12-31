@@ -92,6 +92,7 @@ type CodexRunner struct {
 	turnHooksOnce        sync.Once
 	turnHooks            chan map[string]interface{}
 	staging              bool
+	transcriptRetired    bool
 	stagingEvents        []codexTranscriptEvent
 }
 
@@ -245,6 +246,13 @@ func (r *CodexRunner) ProviderSessionID() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.providerThreadID
+}
+
+// RetireTranscript stops this runner from recording transcript rows.
+func (r *CodexRunner) RetireTranscript() {
+	r.mu.Lock()
+	r.transcriptRetired = true
+	r.mu.Unlock()
 }
 
 // CommitStaging transitions a staged Codex runner to live mode, flushing any
@@ -3467,9 +3475,9 @@ func (r *CodexRunner) appendCodexTranscriptLocked(event codexTranscriptEvent) {
 
 func (r *CodexRunner) publishCodexTranscript(event codexTranscriptEvent) {
 	r.mu.Lock()
-	staging := r.staging
+	muted := r.staging || r.transcriptRetired
 	r.mu.Unlock()
-	if staging || r.hub == nil || r.cfg == nil || r.cfg.SessionID == "" {
+	if muted || r.hub == nil || r.cfg == nil || r.cfg.SessionID == "" {
 		return
 	}
 	r.hub.BroadcastToChannel("session:"+r.cfg.SessionID, &websocket.Message{
@@ -3538,8 +3546,9 @@ func (r *CodexRunner) persistCodexTranscriptEvent(event codexTranscriptEvent) {
 		r.mu.Unlock()
 		return
 	}
+	retired := r.transcriptRetired
 	r.mu.Unlock()
-	if r.db == nil || r.cfg == nil || r.cfg.SessionID == "" || event.ID <= 0 {
+	if retired || r.db == nil || r.cfg == nil || r.cfg.SessionID == "" || event.ID <= 0 {
 		return
 	}
 	err := r.db.InsertCodexTranscriptEvent(context.Background(), &database.CodexTranscriptEvent{

@@ -312,9 +312,9 @@ func (r *AntigravityACPRunner) setPhase(phase, detail string) {
 
 func (r *AntigravityACPRunner) publishState() {
 	r.mu.Lock()
-	staging := r.staging
+	muted := r.staging || r.transcriptRetired
 	r.mu.Unlock()
-	if staging || r.hub == nil || r.cfg == nil || r.cfg.SessionID == "" {
+	if muted || r.hub == nil || r.cfg == nil || r.cfg.SessionID == "" {
 		return
 	}
 	r.hub.BroadcastToChannel("session:"+r.cfg.SessionID, &websocket.Message{
@@ -414,8 +414,9 @@ func (r *AntigravityACPRunner) persistTranscriptEvent(event codexTranscriptEvent
 		r.mu.Unlock()
 		return
 	}
+	retired := r.transcriptRetired
 	r.mu.Unlock()
-	if r.db == nil || r.cfg == nil || r.cfg.SessionID == "" || event.ID <= 0 {
+	if retired || r.db == nil || r.cfg == nil || r.cfg.SessionID == "" || event.ID <= 0 {
 		return
 	}
 	err := r.db.InsertCodexTranscriptEvent(context.Background(), &database.CodexTranscriptEvent{

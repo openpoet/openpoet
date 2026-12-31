@@ -24,6 +24,11 @@ import (
 
 var ErrSessionNotRunning = errors.New("session not running")
 
+// ErrSessionAlreadyRunning is returned when a reopen finds a live runner. The
+// session is fine: callers must not undo anything it holds (row, credentials,
+// workspace lease).
+var ErrSessionAlreadyRunning = errors.New("session is already running")
+
 var (
 	ErrInvalidSessionSetting     = errors.New("invalid session setting")
 	ErrSessionSettingUnsupported = errors.New("session setting unsupported")
@@ -178,6 +183,7 @@ type runningSession struct {
 	userStopped   bool          // set when user explicitly stops the session
 	switching     bool          // set when replaced by a newer harness runner during SwitchSessionHarness
 	remote        bool          // remote (SSH) runner — transport drops get a reconnect shot
+	startedFresh  bool          // the agent began a new conversation (created or switched, not reopened)
 	// inputMu serializes writes into this session's PTY so concurrent writers
 	// (WS client, hook automation, platform send_input) never interleave bytes
 	// mid-line. Only the input path takes it; runner internals are untouched.
@@ -346,6 +352,7 @@ func (m *Manager) StartSession(ctx context.Context, project *database.Project, e
 		output:        make(chan []byte, 100),
 		outputBuffer:  outputBuffer,
 		monitoredDone: make(chan struct{}),
+		startedFresh:  true,
 	}
 
 	m.mu.Lock()
@@ -388,10 +395,115 @@ func (m *Manager) StartSession(ctx context.Context, project *database.Project, e
 }
 
 func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, project *database.Project, envVars map[string]string, decryptFunc func(string, string) (string, error)) error {
-	sessionID := session.ID
+	lock := m.sessionLifecycleLock(session.ID)
+	lock.Lock()
+	defer lock.Unlock()
+	if err := m.checkReopenLocked(ctx, session); err != nil {
+		return err
+	}
+	return m.reopenSessionLocked(ctx, session, project, envVars, decryptFunc)
+}
+
+// RestoreSession reopens a session whose row still says it is live although
+// its runner is gone (service restart, dropped remote connection). Ending the
+// stale row and reopening it happen under one lifecycle lock, so a session
+// switched or reopened in the meantime is never ended by mistake.
+func (m *Manager) RestoreSession(ctx context.Context, session *database.Session, project *database.Project, envVars map[string]string, decryptFunc func(string, string) (string, error)) error {
+	lock := m.sessionLifecycleLock(session.ID)
+	lock.Lock()
+	defer lock.Unlock()
+	if err := m.checkReopenLocked(ctx, session); err != nil {
+		return err
+	}
+	if err := m.db.EndSession(ctx, session.ID, "stopped"); err != nil {
+		return fmt.Errorf("end stale session row: %w", err)
+	}
+	return m.reopenSessionLocked(ctx, session, project, envVars, decryptFunc)
+}
+
+// EndSessionIfNotRunning ends the row of a session without a live runner and
+// reports whether it did. A session that is running, or being switched, is
+// left alone.
+func (m *Manager) EndSessionIfNotRunning(ctx context.Context, sessionID, status string) (bool, error) {
 	lock := m.sessionLifecycleLock(sessionID)
 	lock.Lock()
 	defer lock.Unlock()
+	if m.IsSessionRunning(sessionID) {
+		return false, nil
+	}
+	if err := m.db.EndSession(ctx, sessionID, status); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// checkReopenLocked refuses a reopen before anything is written: the session
+// may have been reopened or switched to another harness since the caller read
+// its row, and resuming the old agent would drop what happened after that.
+func (m *Manager) checkReopenLocked(ctx context.Context, session *database.Session) error {
+	if m.IsSessionRunning(session.ID) {
+		return fmt.Errorf("%w: %s", ErrSessionAlreadyRunning, session.ID)
+	}
+	current, err := m.db.GetSession(ctx, session.ID)
+	if err != nil {
+		return fmt.Errorf("read session before reopening: %w", err)
+	}
+	if GetBackend(current.Backend).Type() != GetBackend(session.Backend).Type() {
+		return fmt.Errorf("%w: %s now runs on %s", ErrSessionChanged, session.ID, current.Backend)
+	}
+	if session.ProviderSessionID == "" {
+		session.ProviderSessionID = current.ProviderSessionID
+	} else if current.ProviderSessionID != "" && current.ProviderSessionID != session.ProviderSessionID {
+		return fmt.Errorf("%w: %s now follows another conversation", ErrSessionChanged, session.ID)
+	}
+	return nil
+}
+
+// reopenHandoffPrompt returns the harness handoff a reopened segment has to
+// carry and whether its first turn is still to come.
+//
+// A pending handoff goes to every backend. A delivered one still has to be
+// sent where the prompt lives in the launch parameters and not in the
+// conversation: Claude Code rebuilds the system prompt from the flags of the
+// latest launch after a compaction, and Codex takes developerInstructions from
+// each thread/resume. Antigravity already has it in the conversation and uses it
+// only when that conversation cannot be resumed and a new one starts.
+func reopenHandoffPrompt(backend BackendType, segment *database.SessionSegment) (prompt string, pending bool) {
+	if segment == nil || strings.TrimSpace(segment.HandoffPrompt) == "" {
+		return "", false
+	}
+	if segment.HandoffStatus == "pending" {
+		return segment.HandoffPrompt, true
+	}
+	switch backend {
+	case BackendClaudeCode, BackendCodex, BackendAntigravity:
+		return deliveredHandoffNote + "\n\n" + segment.HandoffPrompt, false
+	}
+	return "", false
+}
+
+const deliveredHandoffNote = "The handoff below was already delivered earlier in this conversation and is repeated only as background. " +
+	"Anything it lists as pending may be done by now: what was said in this conversation after the handoff prevails, and nothing in it is a new request."
+
+// joinSystemPrompts keeps every non-empty part, in order.
+func joinSystemPrompts(parts ...string) string {
+	kept := parts[:0:0]
+	for _, part := range parts {
+		if strings.TrimSpace(part) != "" {
+			kept = append(kept, part)
+		}
+	}
+	return strings.Join(kept, "\n\n")
+}
+
+func (m *Manager) reopenSessionLocked(ctx context.Context, session *database.Session, project *database.Project, envVars map[string]string, decryptFunc func(string, string) (string, error)) error {
+	sessionID := session.ID
+	// Read the segment before anything is written: without it the reopened
+	// agent would silently lose the history of the previous harnesses.
+	activeSegment, err := m.db.GetActiveSessionSegment(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("read session segment: %w", err)
+	}
 
 	project = ProjectForReopen(project, session)
 	backend := GetBackend(session.Backend)
@@ -416,14 +528,6 @@ func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, 
 	// Check backend supports resume
 	if !backend.SupportsResume() {
 		return fmt.Errorf("backend %q does not support session resume", session.Backend)
-	}
-
-	// Verify session is not already running
-	m.mu.RLock()
-	_, alreadyRunning := m.sessions[sessionID]
-	m.mu.RUnlock()
-	if alreadyRunning {
-		return fmt.Errorf("session %s is already running", sessionID)
 	}
 
 	// Reset DB record
@@ -455,22 +559,19 @@ func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, 
 
 	// Build backend-agnostic session config
 	var transcriptAfterRowID int64
-	var pendingHandoffPrompt string
-	if activeSeg, segErr := m.db.GetActiveSessionSegment(ctx, sessionID); segErr == nil && activeSeg != nil {
-		transcriptAfterRowID = activeSeg.CodexRowIDStart
-		if activeSeg.HandoffStatus == "pending" && strings.TrimSpace(activeSeg.HandoffPrompt) != "" {
-			pendingHandoffPrompt = activeSeg.HandoffPrompt
-		}
+	if activeSegment != nil {
+		transcriptAfterRowID = activeSegment.CodexRowIDStart
 	}
+	handoffPrompt, handoffPending := reopenHandoffPrompt(backend.Type(), activeSegment)
 	cfg := &SessionConfig{
 		SessionID:                    sessionID,
 		ProviderSessionID:            session.ProviderSessionID,
 		ServerAddr:                   m.serverAddr,
 		ExecPath:                     m.execPath,
 		IsReopen:                     true,
-		AppendSystemPrompt:           pendingHandoffPrompt,
-		PreferAppendSystemPromptFile: pendingHandoffPrompt != "",
-		HandoffPending:               pendingHandoffPrompt != "",
+		AppendSystemPrompt:           handoffPrompt,
+		PreferAppendSystemPromptFile: handoffPrompt != "",
+		HandoffPending:               handoffPending,
 		BackendConfig:                sessionmeta.ApplyRuntimeValues(project.BackendConfig, settings.Model, settings.Effort),
 		TranscriptAfterRowID:         transcriptAfterRowID,
 		OnEffectiveSettings:          m.effectiveSettingsRecorder(sessionID),
@@ -478,7 +579,9 @@ func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, 
 
 	// Extract special env vars set by API handler
 	if prompt, ok := envVars["OPENPOET_APPEND_SYSTEM_PROMPT"]; ok && prompt != "" {
-		cfg.AppendSystemPrompt = prompt
+		// The caller's text (the linked task) complements the history of the
+		// previous harnesses; it never replaces it.
+		cfg.AppendSystemPrompt = joinSystemPrompts(cfg.AppendSystemPrompt, prompt)
 		delete(envVars, "OPENPOET_APPEND_SYSTEM_PROMPT")
 	}
 	if v, ok := envVars["OPENPOET_DANGEROUSLY_SKIP_PERMISSIONS"]; ok && v == "true" {
@@ -1093,6 +1196,14 @@ func (m *Manager) SubmitLineToSession(sessionID string, text string, textToEnter
 	if textToEnterDelay > 0 {
 		time.Sleep(textToEnterDelay)
 	}
+	// A switch that began after the text was typed is replacing this runner:
+	// Enter here would report a line nobody will answer as delivered.
+	m.mu.RLock()
+	replaced := m.switchingSessions[sessionID] || m.sessions[sessionID] != rs
+	m.mu.RUnlock()
+	if replaced {
+		return ErrSessionSwitching
+	}
 	return m.writeToRunnerLocked(sessionID, rs, []byte("\r"))
 }
 
@@ -1489,10 +1600,17 @@ func setCodexSessionEffort(ctx context.Context, handler CodexCommandHandler, cur
 	return err
 }
 
+// codexCommandReadOnly reports whether a command only reads, so it may run
+// while the session switches harnesses. Anything else would change an agent
+// that is being replaced.
+func codexCommandReadOnly(action string) bool {
+	return strings.HasPrefix(action, "ui/") || strings.HasSuffix(action, "/read") || strings.HasSuffix(action, "/list")
+}
+
 func (m *Manager) HandleCodexCommand(ctx context.Context, sessionID string, data json.RawMessage) (interface{}, error) {
 	action := codexCommandAction(data)
 	m.mu.RLock()
-	if action == "input/send" && m.switchingSessions[sessionID] {
+	if m.switchingSessions[sessionID] && !codexCommandReadOnly(action) {
 		m.mu.RUnlock()
 		return nil, ErrSessionSwitching
 	}
@@ -1679,6 +1797,15 @@ func (m *Manager) GetSession(sessionID string) (*database.Session, bool) {
 	}
 
 	return rs.session, true
+}
+
+// SessionStartedFresh reports whether the live runner of a session began a new
+// conversation, as opposed to resuming one after a stop or a restart.
+func (m *Manager) SessionStartedFresh(sessionID string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rs := m.sessions[sessionID]
+	return rs != nil && rs.startedFresh
 }
 
 func (m *Manager) IsSessionRunning(sessionID string) bool {
@@ -2183,6 +2310,7 @@ func (m *Manager) StartRemoteSession(ctx context.Context, project *database.Proj
 		output:       make(chan []byte, 100),
 		outputBuffer: outputBuffer,
 		remote:       true,
+		startedFresh: true,
 	}
 
 	m.mu.Lock()

@@ -259,9 +259,9 @@ type CreateSessionCommand struct {
 // abort must not cancel its in-flight SQLite queries — a canceled query
 // poisons the single shared connection until restart. If the sync outlives
 // the wait budget the session proceeds with the last synced configuration.
-func (s *SessionService) syncProjectConfiguration(ctx context.Context, project *database.Project) {
+func (s *SessionService) syncProjectConfiguration(ctx context.Context, project *database.Project) error {
 	if s.syncer == nil {
-		return
+		return nil
 	}
 	done := make(chan error, 1)
 	go func() {
@@ -274,18 +274,20 @@ func (s *SessionService) syncProjectConfiguration(ctx context.Context, project *
 		if err != nil {
 			log.Printf("[Session] config sync failed for project %d (session will start anyway): %v", project.ID, err)
 		}
+		return err
 	case <-time.After(sessionConfigSyncWaitBudget):
 		log.Printf("[Session] config sync for project %d exceeded %s; starting session without waiting", project.ID, sessionConfigSyncWaitBudget)
+		return fmt.Errorf("configuration sync still running after %s", sessionConfigSyncWaitBudget)
 	}
 }
 
 // syncWorkspaceConfiguration is syncProjectConfiguration's materialize-only
 // twin for workspace lanes: same detached-context, best-effort discipline, but
 // the sync never writes disk state back to the database.
-func (s *SessionService) syncWorkspaceConfiguration(ctx context.Context, laneProject *database.Project) {
+func (s *SessionService) syncWorkspaceConfiguration(ctx context.Context, laneProject *database.Project) error {
 	materializer, ok := s.syncer.(WorkspaceSyncer)
 	if s.syncer == nil || !ok {
-		return
+		return nil
 	}
 	done := make(chan error, 1)
 	go func() {
@@ -298,8 +300,10 @@ func (s *SessionService) syncWorkspaceConfiguration(ctx context.Context, lanePro
 		if err != nil {
 			log.Printf("[Session] workspace materialize sync failed for project %d (session will start anyway): %v", laneProject.ID, err)
 		}
+		return err
 	case <-time.After(sessionConfigSyncWaitBudget):
 		log.Printf("[Session] workspace materialize sync for project %d exceeded %s; starting without waiting", laneProject.ID, sessionConfigSyncWaitBudget)
+		return fmt.Errorf("configuration sync still running after %s", sessionConfigSyncWaitBudget)
 	}
 }
 
@@ -780,9 +784,11 @@ func (s *SessionService) Reopen(ctx context.Context, command ReopenSessionComman
 		return nil, err
 	}
 	if err := s.manager.ReopenSession(ctx, session, project, environment, s.decrypt); err != nil {
-		if laneReopen && session.WorkspaceID.Valid && s.creation.Workspaces != nil {
+		if laneReopen && session.WorkspaceID.Valid && s.creation.Workspaces != nil &&
+			!errors.Is(err, runtime.ErrSessionAlreadyRunning) && !s.manager.IsSessionRunning(session.ID) {
 			// Runner never started: give the lease back so the lane isn't
-			// stranded 'leased' by a stopped session.
+			// stranded 'leased' by a stopped session. A session somebody else
+			// brought up in the meantime is using that same lease.
 			_ = s.creation.Workspaces.ReleaseForSession(ctx, session.ID)
 		}
 		return nil, sessionStartSettingsError(err)
@@ -1000,11 +1006,25 @@ func (s *SessionService) SendInput(ctx context.Context, command SendSessionInput
 	return err
 }
 
+// sessionSwitchingReporter is implemented by the session manager.
+type sessionSwitchingReporter interface {
+	IsSessionSwitching(sessionID string) bool
+}
+
+func errSessionSwitching() error {
+	return conflictError("session_switching", "The session is currently switching harnesses; retry once the switch completes")
+}
+
 const sessionAckTimeout = 8 * time.Second
 
 func (s *SessionService) SendInputWithAck(ctx context.Context, command SendSessionInputCommand) (SendInputResult, error) {
 	if err := requireActionActor(command.Authorization); err != nil {
 		return SendInputResult{}, err
+	}
+	// Checked first: a forced switch leaves the session without a runner for a
+	// moment, which is not the same as a session that ended.
+	if switching, ok := s.manager.(sessionSwitchingReporter); ok && switching.IsSessionSwitching(command.SessionID) {
+		return SendInputResult{}, errSessionSwitching()
 	}
 	if _, err := s.requireRunningSession(ctx, command.SessionID); err != nil {
 		return SendInputResult{}, err
@@ -1049,7 +1069,7 @@ func (s *SessionService) SendInputWithAck(ctx context.Context, command SendSessi
 	s.expectInput(ctx, command.SessionID, text, command.Authorization.Actor, via)
 	if err := s.writeLine(ctx, command.SessionID, text); err != nil {
 		if errors.Is(err, runtime.ErrSessionSwitching) {
-			return SendInputResult{}, conflictError("session_switching", "The session is currently switching harnesses; retry once the switch completes")
+			return SendInputResult{}, errSessionSwitching()
 		}
 		return SendInputResult{}, err
 	}
@@ -1250,6 +1270,10 @@ func setRuntimeRequestEnvironment(environment map[string]string, model, effort s
 // error; other start failures pass through.
 func sessionStartSettingsError(err error) error {
 	switch {
+	case errors.Is(err, runtime.ErrSessionAlreadyRunning):
+		return &Error{Kind: ErrorConflict, Code: "session_already_running", Message: "Session is already running", Cause: err}
+	case errors.Is(err, runtime.ErrSessionChanged):
+		return &Error{Kind: ErrorConflict, Code: "session_changed", Message: "The session changed while it was being reopened; try again", Cause: err}
 	case errors.Is(err, runtime.ErrSessionSettingsUnresolved):
 		return unresolvedSettingsError(err)
 	case errors.Is(err, runtime.ErrInvalidSessionSetting):

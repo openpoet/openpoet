@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -19,6 +20,19 @@ import (
 type SessionHarnessSwitcher interface {
 	SwitchSessionHarness(context.Context, runtime.SwitchHarnessManagerRequest) (*runtime.SwitchHarnessManagerResult, error)
 	IsSessionBusy(string) bool
+	// CheckSwitchTarget validates harness, model and effort without touching
+	// the session.
+	CheckSwitchTarget(ctx context.Context, targetProject *database.Project, model, effort string) (runtime.SwitchTargetSettings, error)
+	// InterruptForSwitch stops the live agent of a forced switch before its
+	// history is read; AbandonSwitch closes the session when that switch then
+	// fails.
+	InterruptForSwitch(ctx context.Context, sessionID string) error
+	AbandonSwitch(ctx context.Context, sessionID string, cause error) error
+}
+
+// sessionFreshStarter is optionally implemented by the session manager.
+type sessionFreshStarter interface {
+	SessionStartedFresh(sessionID string) bool
 }
 
 // SessionSwitchCoordinator is optionally implemented by *session.Manager to
@@ -98,7 +112,8 @@ type SwitchHarnessCommand struct {
 	Effort                     string
 	Prompt                     string // optional prompt delivered after switch (D1: never auto-sent when empty)
 	Reason                     string
-	Force                      bool // override 409 busy guard
+	Force                      bool // stop the agent mid-turn (or with an approval pending) and switch
+	AllowMissingHistory        bool // switch although the current agent's conversation was not found
 	DangerouslySkipPermissions *bool
 	Authorization              ActionAuthorization
 }
@@ -168,7 +183,7 @@ func isTier1StructuredBackend(backend, harness string) bool {
 // SwitchHarness switches an existing live or ended session to another harness
 // (or fresh segment on the same harness) while preserving session identity,
 // linked task, worktree lane, plan, and continuous transcript history.
-func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnessCommand) (*SwitchHarnessResult, error) {
+func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnessCommand) (result *SwitchHarnessResult, err error) {
 	if err := requireActionActor(command.Authorization); err != nil {
 		return nil, err
 	}
@@ -204,10 +219,16 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 	// ReopenSession) and block concurrent terminal/prompt input BEFORE reading
 	// session state, segments, or transcript history (Items 3 & 4).
 	lifecycleLockHeld := false
+	deliverPrompt := func() {}
 	if coord, ok := s.harnessSwitcher.(SessionSwitchCoordinator); ok {
 		releaseSwitch := coord.BeginSessionSwitch(command.SessionID)
-		defer releaseSwitch()
+		defer func() {
+			releaseSwitch()
+			deliverPrompt() // input is refused until the switch is released
+		}()
 		lifecycleLockHeld = true
+	} else {
+		defer func() { deliverPrompt() }()
 	}
 
 	// Also serialize against in-flight SendInputWithAck delivery so no prompt
@@ -305,7 +326,10 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 	}
 	releaseLaneOnError := func() {
 		if reLeasedLane && s.creation.Workspaces != nil {
-			_ = s.creation.Workspaces.ReleaseForSession(ctx, sess.ID)
+			// A cancelled request must not leave the lane taken by a stopped session.
+			if err := s.creation.Workspaces.ReleaseForSession(context.WithoutCancel(ctx), sess.ID); err != nil {
+				log.Printf("[Session] %s: release lane after refused harness switch: %v", sess.ID, err)
+			}
 		}
 	}
 
@@ -335,110 +359,14 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 		warnings = append(warnings, tier2GapWarning)
 	}
 
-	// Read prior segments, full stitched transcript (for handoff), outgoing
-	// segment transcript (for frozen snapshot), watermark, task, and write footprint.
-	// Any read error refuses the switch instead of freezing an empty segment []
-	// and telling the target harness there is no history. Proceeding without
-	// history is allowed ONLY when the outgoing backend genuinely has no
-	// structured transcript (reason == "unsupported_backend").
-	var priorSegments []database.SessionSegment
-	var watermark int64
-	if s.segmentStore != nil {
-		segs, segErr := s.segmentStore.ListSessionSegments(ctx, sess.ID)
-		if segErr != nil {
-			releaseLaneOnError()
-			return nil, fmt.Errorf("failed to read session segments before harness switch: %w", segErr)
-		}
-		priorSegments = segs
-		wm, wmErr := s.segmentStore.GetMaxCodexTranscriptRowID(ctx, sess.ID)
-		if wmErr != nil {
-			releaseLaneOnError()
-			return nil, fmt.Errorf("failed to read transcript watermark before harness switch: %w", wmErr)
-		}
-		watermark = wm
-	}
-
-	var fullEvents []*jsonlview.SessionEvent
-	var outgoingEvents []*jsonlview.SessionEvent
-	outgoingHasTranscript := isTier1StructuredBackend(sess.Backend, sess.Harness)
-	if s.segmentTranscripts != nil {
-		evs, fullReason, tErr := s.segmentTranscripts.SessionTranscript(ctx, sess.ID)
-		if tErr != nil {
-			releaseLaneOnError()
-			return nil, validationError("transcript_read_failed", fmt.Sprintf("Cannot switch harness: failed to read session history (%v). Fix the read error and try again so history is not lost.", tErr))
-		}
-		if fullReason != "" && fullReason != "unsupported_backend" {
-			releaseLaneOnError()
-			return nil, validationError("transcript_read_failed", fmt.Sprintf("Cannot switch harness: session history is unavailable (%s)", fullReason))
-		}
-		fullEvents = evs
-
-		curEvs, curReason, cErr := s.segmentTranscripts.CurrentSegmentTranscript(ctx, sess.ID)
-		if cErr != nil {
-			releaseLaneOnError()
-			return nil, validationError("transcript_read_failed", fmt.Sprintf("Cannot switch harness: failed to read current segment history (%v). Fix the read error and try again so history is not lost.", cErr))
-		}
-		if curReason != "" && curReason != "unsupported_backend" {
-			releaseLaneOnError()
-			return nil, validationError("transcript_read_failed", fmt.Sprintf("Cannot switch harness: current segment history is unavailable (%s)", curReason))
-		}
-		if curReason == "unsupported_backend" && tier2GapWarning == "" {
-			tier2GapWarning = fmt.Sprintf(
-				"Previous segment ran on %s, which has no structured transcript; earlier structured segments were preserved, but turns inside %s could not be captured.",
-				sess.Backend, sess.Backend,
-			)
-			warnings = append(warnings, tier2GapWarning)
-		}
-		outgoingEvents = curEvs
-	} else if s.turnTranscripts != nil {
-		evs, fullReason, tErr := s.turnTranscripts.SessionTranscript(ctx, sess.ID)
-		if tErr != nil {
-			releaseLaneOnError()
-			return nil, validationError("transcript_read_failed", fmt.Sprintf("Cannot switch harness: failed to read session history (%v). Fix the read error and try again so history is not lost.", tErr))
-		}
-		if fullReason != "" && fullReason != "unsupported_backend" {
-			releaseLaneOnError()
-			return nil, validationError("transcript_read_failed", fmt.Sprintf("Cannot switch harness: session history is unavailable (%s)", fullReason))
-		}
-		fullEvents = evs
-		outgoingEvents = evs
-	} else if outgoingHasTranscript {
+	linkedTask, err := s.store.GetTaskForSession(ctx, sess.ID)
+	if err != nil {
 		releaseLaneOnError()
-		return nil, validationError("transcript_read_failed", "Cannot switch harness: session history reader is unavailable")
+		return nil, fmt.Errorf("failed to read the session's task before harness switch: %w", err)
 	}
 
-	linkedTask, _ := s.store.GetTaskForSession(ctx, sess.ID)
-	footprint, _ := s.store.SessionWriteFootprint(ctx, sess.ID)
-
-	// Build deterministic, secret-redacted handoff context.
-	handoff := BuildSessionHandoff(HandoffBuildInput{
-		Session:            sess,
-		Project:            project,
-		Task:               linkedTask,
-		Segments:           priorSegments,
-		Events:             fullEvents,
-		WriteFootprint:     footprint,
-		FromBackend:        sess.Backend,
-		FromHarness:        sess.Harness,
-		FromModel:          sess.Model,
-		TargetBackend:      targetBackend,
-		TargetHarness:      targetHarnessName(targetBackend),
-		TargetModel:        model,
-		TargetEffort:       effort,
-		Reason:             reason,
-		Tier2GapWarning:    tier2GapWarning,
-		TargetInlinePrompt: targetBackend == "antigravity",
-	})
-	outgoingSnapshotJSON := BuildSegmentSnapshotJSON(outgoingEvents)
-
-	// Sync target backend configuration (materialize-only in workspace lanes).
-	if laneSwitch {
-		s.syncWorkspaceConfiguration(ctx, targetProject)
-	} else {
-		s.syncProjectConfiguration(ctx, targetProject)
-	}
-
-	// Build runtime environment for target backend.
+	// Everything that can refuse the switch or take long comes before a forced
+	// stop, so the running agent is only interrupted when the rest is ready.
 	environment := map[string]string{}
 	if linkedTask != nil {
 		environment["OPENPOET_TASK_ID"] = fmt.Sprintf("%d", linkedTask.ID)
@@ -454,6 +382,89 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 			environment[k] = v
 		}
 	}
+	if _, err := s.harnessSwitcher.CheckSwitchTarget(ctx, targetProject, model, effort); err != nil {
+		releaseLaneOnError()
+		return nil, switchTargetError(err)
+	}
+	history, err := s.readSwitchHistory(ctx, sess, command.AllowMissingHistory)
+	if err != nil {
+		releaseLaneOnError()
+		return nil, err
+	}
+
+	// Sync target backend configuration (materialize-only in workspace lanes).
+	syncConfiguration := s.syncProjectConfiguration
+	if laneSwitch {
+		syncConfiguration = s.syncWorkspaceConfiguration
+	}
+	if err := syncConfiguration(ctx, targetProject); err != nil {
+		// Not worth refusing, but this harness may never have been set up here.
+		warnings = append(warnings, fmt.Sprintf("Skills, MCP servers or project instructions may be missing in %s: %v", targetHarnessName(targetBackend), err))
+	}
+
+	// A forced switch stops the agent first and only then reads the history:
+	// read while it still runs, the end of the interrupted turn would be in
+	// neither the handoff nor the frozen segment.
+	interrupted := false
+	if command.Force && s.harnessSwitcher.IsSessionBusy(sess.ID) {
+		interrupted = true
+		defer func() {
+			if err == nil {
+				return
+			}
+			if !errors.Is(err, runtime.ErrSwitchStoppedPrevious) {
+				err = s.harnessSwitcher.AbandonSwitch(ctx, sess.ID, err)
+			}
+			err = s.stoppedSwitchError(ctx, sess, err)
+		}()
+		if err := s.harnessSwitcher.InterruptForSwitch(ctx, sess.ID); err != nil {
+			return nil, err
+		}
+		if history, err = s.readSwitchHistory(ctx, sess, command.AllowMissingHistory); err != nil {
+			return nil, err
+		}
+	}
+	if history.gap && tier2GapWarning == "" {
+		tier2GapWarning = fmt.Sprintf(
+			"Previous segment ran on %s, which has no structured transcript; earlier structured segments were preserved, but turns inside %s could not be captured.",
+			sess.Backend, sess.Backend,
+		)
+		warnings = append(warnings, tier2GapWarning)
+	}
+	if history.missing {
+		warnings = append(warnings, "The conversation of the previous agent was not found, so the new one starts without it.")
+	}
+
+	footprint, err := s.store.SessionWriteFootprint(ctx, sess.ID)
+	if err != nil {
+		releaseLaneOnError()
+		return nil, fmt.Errorf("failed to read the files the session changed before harness switch: %w", err)
+	}
+
+	// Build deterministic, secret-redacted handoff context.
+	handoff := BuildSessionHandoff(HandoffBuildInput{
+		Session:            sess,
+		Project:            project,
+		Task:               linkedTask,
+		Segments:           history.segments,
+		Events:             history.full,
+		WriteFootprint:     footprint,
+		FromBackend:        sess.Backend,
+		FromHarness:        sess.Harness,
+		FromModel:          sess.Model,
+		TargetBackend:      targetBackend,
+		TargetHarness:      targetHarnessName(targetBackend),
+		TargetModel:        model,
+		TargetEffort:       effort,
+		Reason:             reason,
+		Tier2GapWarning:    tier2GapWarning,
+		TargetInlinePrompt: targetBackend == "antigravity",
+	})
+	outgoingSnapshotJSON, err := BuildSegmentSnapshotJSON(history.outgoing)
+	if err != nil {
+		releaseLaneOnError()
+		return nil, fmt.Errorf("failed to freeze the current history before harness switch: %w", err)
+	}
 
 	switchedBy := strings.TrimSpace(command.Authorization.Actor.ID)
 	if switchedBy == "" {
@@ -464,8 +475,8 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 	}
 
 	expectedSegmentSeq := 0
-	if len(priorSegments) > 0 {
-		expectedSegmentSeq = priorSegments[len(priorSegments)-1].Seq
+	if n := len(history.segments); n > 0 {
+		expectedSegmentSeq = history.segments[n-1].Seq
 	}
 
 	mgrRes, err := s.harnessSwitcher.SwitchSessionHarness(ctx, runtime.SwitchHarnessManagerRequest{
@@ -481,30 +492,29 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 		HandoffTruncated:     handoff.Truncated,
 		Reason:               reason,
 		SwitchedBy:           switchedBy,
-		Force:                command.Force,
 		LifecycleLockHeld:    lifecycleLockHeld,
 		ExpectedSegmentSeq:   &expectedSegmentSeq,
 		OutgoingSnapshotJSON: outgoingSnapshotJSON,
-		CodexRowIDWatermark:  watermark,
+		CodexRowIDWatermark:  history.watermark,
+		FenceCodexRows:       history.hasWatermark,
 		EnvVars:              environment,
 		DecryptFunc:          s.decrypt,
 	})
 	if err != nil {
+		if interrupted {
+			return nil, err // the messages below are for an agent that still runs
+		}
 		releaseLaneOnError()
 		if errors.Is(err, runtime.ErrSwitchStoppedPrevious) {
-			if s.creation.Workspaces != nil {
-				_ = s.creation.Workspaces.ReleaseForSession(ctx, sess.ID)
-			}
-			return nil, fmt.Errorf("failed to switch harness: the previous runner had to be stopped first and the replacement failed to start; the session is now stopped (history preserved — you can reopen or retry switching): %w", err)
+			return nil, s.stoppedSwitchError(ctx, sess, err)
 		}
-		if errors.Is(err, runtime.ErrSessionBusy) {
+		if errors.Is(err, runtime.ErrSessionBusy) && !command.Force {
 			return nil, conflictError("session_busy", "The session currently has an active turn or pending approval; wait until it is idle, stop it, or pass force=true to interrupt and switch")
 		}
-		if errors.Is(err, runtime.ErrSessionChanged) || errors.Is(err, database.ErrSegmentChanged) {
-			return nil, conflictError("session_changed", "The session state or active segment changed while switching harnesses; refresh and retry")
-		}
-		if errors.Is(err, runtime.ErrSessionSettingsUnresolved) {
-			return nil, validationError("runtime_settings_unconfigured", err.Error())
+		// With force, busy means a turn started after the check above.
+		if errors.Is(err, runtime.ErrSessionBusy) || errors.Is(err, runtime.ErrSessionChanged) ||
+			errors.Is(err, database.ErrSegmentChanged) || errors.Is(err, database.ErrTranscriptAdvanced) {
+			return nil, conflictError("session_changed", "The session moved on while switching harnesses; nothing was switched. Refresh and retry")
 		}
 		return nil, fmt.Errorf("failed to switch harness (previous session and history left intact): %w", err)
 	}
@@ -548,12 +558,10 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 
 	// D1 (idle_with_optional_prompt): start idle and wait for user input;
 	// deliver an initial prompt ONLY if the caller explicitly passed one.
-	if prompt != "" && s.creation.InitialInput != nil {
-		go func(sid, p string) {
-			deliverCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			_ = s.creation.InitialInput.SubmitInitialSessionPrompt(deliverCtx, sid, p)
-		}(mgrRes.Session.ID, prompt)
+	if prompt != "" {
+		deliverPrompt = func() {
+			s.deliverInitialPrompt(context.WithoutCancel(ctx), mgrRes.Session.ID, prompt)
+		}
 	}
 
 	return &SwitchHarnessResult{
@@ -587,6 +595,138 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 		},
 		Warnings: warnings,
 	}, nil
+}
+
+func switchTargetError(err error) error {
+	switch {
+	case errors.Is(err, runtime.ErrSessionSettingsUnresolved):
+		return validationError("runtime_settings_unconfigured", err.Error())
+	case errors.Is(err, runtime.ErrInvalidSessionSetting):
+		return validationError("runtime_setting_invalid", err.Error())
+	}
+	return validationError("unsupported_target", err.Error())
+}
+
+// stoppedSwitchError reports a switch that failed after its session's agent had
+// been stopped: the session no longer runs, so it gives its lane back.
+func (s *SessionService) stoppedSwitchError(ctx context.Context, sess *database.Session, cause error) error {
+	if ErrorCode(cause) == "switch_stopped_session" {
+		return cause
+	}
+	if s.creation.Workspaces != nil {
+		if err := s.creation.Workspaces.ReleaseForSession(context.WithoutCancel(ctx), sess.ID); err != nil {
+			log.Printf("[Session] %s: release lane after failed harness switch: %v", sess.ID, err)
+		}
+	}
+	return &Error{
+		Kind: ErrorConflict,
+		Code: "switch_stopped_session",
+		Message: fmt.Sprintf("failed to switch harness: the previous agent had already been stopped and the switch did not finish; "+
+			"the session is now stopped (history preserved — you can reopen or retry switching): %v", cause),
+		Cause: cause,
+	}
+}
+
+// switchHistory is what the outgoing agent leaves for the handoff (full) and
+// for the frozen snapshot of its own segment (outgoing).
+type switchHistory struct {
+	segments     []database.SessionSegment
+	watermark    int64
+	hasWatermark bool
+	full         []*jsonlview.SessionEvent
+	outgoing     []*jsonlview.SessionEvent
+	gap          bool // the outgoing backend keeps no structured transcript
+	missing      bool // the session was used, but its conversation was not found
+}
+
+// readSwitchHistory reads everything a switch carries over. Any read error
+// refuses the switch instead of freezing an empty segment and telling the next
+// agent there is no history. Going on without history is allowed only when the
+// outgoing backend keeps no structured transcript, when nothing was ever said,
+// or when the caller accepted the loss (allowMissing).
+func (s *SessionService) readSwitchHistory(ctx context.Context, sess *database.Session, allowMissing bool) (*switchHistory, error) {
+	history := &switchHistory{}
+	if s.segmentStore != nil {
+		segments, err := s.segmentStore.ListSessionSegments(ctx, sess.ID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read session segments before harness switch: %w", err)
+		}
+		history.segments = segments
+		// Read before the events: a row recorded in between is then above the
+		// watermark and fails the commit, instead of being lost.
+		history.watermark, err = s.segmentStore.GetMaxCodexTranscriptRowID(ctx, sess.ID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read transcript watermark before harness switch: %w", err)
+		}
+		history.hasWatermark = true
+	}
+
+	structured := isTier1StructuredBackend(sess.Backend, sess.Harness)
+	read := func(what string, events []*jsonlview.SessionEvent, reason string, err error) ([]*jsonlview.SessionEvent, error) {
+		if err != nil {
+			return nil, validationError("transcript_read_failed", fmt.Sprintf("Cannot switch harness: failed to read %s (%v). Fix the read error and try again so history is not lost.", what, err))
+		}
+		if reason == "unsupported_backend" {
+			history.gap = true
+		} else if reason != "" {
+			return nil, validationError("transcript_read_failed", fmt.Sprintf("Cannot switch harness: %s is unavailable (%s)", what, reason))
+		}
+		return events, nil
+	}
+	var err error
+	switch {
+	case s.segmentTranscripts != nil:
+		events, reason, readErr := s.segmentTranscripts.SessionTranscript(ctx, sess.ID)
+		if history.full, err = read("session history", events, reason, readErr); err != nil {
+			return nil, err
+		}
+		history.gap = false // only the current segment decides
+		events, reason, readErr = s.segmentTranscripts.CurrentSegmentTranscript(ctx, sess.ID)
+		if history.outgoing, err = read("current segment history", events, reason, readErr); err != nil {
+			return nil, err
+		}
+	case s.turnTranscripts != nil:
+		events, reason, readErr := s.turnTranscripts.SessionTranscript(ctx, sess.ID)
+		if history.full, err = read("session history", events, reason, readErr); err != nil {
+			return nil, err
+		}
+		history.outgoing = history.full
+	case structured:
+		return nil, validationError("transcript_read_failed", "Cannot switch harness: session history reader is unavailable")
+	}
+
+	if structured && !history.gap && len(history.outgoing) == 0 && s.sessionWasUsed(sess, history.segments) {
+		if !allowMissing {
+			return nil, conflictError("history_not_found", "Cannot switch harness: this session was used, but the conversation of its current agent was not found, so the new agent would start without it. Check that the transcript still exists, or pass allow_missing_history=true to switch anyway")
+		}
+		history.missing = true
+	}
+	return history, nil
+}
+
+// sessionWasUsed reports whether the current agent is known to have received a
+// prompt, so an empty conversation means a lost one.
+func (s *SessionService) sessionWasUsed(sess *database.Session, segments []database.SessionSegment) bool {
+	if n := len(segments); n > 0 && segments[n-1].HandoffStatus != "" {
+		return segments[n-1].HandoffStatus == "delivered"
+	}
+	// Codex and Antigravity record the prompt itself in the database.
+	if sess.Backend != "claude_code" || !sess.LastActivityAt.Valid {
+		return false
+	}
+	if n := len(segments); n > 0 && !sess.LastActivityAt.Time.After(segments[n-1].StartedAt.Add(time.Second)) {
+		return false // only the switch itself
+	}
+	// Starting the agent is activity too. The hooks know better, as long as
+	// they followed this conversation from its beginning.
+	fresh, ok := s.manager.(sessionFreshStarter)
+	if control, hasControl := s.turnControl(); ok && hasControl && fresh.SessionStartedFresh(sess.ID) {
+		activity := control.SessionTurnActivity(sess.ID)
+		if activity.LastEvent != "" && activity.LastPromptAt.IsZero() {
+			return false
+		}
+	}
+	return true
 }
 
 func targetHarnessName(backend string) string {

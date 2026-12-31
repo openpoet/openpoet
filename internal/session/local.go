@@ -119,10 +119,15 @@ func (r *LocalRunner) Start(ctx context.Context) error {
 		}
 		spArgs, spPath, sperr := writeLocalAppendSystemPromptFile(args)
 		if sperr != nil {
-			log.Printf("[local] system prompt file failed, passing it inline: %v", sperr)
-		} else {
-			args, r.systemPromptPath = spArgs, spPath
+			// Inline, the whole handed-over history would show up in the
+			// process listing, or not fit in argv at all.
+			if r.mcpConfigPath != "" {
+				_ = os.Remove(r.mcpConfigPath)
+				r.mcpConfigPath = ""
+			}
+			return fmt.Errorf("prepare system prompt file: %w", sperr)
 		}
+		args, r.systemPromptPath = spArgs, spPath
 	}
 
 	// Create command using full path (avoids needing PATH in env)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"openpoet/internal/database"
+	"openpoet/internal/session"
 )
 
 // restoreReopenError marks an AutoRestoreSession failure that came from
@@ -78,17 +79,21 @@ func NewRemoteReconnector(api *API, db *database.DB, isRunning func(string) bool
 	return &RemoteReconnector{
 		restore:    api.AutoRestoreSession,
 		getSession: db.GetSession,
-		endSession: db.EndSession,
-		isRunning:  isRunning,
-		sleep:      time.Sleep,
-		now:        time.Now,
-		delays:     remoteReconnectDelays,
-		maxDrops:   remoteReconnectMaxDrops,
-		dropSpan:   remoteReconnectDropWindow,
-		inFlight:   map[string]bool{},
-		redropped:  map[string]bool{},
-		drops:      map[string][]time.Time{},
-		logPrefix:  "[RemoteReconnect]",
+		endSession: func(ctx context.Context, sessionID, status string) error {
+			// Never end a session that came back by another path.
+			_, err := api.sessionMgr.EndSessionIfNotRunning(ctx, sessionID, status)
+			return err
+		},
+		isRunning: isRunning,
+		sleep:     time.Sleep,
+		now:       time.Now,
+		delays:    remoteReconnectDelays,
+		maxDrops:  remoteReconnectMaxDrops,
+		dropSpan:  remoteReconnectDropWindow,
+		inFlight:  map[string]bool{},
+		redropped: map[string]bool{},
+		drops:     map[string][]time.Time{},
+		logPrefix: "[RemoteReconnect]",
 	}
 }
 
@@ -192,6 +197,10 @@ func (r *RemoteReconnector) run(sessionID string, firstAttempt int) (again bool)
 		err = r.restore(ctx, sess)
 		if err == nil {
 			log.Printf("%s session %s reconnected (attempt %d/%d)", r.logPrefix, sessionID, attempt+1, total)
+			return
+		}
+		if errors.Is(err, session.ErrSessionChanged) {
+			log.Printf("%s session %s changed while reconnecting — leaving it as it is: %v", r.logPrefix, sessionID, err)
 			return
 		}
 		_ = r.endSession(ctx, sessionID, "error")

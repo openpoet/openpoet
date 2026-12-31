@@ -79,6 +79,7 @@ type AntigravityACPRunner struct {
 	inflightPreamble       string
 	inflightPreambleTurnID string
 	staging                bool
+	transcriptRetired      bool
 	stagingEvents          []codexTranscriptEvent
 
 	// Turn state. A turn is open while prompts are in flight (a second
@@ -191,6 +192,13 @@ func (r *AntigravityACPRunner) IsTurnActive() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.activeTurnID != "" || r.inflight > 0 || len(r.asks) > 0
+}
+
+// RetireTranscript stops this runner from recording transcript rows.
+func (r *AntigravityACPRunner) RetireTranscript() {
+	r.mu.Lock()
+	r.transcriptRetired = true
+	r.mu.Unlock()
 }
 
 // CommitStaging transitions a staged Antigravity runner to live mode, flushing
@@ -621,7 +629,9 @@ func (r *AntigravityACPRunner) openSession(ctx context.Context, init acp.Initial
 	handoffPending := false
 	if r.cfg != nil {
 		handoffPending = r.cfg.HandoffPending
-		if !reopen || handoffPending {
+		// A reopened conversation already has the prompt; a new one started
+		// because the old one could not be resumed does not.
+		if !reopen || handoffPending || opened == "" {
 			handoffPrompt = strings.TrimSpace(r.cfg.AppendSystemPrompt)
 		}
 	}

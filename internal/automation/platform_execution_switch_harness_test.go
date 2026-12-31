@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -92,8 +93,18 @@ func (m *switchExecManager) IsSessionRunning(_ string) bool                { ret
 func (m *switchExecManager) WriteToSession(_ string, _ []byte) error       { return nil }
 func (m *switchExecManager) GetSessionOutput(_ string) ([]byte, error)     { return nil, nil }
 func (m *switchExecManager) IsSessionBusy(_ string) bool                   { return m.busy }
+func (m *switchExecManager) CheckSwitchTarget(_ context.Context, _ *database.Project, _, _ string) (runtime.SwitchTargetSettings, error) {
+	return runtime.SwitchTargetSettings{}, nil
+}
+func (m *switchExecManager) InterruptForSwitch(_ context.Context, _ string) error {
+	m.busy = false
+	return nil
+}
+func (m *switchExecManager) AbandonSwitch(_ context.Context, _ string, cause error) error {
+	return fmt.Errorf("%w: %w", runtime.ErrSwitchStoppedPrevious, cause)
+}
 func (m *switchExecManager) SwitchSessionHarness(_ context.Context, req runtime.SwitchHarnessManagerRequest) (*runtime.SwitchHarnessManagerResult, error) {
-	if !req.Force && m.busy {
+	if m.busy {
 		return nil, runtime.ErrSessionBusy
 	}
 	if m.err != nil {
