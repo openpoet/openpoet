@@ -128,7 +128,12 @@ var migrations = []Migration{
 
 // RunMigrations applies all pending migrations to the database.
 func RunMigrations(db *sqlx.DB) error {
-	// Create schema_version table if it doesn't exist
+	return runMigrations(db, migrations)
+}
+
+func runMigrations(db *sqlx.DB, list []Migration) error {
+	// Keep schema_version for compatibility with older binaries (e.g. rollback
+	// to pre-ledger builds that only read SELECT version FROM schema_version).
 	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_version (
 		version INTEGER NOT NULL,
 		applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -137,8 +142,36 @@ func RunMigrations(db *sqlx.DB) error {
 		return fmt.Errorf("failed to create schema_version table: %w", err)
 	}
 
-	// Get current version
+	// Track each applied migration version individually so out-of-order
+	// migrations across branches (e.g. V137 applied before V105..V134) are not
+	// permanently skipped.
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+		version INTEGER PRIMARY KEY,
+		applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+	)`)
+	if err != nil {
+		return fmt.Errorf("failed to create schema_migrations table: %w", err)
+	}
+
+	// Validate and sort a shallow copy by ascending version so slice order
+	// after merges cannot apply pending migrations out of sequence.
+	ordered := make([]Migration, len(list))
+	copy(ordered, list)
+	sort.Slice(ordered, func(i, j int) bool {
+		return ordered[i].Version < ordered[j].Version
+	})
+	for i, m := range ordered {
+		if m.Version <= 0 {
+			return fmt.Errorf("invalid migration version %d (%s)", m.Version, m.Description)
+		}
+		if i > 0 && ordered[i-1].Version == m.Version {
+			return fmt.Errorf("duplicate migration version %d", m.Version)
+		}
+	}
+
+	// Read legacy high-water mark from schema_version.
 	var currentVersion int
+	var hasVersionRow bool
 	err = db.Get(&currentVersion, "SELECT version FROM schema_version LIMIT 1")
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -146,11 +179,58 @@ func RunMigrations(db *sqlx.DB) error {
 		} else {
 			return fmt.Errorf("failed to read schema version: %w", err)
 		}
+	} else {
+		hasVersionRow = true
 	}
 
-	// Apply pending migrations
-	for _, m := range migrations {
-		if m.Version <= currentVersion {
+	// Load already-applied migration versions from the ledger.
+	var appliedVersions []int
+	if err := db.Select(&appliedVersions, "SELECT version FROM schema_migrations"); err != nil {
+		return fmt.Errorf("failed to read schema_migrations: %w", err)
+	}
+	applied := make(map[int]bool, len(appliedVersions))
+	for _, v := range appliedVersions {
+		applied[v] = true
+	}
+
+	// Initial backfill for databases upgraded from pre-ledger builds: mark ALL
+	// versions 1..currentVersion as applied, not just those present in this
+	// binary's migrations slice. Otherwise a DB already at e.g. V134 from main
+	// opened on a branch carrying 1..104+137 would omit 105..134 from
+	// schema_migrations and re-apply them when reopened on main.
+	if len(applied) == 0 && currentVersion > 0 {
+		tx, err := db.Beginx()
+		if err != nil {
+			return fmt.Errorf("failed to begin schema_migrations backfill transaction: %w", err)
+		}
+		var existingCount int
+		if err := tx.Get(&existingCount, "SELECT COUNT(*) FROM schema_migrations"); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("failed to check schema_migrations count: %w", err)
+		}
+		if existingCount == 0 {
+			for v := 1; v <= currentVersion; v++ {
+				if _, err := tx.Exec("INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)", v); err != nil {
+					tx.Rollback()
+					return fmt.Errorf("failed to backfill schema_migrations version %d: %w", v, err)
+				}
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("failed to commit schema_migrations backfill: %w", err)
+		}
+		appliedVersions = nil
+		if err := db.Select(&appliedVersions, "SELECT version FROM schema_migrations"); err != nil {
+			return fmt.Errorf("failed to reload schema_migrations: %w", err)
+		}
+		for _, v := range appliedVersions {
+			applied[v] = true
+		}
+	}
+
+	// Apply every migration not yet recorded in schema_migrations.
+	for _, m := range ordered {
+		if applied[m.Version] {
 			continue
 		}
 
@@ -164,15 +244,23 @@ func RunMigrations(db *sqlx.DB) error {
 			return fmt.Errorf("migration v%d (%s) failed: %w", m.Version, m.Description, err)
 		}
 
-		// Update or insert schema version
-		if currentVersion == 0 && m.Version == 1 {
-			_, err = tx.Exec("INSERT INTO schema_version (version) VALUES (?)", m.Version)
-		} else {
-			_, err = tx.Exec("UPDATE schema_version SET version = ?, applied_at = CURRENT_TIMESTAMP", m.Version)
-		}
-		if err != nil {
+		if _, err := tx.Exec("INSERT INTO schema_migrations (version) VALUES (?)", m.Version); err != nil {
 			tx.Rollback()
-			return fmt.Errorf("failed to update schema version to %d: %w", m.Version, err)
+			return fmt.Errorf("failed to record migration v%d in schema_migrations: %w", m.Version, err)
+		}
+
+		// Maintain schema_version as the monotonic high-water mark so older
+		// binaries keep seeing the highest applied version.
+		if !hasVersionRow {
+			if _, err := tx.Exec("INSERT INTO schema_version (version) VALUES (?)", m.Version); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("failed to update schema version to %d: %w", m.Version, err)
+			}
+		} else if m.Version > currentVersion {
+			if _, err := tx.Exec("UPDATE schema_version SET version = ?, applied_at = CURRENT_TIMESTAMP", m.Version); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("failed to update schema version to %d: %w", m.Version, err)
+			}
 		}
 
 		if err := tx.Commit(); err != nil {
@@ -180,7 +268,11 @@ func RunMigrations(db *sqlx.DB) error {
 		}
 
 		log.Printf("[DB] Migration v%d: %s - OK", m.Version, m.Description)
-		currentVersion = m.Version
+		applied[m.Version] = true
+		if !hasVersionRow || m.Version > currentVersion {
+			currentVersion = m.Version
+			hasVersionRow = true
+		}
 	}
 
 	log.Printf("[DB] Schema version: %d", currentVersion)

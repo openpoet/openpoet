@@ -97,11 +97,24 @@ func TestSessionSegmentsMigrationIdempotent(t *testing.T) {
 		t.Fatalf("CommitHarnessSwitch: %v", err)
 	}
 
-	if _, err := db.Exec(`UPDATE schema_version SET version = 104`); err != nil {
-		t.Fatalf("reset schema_version: %v", err)
+	if _, err := db.Exec(`DELETE FROM schema_migrations WHERE version = 137; UPDATE schema_version SET version = 104`); err != nil {
+		t.Fatalf("reset migration 137 state: %v", err)
 	}
 	if err := RunMigrations(db.DB); err != nil {
 		t.Fatalf("re-run migrations: %v", err)
+	}
+	if err := db.Get(&ver, `SELECT version FROM schema_version LIMIT 1`); err != nil {
+		t.Fatalf("read schema_version after re-run: %v", err)
+	}
+	if ver != 137 {
+		t.Fatalf("expected schema_version 137 after re-run, got %d", ver)
+	}
+	var ledgerCount int
+	if err := db.Get(&ledgerCount, `SELECT COUNT(*) FROM schema_migrations WHERE version = 137`); err != nil {
+		t.Fatalf("read schema_migrations after re-run: %v", err)
+	}
+	if ledgerCount != 1 {
+		t.Fatalf("expected version 137 in schema_migrations after re-run, got %d", ledgerCount)
 	}
 	segs, err := db.ListSessionSegments(ctx, sess.ID)
 	if err != nil {
