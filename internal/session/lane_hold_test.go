@@ -140,6 +140,61 @@ func TestLostRemoteAgentHoldsTheLaneUntilItIsGone(t *testing.T) {
 	}
 }
 
+// A session started by a build that kept no launch record comes back with its
+// lane on the first start of this one, and is held like any other from then on.
+func TestSessionWithoutLaunchRecordIsRestoredWithItsLane(t *testing.T) {
+	skipWithoutProc(t)
+	mgr, db, proj, sess := openSwitchTestManager(t)
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `UPDATE projects SET type = 'remote' WHERE id = ?`, proj.ID); err != nil {
+		t.Fatal(err)
+	}
+	lane, owner := leaseLane(t, db, sess)
+	// What a stop of the whole service leaves: the row live, its lane leased.
+	if held, err := db.HoldRemoteLeasesAfterRestart(ctx); held != 0 || err != nil {
+		t.Fatalf("held at start = %d, %v", held, err)
+	}
+	if _, err := db.ReleaseOrphanWorkspaceLeases(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if owner() != sess.ID || db.LeaseWorkspaceForSession(ctx, lane, "another-session") == nil {
+		t.Fatalf("lane owner = %q", owner())
+	}
+	host := startShellSSHHost(t)
+	host.installAgent(t, "claude", survivor)
+	runner := startSurvivor(t, host, sess.ID)
+	mgr.reopenRunnerFactory = func(*database.Project, BackendStrategy, map[string]string, func([]byte), []string, *SessionConfig, func(string, string) (string, error)) (Runner, error) {
+		return runner, nil
+	}
+	// The restore marks the row stopped before reopening it.
+	if err := db.EndSession(ctx, sess.ID, "stopped"); err != nil {
+		t.Fatal(err)
+	}
+	row, _ := db.GetSession(ctx, sess.ID)
+	if err := mgr.ReopenSession(ctx, row, proj, map[string]string{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if owner() != sess.ID {
+		t.Fatalf("lane owner after restoring = %q", owner())
+	}
+	if held, err := db.HoldRemoteLeasesAfterRestart(ctx); held != 1 || err != nil {
+		t.Fatalf("held at the next start = %d, %v", held, err)
+	}
+	// An agent seen to exit has nothing left to hold the lane for.
+	if err := db.ConfirmWorkspaceLease(ctx, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ConfirmRemoteExit(ctx, sess.ID, runner.launchID); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := db.HoldRemoteLeasesAfterRestart(ctx); held != 0 || err != nil {
+		t.Fatalf("held after a confirmed exit = %d, %v", held, err)
+	}
+	if err := mgr.StopSession(ctx, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The host answers that an earlier agent could not be stopped: the new one does
 // not start, and the lane is not let go with the failed reopen.
 func TestReopenNextToAnUnstoppableAgentHoldsTheLane(t *testing.T) {
