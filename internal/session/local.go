@@ -263,6 +263,15 @@ func (r *LocalRunner) Stop() error {
 	return nil
 }
 
+// Kill ends the process without the grace period of Stop.
+func (r *LocalRunner) Kill() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cmd != nil && r.cmd.Process != nil {
+		sendKillSignal(r.cmd.Process)
+	}
+}
+
 func (r *LocalRunner) Write(data []byte) (int, error) {
 	r.mu.Lock()
 	ptmx := r.ptmx

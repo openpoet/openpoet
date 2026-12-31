@@ -213,12 +213,14 @@ func (d *DB) ReleaseWorkspaceReservation(ctx context.Context, workspaceID, token
 
 // LeaseWorkspaceForSession takes (or re-takes) the lease for a session:
 // a ready lane, or one this session already holds — the reopen/auto-restore
-// path, where the row may still carry the lease from before a crash.
+// path, where the row may still carry the lease from before a crash. A held
+// lane stays held: coming back does not prove that the earlier agent is gone.
 func (d *DB) LeaseWorkspaceForSession(ctx context.Context, workspaceID, sessionID string) error {
 	res, err := d.ExecContext(ctx,
-		`UPDATE workspaces SET leased_by_session_id = ?, status = 'leased', updated_at = CURRENT_TIMESTAMP
-		 WHERE id = ? AND (status = 'ready' OR leased_by_session_id = ?)`,
-		sessionID, workspaceID, sessionID)
+		`UPDATE workspaces SET status = 'leased', updated_at = CURRENT_TIMESTAMP,
+			leased_by_session_id = CASE WHEN leased_by_session_id = ? THEN leased_by_session_id ELSE ? END
+		 WHERE id = ? AND status <> 'removed' AND (status = 'ready' OR leased_by_session_id IN (?, ?))`,
+		UnconfirmedLeaseOwner(sessionID), sessionID, workspaceID, sessionID, UnconfirmedLeaseOwner(sessionID))
 	if err != nil {
 		return err
 	}
@@ -226,6 +228,59 @@ func (d *DB) LeaseWorkspaceForSession(ctx context.Context, workspaceID, sessionI
 		return fmt.Errorf("workspace %s is leased by another session", workspaceID)
 	}
 	return nil
+}
+
+const unconfirmedLeasePrefix = "unconfirmed:"
+
+// UnconfirmedLeaseOwner is the lease owner of a lane whose session ended
+// without proof that its agent exited. No ordinary release matches it.
+func UnconfirmedLeaseOwner(sessionID string) string { return unconfirmedLeasePrefix + sessionID }
+
+// UnconfirmedLeaseSession returns the session behind such an owner, or "".
+func UnconfirmedLeaseSession(owner string) string {
+	sessionID, held := strings.CutPrefix(owner, unconfirmedLeasePrefix)
+	if !held {
+		return ""
+	}
+	return sessionID
+}
+
+// HoldWorkspaceLease keeps the session's lane taken until its agent's exit is
+// confirmed, a lane still under the reservation of its creation included. It
+// reports whether it held a lane that was not held yet.
+func (d *DB) HoldWorkspaceLease(ctx context.Context, sessionID string) (bool, error) {
+	res, err := d.ExecContext(ctx,
+		`UPDATE workspaces SET leased_by_session_id = ?, updated_at = CURRENT_TIMESTAMP
+		 WHERE status = 'leased' AND (leased_by_session_id = ? OR (leased_by_session_id LIKE 'pending:%'
+			AND id = (SELECT workspace_id FROM sessions WHERE id = ?)))`,
+		UnconfirmedLeaseOwner(sessionID), sessionID, sessionID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// HoldRemoteLeasesAfterRestart runs once at start, before any session does. An
+// orderly stop frees the lanes of the sessions it ends, so a remote session that
+// still has one was cut off with the service: nobody saw its agent exit.
+func (d *DB) HoldRemoteLeasesAfterRestart(ctx context.Context) (int64, error) {
+	res, err := d.ExecContext(ctx,
+		`UPDATE workspaces SET leased_by_session_id = 'unconfirmed:' || leased_by_session_id, updated_at = CURRENT_TIMESTAMP
+		 WHERE status = 'leased' AND leased_by_session_id IN (SELECT id FROM sessions)
+			AND project_id IN (SELECT id FROM projects WHERE type = 'remote')`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// ConfirmWorkspaceLease ends the hold: the lane is an ordinary lease again.
+func (d *DB) ConfirmWorkspaceLease(ctx context.Context, sessionID string) error {
+	_, err := d.ExecContext(ctx,
+		`UPDATE workspaces SET leased_by_session_id = ?, updated_at = CURRENT_TIMESTAMP
+		 WHERE leased_by_session_id = ? AND status = 'leased'`, sessionID, UnconfirmedLeaseOwner(sessionID))
+	return err
 }
 
 // ReleaseWorkspaceLeaseBySession frees any lease the ended session held.
@@ -238,14 +293,19 @@ func (d *DB) ReleaseWorkspaceLeaseBySession(ctx context.Context, sessionID strin
 
 // ReleaseOrphanWorkspaceLeases is the boot-time sweep: frees leases held by
 // sessions that are no longer alive (crash-time strands, failed restores) and
-// pending reservations older than ten minutes. Returns rows freed.
+// pending reservations older than ten minutes. A lane held for an unconfirmed
+// exit is freed only in a local project, whose agents ended with the service; a
+// remote agent may have outlived it. Returns rows freed.
 func (d *DB) ReleaseOrphanWorkspaceLeases(ctx context.Context) (int64, error) {
 	res, err := d.ExecContext(ctx,
 		`UPDATE workspaces SET leased_by_session_id = NULL, status = 'ready', updated_at = CURRENT_TIMESTAMP
 		 WHERE status = 'leased' AND (
 			(leased_by_session_id LIKE 'pending:%' AND updated_at < datetime('now', '-10 minutes'))
-			OR (leased_by_session_id NOT LIKE 'pending:%' AND leased_by_session_id NOT IN
-				(SELECT id FROM sessions WHERE status IN ('starting', 'running')))
+			OR (leased_by_session_id NOT LIKE 'pending:%' AND leased_by_session_id NOT LIKE 'unconfirmed:%'
+				AND leased_by_session_id NOT IN (SELECT id FROM sessions WHERE status IN ('starting', 'running')))
+			OR (leased_by_session_id LIKE 'unconfirmed:%'
+				AND substr(leased_by_session_id, 13) NOT IN (SELECT id FROM sessions WHERE status IN ('starting', 'running'))
+				AND project_id IN (SELECT id FROM projects WHERE type = 'local'))
 		 )`)
 	if err != nil {
 		return 0, err

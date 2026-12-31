@@ -58,6 +58,8 @@ type ProviderIDReporter interface {
 // rows would be read as part of the segment that replaced it.
 type TranscriptRetirer interface {
 	RetireTranscript()
+	// ResumeTranscript undoes it when the runner was not replaced after all.
+	ResumeTranscript()
 }
 
 // StagingRunner is implemented by runners that suppress DB/WS side effects
@@ -304,23 +306,20 @@ func (m *Manager) InterruptForSwitch(ctx context.Context, sessionID string) erro
 	if rs == nil {
 		return nil
 	}
-	return m.detachForSwitch(sessionID, rs)
+	return m.detachForSwitch(ctx, sessionID, rs)
 }
 
 // detachForSwitch stops the agent rs and takes it out of the session, but only
 // once it has exited. An agent that does not exit stays registered, with its
 // row, lane and files, and the error is ErrAgentDidNotExit; when it exits later
-// its monitor ends the session as for any other stop.
-func (m *Manager) detachForSwitch(sessionID string, rs *runningSession) error {
+// its monitor ends the session as for any other stop. With
+// ErrAgentExitUnconfirmed the session has ended and only its lane is held.
+func (m *Manager) detachForSwitch(ctx context.Context, sessionID string, rs *runningSession) error {
 	m.mu.Lock()
-	if m.sessions[sessionID] != rs {
-		m.mu.Unlock()
-		return ErrSessionChanged
-	}
 	rs.switching = true // its monitor leaves the session's end to the switch
 	m.mu.Unlock()
 
-	exited := stopOutgoingAgent(sessionID, rs)
+	exited := stopWithin(sessionID, rs.runner, rs.cancel, interruptStopWait)
 
 	m.mu.Lock()
 	if !exited && m.sessions[sessionID] == rs {
@@ -336,27 +335,62 @@ func (m *Manager) detachForSwitch(sessionID string, rs *runningSession) error {
 	}
 	m.mu.Unlock()
 	cleanupAntigravityTempDir(rs.session, sessionID)
+	if !exitConfirmed(rs.runner) {
+		m.holdLaneOfLostAgent(sessionID)
+		log.Printf("[Session] %s: %v", sessionID, m.AbandonSwitch(ctx, sessionID, ErrAgentExitUnconfirmed))
+		return ErrAgentExitUnconfirmed
+	}
 	return nil
 }
 
-// stopOutgoingAgent asks the agent to stop, kills it if it does not, and
-// reports whether it exited.
-func stopOutgoingAgent(sessionID string, rs *runningSession) bool {
-	if err := rs.runner.Stop(); err != nil {
-		log.Printf("[Session] %s: stop outgoing agent for harness switch: %v", sessionID, err)
+// detachOutgoing takes the session's agent out of it before the replacement
+// takes over its worktree. Everything that can still refuse the switch is
+// checked first, with the input already blocked. detached reports that the
+// agent is gone, so that a later failure leaves the session without one.
+func (m *Manager) detachOutgoing(ctx context.Context, req SwitchHarnessManagerRequest, rs *runningSession) (detached bool, err error) {
+	sessionID := req.Session.ID
+	m.mu.Lock()
+	if m.sessions[sessionID] != rs {
+		m.mu.Unlock()
+		return false, ErrSessionChanged
 	}
-	exited := waitRunnerDone(rs.runner, interruptStopWait)
-	rs.cancel()
-	return exited || waitRunnerDone(rs.runner, interruptStopWait)
-}
+	if rs != nil {
+		rs.switching = true
+	}
+	m.mu.Unlock()
 
-func waitRunnerDone(runner Runner, wait time.Duration) bool {
-	select {
-	case <-runner.Done():
-		return true
-	case <-time.After(wait):
-		return false
+	if rs != nil && m.IsSessionBusy(sessionID) {
+		err = ErrSessionBusy
+	} else {
+		var expectedRowID *int64
+		if req.FenceCodexRows {
+			expectedRowID = &req.CodexRowIDWatermark
+		}
+		err = m.db.CheckHarnessSwitchFence(ctx, sessionID, req.ExpectedSegmentSeq, expectedRowID)
 	}
+	if rs == nil {
+		return false, err
+	}
+	if err != nil {
+		m.mu.Lock()
+		rs.switching = false
+		stillRuns := m.sessions[sessionID] == rs
+		m.mu.Unlock()
+		// Gone: it exited by itself meanwhile and its monitor left the end to us.
+		return !stillRuns, err
+	}
+
+	retirer, _ := rs.runner.(TranscriptRetirer)
+	if retirer != nil {
+		retirer.RetireTranscript()
+	}
+	if err := m.detachForSwitch(ctx, sessionID, rs); err != nil {
+		if retirer != nil {
+			retirer.ResumeTranscript()
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // AbandonSwitch ends a session whose runner was already stopped for a switch
@@ -402,6 +436,9 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 
 	if m.IsSessionBusy(sessionID) {
 		return nil, ErrSessionBusy
+	}
+	if err := m.refuseWithOrphans(sessionID); err != nil {
+		return nil, err
 	}
 
 	targetProject := TargetProjectForSwitch(req.Project, req.TargetBackend)
@@ -533,35 +570,39 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 	sameBackendLive := oldRS != nil && oldRS.session != nil &&
 		string(GetBackend(oldRS.session.Backend).Type()) == string(targetType)
 
-	cleanupSameBackendFailure := func(cause error) error {
-		cleanupAntigravityTempDir(oldRS.session, sessionID)
-		return m.AbandonSwitch(ctx, sessionID, cause)
+	// A failure leaves the outgoing agent running until detached; from then on
+	// the session has no agent, and ends.
+	detached := false
+	fail := func(cause error) error {
+		if detached {
+			return m.AbandonSwitch(ctx, sessionID, cause)
+		}
+		return cause
 	}
 
 	// For same-backend live switches (e.g. codex -> codex under concurrent
 	// session limits), stop the outgoing runner first so the provider slot is freed.
 	if sameBackendLive {
-		if err := m.detachForSwitch(sessionID, oldRS); err != nil {
-			return nil, err
+		if detached, err = m.detachOutgoing(ctx, req, oldRS); err != nil {
+			return nil, fail(err)
 		}
 	}
 
 	runner, err := m.createSwitchRunner(targetProject, targetBackend, envVars, outputHandler, cliArgs, cfg, req.DecryptFunc)
 	if err != nil {
-		if sameBackendLive {
-			return nil, cleanupSameBackendFailure(fmt.Errorf("failed to create target runner: %w", err))
-		}
-		return nil, fmt.Errorf("failed to create target runner: %w", err)
+		return nil, fail(fmt.Errorf("failed to create target runner: %w", err))
+	}
+	if oldRS == nil {
+		stopLeftoversOnStart(runner)
 	}
 
 	sessionCtx, cancel := context.WithCancel(context.Background())
+	discard := func(cause error) error {
+		m.discardRunner(sessionID, runner, cancel, cause) // first: fail releases the lane
+		return fail(cause)
+	}
 	if err := runner.Start(sessionCtx); err != nil {
-		cancel()
-		_ = runner.Stop()
-		if sameBackendLive {
-			return nil, cleanupSameBackendFailure(fmt.Errorf("failed to start %s runner: %w", targetType, err))
-		}
-		return nil, fmt.Errorf("failed to start %s runner: %w", targetType, err)
+		return nil, discard(fmt.Errorf("failed to start %s runner: %w", targetType, err))
 	}
 
 	// For PTY runners (Claude/OpenCode/Copilot/ACP), probe briefly to catch
@@ -576,60 +617,26 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 			select {
 			case <-runner.Done():
 				waitErr := runner.Wait()
-				cancel()
 				if waitErr == nil {
 					waitErr = errors.New("runner exited immediately after start")
 				}
-				if sameBackendLive {
-					return nil, cleanupSameBackendFailure(fmt.Errorf("%s exited immediately during switch: %w", targetType, waitErr))
-				}
-				return nil, fmt.Errorf("%s exited immediately during switch: %w", targetType, waitErr)
+				return nil, discard(fmt.Errorf("%s exited immediately during switch: %w", targetType, waitErr))
 			case <-time.After(probeWait):
 			}
 		}
 	}
 
-	// Re-check busy guard and runner identity right before committing so a turn
-	// or unexpected runner exit during staging cannot corrupt DB or swap state.
-	if !sameBackendLive && m.IsSessionBusy(sessionID) {
-		cancel()
-		_ = runner.Stop()
-		return nil, ErrSessionBusy
-	}
-	m.mu.Lock()
-	if sameBackendLive {
-		if m.sessions[sessionID] != nil {
-			m.mu.Unlock()
-			cancel()
-			_ = runner.Stop()
-			return nil, ErrSessionChanged
+	// The replacement is ready: only now does the outgoing agent stop, and the
+	// worktree changes hands after its exit is confirmed.
+	if !sameBackendLive {
+		if detached, err = m.detachOutgoing(ctx, req, oldRS); err != nil {
+			return nil, discard(err)
 		}
-	} else {
-		if m.sessions[sessionID] != oldRS {
-			m.mu.Unlock()
-			cancel()
-			_ = runner.Stop()
-			return nil, ErrSessionChanged
+		select {
+		case <-runner.Done():
+			return nil, discard(fmt.Errorf("%s exited while the previous agent was stopping", targetType))
+		default:
 		}
-		if oldRS != nil {
-			// Prevent monitorSession from writing EndSession("error") if oldRS
-			// exits while CommitHarnessSwitch is executing.
-			oldRS.switching = true
-		}
-	}
-	m.mu.Unlock()
-
-	// revertOldSwitching gives the session back to the outgoing runner. It
-	// reports false when that runner exited during the commit: its monitor saw
-	// the switch in progress and left the session's end to us.
-	revertOldSwitching := func() bool {
-		if oldRS == nil || sameBackendLive {
-			return true
-		}
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		oldRS.switching = false
-		return m.sessions[sessionID] == oldRS
 	}
 
 	// Resolve observed native provider ID (Codex threadId, Antigravity sessionId,
@@ -717,20 +724,9 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 		},
 	})
 	if err != nil {
-		outgoingAlive := revertOldSwitching()
-		cancel()
-		_ = runner.Stop()
-		if sameBackendLive || !outgoingAlive {
-			return nil, cleanupSameBackendFailure(fmt.Errorf("commit harness switch: %w", err))
-		}
-		return nil, fmt.Errorf("commit harness switch: %w", err)
+		return nil, discard(fmt.Errorf("commit harness switch: %w", err))
 	}
-
-	if oldRS != nil {
-		if retirer, ok := oldRS.runner.(TranscriptRetirer); ok {
-			retirer.RetireTranscript()
-		}
-	}
+	m.confirmLaneAfterStart(sessionID, runner)
 
 	// Atomically swap runningSession pointer in Manager and preserve active
 	// terminal geometry (Item 11: avoid resetting a wide terminal back to 80x24).
@@ -798,26 +794,6 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 	}
 	if sr, ok := runner.(StagingRunner); ok {
 		sr.CommitStaging()
-	}
-
-	// Gracefully stop the outgoing cross-backend runner now that the replacement
-	// is live, and remove its Antigravity temp dir once it exits.
-	if oldRS != nil && !sameBackendLive {
-		go func(outgoing *runningSession) {
-			if !stopOutgoingAgent(sessionID, outgoing) {
-				log.Printf("[Session] %s: the agent replaced by the harness switch did not exit and may still be running", sessionID)
-				return
-			}
-			if outgoing.session != nil && BackendType(outgoing.session.Backend) == BackendAntigravity {
-				m.mu.RLock()
-				cur := m.sessions[sessionID]
-				curIsAgy := cur != nil && cur.session != nil && BackendType(cur.session.Backend) == BackendAntigravity
-				m.mu.RUnlock()
-				if !curIsAgy {
-					cleanupAntigravityTempDir(outgoing.session, sessionID)
-				}
-			}
-		}(oldRS)
 	}
 
 	// Monitor the replacement runner.

@@ -273,6 +273,7 @@ func TestSwitchRefusedWhenSegmentChanged(t *testing.T) {
 		t.Fatalf("segments = %d", len(segs))
 	}
 	seen = segs[1].Seq
+	stageRunner(mgr, newFakeSwitchRunner("codex", true)) // the first one was discarded
 	if _, err := mgr.SwitchSessionHarness(ctx, req); err != nil {
 		t.Fatalf("switch with the current segment: %v", err)
 	}
@@ -358,6 +359,7 @@ type retirableRunner struct {
 }
 
 func (r *retirableRunner) RetireTranscript() { r.retired = true }
+func (r *retirableRunner) ResumeTranscript() { r.retired = false }
 
 func TestSwitchRetiresOutgoingTranscript(t *testing.T) {
 	mgr, _, proj, sess := openSwitchTestManager(t)
@@ -402,35 +404,66 @@ func TestRetiredRunnersStopRecordingTranscript(t *testing.T) {
 	}
 }
 
-// The outgoing runner may exit on its own while a commit that then fails is
-// under way: its monitor leaves the end of the session to the switch.
+// The outgoing agent has exited by the time of the commit: if the commit
+// fails, the session is left without one and ends.
 func TestFailedCommitWithDeadOutgoingRunnerEndsSession(t *testing.T) {
 	mgr, db, proj, sess := openSwitchTestManager(t)
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
 	old := newFakeSwitchRunner("claude-orig-uuid", false)
 	rs := registerLive(mgr, sess, old)
 	go mgr.monitorSession(sess.ID, rs)
 	next := &exitOldOnProviderID{fakeSwitchRunner: newFakeSwitchRunner("agy", true), hook: func() {
-		_ = old.Stop()
 		<-rs.monitoredDone
+		cancel() // makes the commit fail
 	}}
 	mgr.switchRunnerFactory = func(*database.Project, BackendStrategy, map[string]string, func([]byte), []string, *SessionConfig, func(string, string) (string, error)) (Runner, error) {
 		return next, nil
 	}
-	stale := 41 // makes the commit fail
-	req := switchRequest(sess, proj, "antigravity")
-	req.ExpectedSegmentSeq = &stale
-	_, err := mgr.SwitchSessionHarness(ctx, req)
-	if !errors.Is(err, ErrSwitchStoppedPrevious) || !errors.Is(err, database.ErrSegmentChanged) {
-		t.Fatalf("switch = %v", err)
+	_, err := mgr.SwitchSessionHarness(ctx, switchRequest(sess, proj, "antigravity"))
+	if !errors.Is(err, ErrSwitchStoppedPrevious) || !errors.Is(err, context.Canceled) || !next.stopped {
+		t.Fatalf("switch = %v, new agent stopped = %v", err, next.stopped)
 	}
-	if row, _ := db.GetSession(ctx, sess.ID); row.Status != "stopped" || mgr.IsSessionRunning(sess.ID) {
+	if row, _ := db.GetSession(context.Background(), sess.ID); row.Status != "stopped" || mgr.IsSessionRunning(sess.ID) {
 		t.Fatalf("status = %q, running = %v", row.Status, mgr.IsSessionRunning(sess.ID))
 	}
 }
 
+// The outgoing agent may also exit by itself while the switch makes its last
+// checks: its monitor leaves the end of the session to the switch, even to one
+// that is then refused.
+func TestRefusedSwitchEndsASessionWhoseAgentJustExited(t *testing.T) {
+	mgr, db, proj, sess := openSwitchTestManager(t)
+	old := &busyWhenAsked{fakeSwitchRunner: newFakeSwitchRunner("claude-orig-uuid", false)}
+	rs := registerLive(mgr, sess, old)
+	asked := 0
+	old.ask = func() bool {
+		if asked++; asked == 1 {
+			return false
+		}
+		_ = old.Stop()
+		<-rs.monitoredDone
+		return true
+	}
+	go mgr.monitorSession(sess.ID, rs)
+	stageRunner(mgr, newFakeSwitchRunner("agy", true))
+	_, err := mgr.SwitchSessionHarness(context.Background(), switchRequest(sess, proj, "antigravity"))
+	if !errors.Is(err, ErrSessionBusy) || !errors.Is(err, ErrSwitchStoppedPrevious) {
+		t.Fatalf("switch = %v", err)
+	}
+	if row, _ := db.GetSession(context.Background(), sess.ID); row.Status != "stopped" {
+		t.Fatalf("status = %q without an agent", row.Status)
+	}
+}
+
+type busyWhenAsked struct {
+	*fakeSwitchRunner
+	ask func() bool
+}
+
+func (r *busyWhenAsked) IsTurnActive() bool { return r.ask() }
+
 // exitOldOnProviderID runs hook when the switch asks for the native ID, which
-// happens after the outgoing runner was marked and before the commit.
+// happens after the outgoing agent exited and before the commit.
 type exitOldOnProviderID struct {
 	*fakeSwitchRunner
 	hook func()

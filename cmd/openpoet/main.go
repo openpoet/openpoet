@@ -231,6 +231,11 @@ func main() {
 		log.Printf("[Automation] %d command(s) interrupted by the restart marked indeterminate", interrupted)
 	}
 	sessionsToRestore, _ := db.ListActiveSessions(ctx)
+	if held, err := db.HoldRemoteLeasesAfterRestart(ctx); err != nil {
+		log.Printf("Warning: could not hold the workspaces of interrupted remote sessions: %v", err)
+	} else if held > 0 {
+		log.Printf("[Workspace] %d workspace(s) held: their remote agents were not seen to exit before the restart", held)
+	}
 	reportService, reportServiceErr := application.NewReportService(db)
 	if reportServiceErr != nil {
 		log.Printf("Warning: structured reports unavailable: %v", reportServiceErr)

@@ -138,6 +138,39 @@ func migrateV137(tx *sqlx.Tx) error {
 	return nil
 }
 
+// CheckHarnessSwitchFence reports whether CommitHarnessSwitch would refuse the
+// switch because the session moved on, so that a caller about to stop the
+// outgoing agent learns it first.
+func (d *DB) CheckHarnessSwitchFence(ctx context.Context, sessionID string, expectedSeq *int, expectedRowID *int64) error {
+	return checkHarnessSwitchFence(ctx, d, sessionID, expectedSeq, expectedRowID)
+}
+
+func checkHarnessSwitchFence(ctx context.Context, q interface {
+	GetContext(ctx context.Context, dest interface{}, query string, args ...interface{}) error
+}, sessionID string, expectedSeq *int, expectedRowID *int64) error {
+	if expectedSeq != nil {
+		var seq int
+		if err := q.GetContext(ctx, &seq,
+			`SELECT COALESCE(MAX(seq), 0) FROM session_segments WHERE session_id = ?`, sessionID); err != nil {
+			return fmt.Errorf("lookup latest session segment: %w", err)
+		}
+		if seq != *expectedSeq {
+			return fmt.Errorf("%w: expected seq %d, found %d", ErrSegmentChanged, *expectedSeq, seq)
+		}
+	}
+	if expectedRowID != nil {
+		var lastRowID int64
+		if err := q.GetContext(ctx, &lastRowID,
+			`SELECT COALESCE(MAX(id), 0) FROM codex_transcript_events WHERE session_id = ?`, sessionID); err != nil {
+			return fmt.Errorf("read last transcript row: %w", err)
+		}
+		if lastRowID > *expectedRowID {
+			return ErrTranscriptAdvanced
+		}
+	}
+	return nil
+}
+
 // CommitHarnessSwitch atomically closes the outgoing segment (inserting seq=1
 // retroactively on a session's first switch), inserts the new active segment,
 // and updates the sessions row without changing sessions.start_time.
@@ -167,25 +200,8 @@ func (d *DB) CommitHarnessSwitch(ctx context.Context, p HarnessSwitchCommitParam
 		return nil, nil, fmt.Errorf("lookup latest session segment: %w", err)
 	}
 
-	if p.ExpectedSegmentSeq != nil {
-		actualSeq := 0
-		if hasExisting {
-			actualSeq = current.Seq
-		}
-		if actualSeq != *p.ExpectedSegmentSeq {
-			return nil, nil, fmt.Errorf("%w: expected seq %d, found %d", ErrSegmentChanged, *p.ExpectedSegmentSeq, actualSeq)
-		}
-	}
-
-	if p.ExpectedCodexRowID != nil {
-		var lastRowID int64
-		if err := tx.GetContext(ctx, &lastRowID,
-			`SELECT COALESCE(MAX(id), 0) FROM codex_transcript_events WHERE session_id = ?`, p.SessionID); err != nil {
-			return nil, nil, fmt.Errorf("read last transcript row: %w", err)
-		}
-		if lastRowID > *p.ExpectedCodexRowID {
-			return nil, nil, ErrTranscriptAdvanced
-		}
+	if err := checkHarnessSwitchFence(ctx, tx, p.SessionID, p.ExpectedSegmentSeq, p.ExpectedCodexRowID); err != nil {
+		return nil, nil, err
 	}
 
 	closedSeg := p.ClosingSegment

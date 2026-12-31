@@ -2084,6 +2084,10 @@ func (a *API) AutoRestoreSession(ctx context.Context, sess *database.Session) er
 			log.Printf("[AutoRestore] Session %s came back by another path, nothing to restore", sessionID)
 			return nil
 		}
+		if errors.Is(err, session.ErrLaneUnavailable) {
+			giveUp()
+			return fmt.Errorf("workspace lease unavailable, not restoring session %s: %w", sessionID, err)
+		}
 		if errors.Is(err, session.ErrSessionChanged) {
 			// Not a start failure: retrying would bring back an agent the
 			// session no longer uses, and its row belongs to the one that

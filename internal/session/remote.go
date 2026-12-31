@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -47,7 +48,14 @@ type RemoteRunner struct {
 	launcherPath           string // remote path of uploaded launcher, deleted on Stop
 	mcpConfigPath          string // remote path of the 0600 MCP config file, deleted on Stop
 	systemPromptPath       string // remote path of the 0600 system prompt file, deleted on Stop
+
+	transport atomic.Pointer[ssh.Client] // the same client, for Kill: mu may be held
+	remoteExit
 }
+
+// remoteStopWait is how long a remote agent gets to exit by itself before its
+// process is looked up and stopped through a second channel.
+var remoteStopWait = 1500 * time.Millisecond
 
 // RemoteProviderTunnelEnv is an internal launch marker. It is consumed by the
 // remote runner and is never exported to the remote process.
@@ -91,9 +99,18 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 		return fmt.Errorf("failed to connect to SSH server: %w", err)
 	}
 	r.client = client
+	r.transport.Store(client)
 	startSSHKeepalive(client, sshKeepaliveConfigFromEnv(), "remote "+addr)
 	r.isWindows = isWindowsServer(client)
 	log.Printf("[remote] SSH connection established to %s (server=%s, windows=%v)", addr, client.ServerVersion(), r.isWindows)
+
+	if r.envVars == nil {
+		r.envVars = map[string]string{}
+	}
+	if err := r.prepare(client, r.isWindows, r.envVars); err != nil {
+		client.Close()
+		return err
+	}
 
 	// Set up reverse tunnel so remote bridge.sh can reach local OpenPoet
 	r.setupReverseTunnel(client)
@@ -219,13 +236,15 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 		return fmt.Errorf("failed to start command: %w", err)
 	}
 
+	r.started.Store(true)
+
 	// Read output
 	go r.readOutput(stdout)
 	go r.readOutput(stderr)
 
 	// Monitor for completion
 	go func() {
-		if err := session.Wait(); err != nil {
+		if err := r.observe(session.Wait(), client, r.isWindows, r.envVars["OPENPOET_SESSION_ID"]); err != nil {
 			log.Printf("[remote] Session exited with error: %v", err)
 			r.waitErr = err
 		}
@@ -823,19 +842,32 @@ func (r *RemoteRunner) readOutput(reader io.Reader) {
 
 func (r *RemoteRunner) Stop() error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	if r.cancel != nil {
-		r.cancel()
+	cancel, stdin, remoteClient := r.cancel, r.stdin, r.client
+	r.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
+	// Ctrl+C twice is how the agent's terminal quits. The connection stays up
+	// until its exit status arrives or its process is seen to be gone.
+	if r.started.Load() {
+		go func() { // aside: the write blocks when the agent no longer reads
+			for i := 0; i < 2 && stdin != nil; i++ {
+				_, _ = stdin.Write([]byte{0x03})
+				time.Sleep(100 * time.Millisecond)
+			}
+		}()
+		if !waitRunnerDone(r, remoteStopWait) {
+			r.stopAgent(remoteClient, r.isWindows, r.envVars["OPENPOET_SESSION_ID"])
+		}
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
 
 	if r.tunnelListener != nil {
 		r.tunnelListener.Close()
 	}
 	if r.session != nil {
-		// Send Ctrl+C first
-		r.stdin.Write([]byte{0x03})
-		time.Sleep(100 * time.Millisecond)
 		r.session.Close()
 	}
 
@@ -853,6 +885,13 @@ func (r *RemoteRunner) Stop() error {
 	}
 
 	return nil
+}
+
+// Kill drops the SSH connection, which is what a stuck Stop waits on.
+func (r *RemoteRunner) Kill() {
+	if client := r.transport.Load(); client != nil {
+		_ = client.Close()
+	}
 }
 
 // takeLaunchFiles hands over the uploaded launcher and MCP config paths

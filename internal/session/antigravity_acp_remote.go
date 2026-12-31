@@ -44,6 +44,7 @@ func NewRemoteAntigravityACPRunner(
 	delete(remoteEnv, antigravityMCPConfigEnv)
 	r := newAntigravityACPRunner(project.Path, remoteEnv, outputHandler, args, cfg, db, hub)
 	r.remote = true
+	r.exit = &remoteExit{}
 	r.launch = func(r *AntigravityACPRunner) (*agyProcess, string, error) {
 		return launchRemoteAgy(r, project, decryptFunc)
 	}
@@ -72,6 +73,14 @@ func launchRemoteAgy(r *AntigravityACPRunner, project *database.Project, decrypt
 	if isWindowsServer(client) {
 		_ = client.Close()
 		return nil, "", errors.New("the Antigravity ACP runtime does not support Windows SSH hosts; use the cli runtime")
+	}
+	exit := r.exit
+	if exit == nil {
+		exit = &remoteExit{}
+	}
+	if err := exit.prepare(client, false, r.envVars); err != nil {
+		_ = client.Close()
+		return nil, "", err
 	}
 	var relay *mcpStdioRelay
 	if r.agy.EnableMCP && r.cfg != nil && r.cfg.ExecPath != "" && strings.TrimSpace(r.cfg.MCPConfigJSON) != "" {
@@ -130,20 +139,23 @@ func launchRemoteAgy(r *AntigravityACPRunner, project *database.Project, decrypt
 		cleanup()
 		return nil, "", fmt.Errorf("failed to start remote agy acp: %w", err)
 	}
+	exit.started.Store(true)
 	log.Printf("[remote-agy] started agy acp on %s for session %s", addr, r.sessionLabel())
 	return &agyProcess{
 		stdin: stdin, stdout: stdout, stderr: stderr,
-		wait: session.Wait,
+		wait: func() error { return exit.observe(session.Wait(), client, false, r.sessionLabel()) },
 		signal: func(sig syscall.Signal) {
 			if sig == syscall.SIGKILL {
-				// Many sshd builds ignore signal requests; closing the
-				// channel hangs agy up.
+				// Many sshd builds ignore signal requests: the process is
+				// stopped through a second channel, then this one closes.
 				_ = session.Signal(ssh.SIGKILL)
+				exit.stopAgent(client, false, r.sessionLabel())
 				cleanup()
 				return
 			}
 			_ = session.Signal(ssh.SIGTERM)
 		},
+		abort:   func() { _ = client.Close() },
 		cleanup: cleanup,
 	}, command + " (ssh " + addr + ")", nil
 }

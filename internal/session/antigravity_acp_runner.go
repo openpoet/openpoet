@@ -58,6 +58,7 @@ type AntigravityACPRunner struct {
 	// on an SSH host; nil for a local session or when the tunnel failed.
 	mcpRelay               *mcpStdioRelay
 	proc                   *agyProcess
+	exit                   *remoteExit // nil for a local agent
 	stdin                  io.WriteCloser
 	conn                   *acp.Conn
 	ctx                    context.Context
@@ -201,6 +202,13 @@ func (r *AntigravityACPRunner) RetireTranscript() {
 	r.mu.Unlock()
 }
 
+// ResumeTranscript undoes RetireTranscript: the runner was not replaced.
+func (r *AntigravityACPRunner) ResumeTranscript() {
+	r.mu.Lock()
+	r.transcriptRetired = false
+	r.mu.Unlock()
+}
+
 // CommitStaging transitions a staged Antigravity runner to live mode, flushing
 // buffered transcript rows and publishing its state.
 func (r *AntigravityACPRunner) CommitStaging() {
@@ -234,6 +242,8 @@ type agyProcess struct {
 	pid    int
 	// cleanup releases what the launch holds (the SSH connection).
 	cleanup func()
+	// abort ends the process or its transport at once, waiting for nothing.
+	abort func()
 }
 
 // agyLauncher starts agy; label names it in the startup message.
@@ -273,7 +283,8 @@ func launchLocalAgy(r *AntigravityACPRunner) (*agyProcess, string, error) {
 				_ = cmd.Process.Signal(sig)
 			}
 		},
-		pid: cmd.Process.Pid,
+		abort: func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) },
+		pid:   cmd.Process.Pid,
 	}, binary, nil
 }
 
@@ -368,6 +379,26 @@ func (r *AntigravityACPRunner) Stop() error {
 		r.cancel()
 	}
 	return nil
+}
+
+// Kill ends agy, or drops its SSH connection, without the messages Stop sends
+// it: they block when agy no longer reads.
+func (r *AntigravityACPRunner) Kill() {
+	r.mu.Lock()
+	r.shuttingDown = true
+	proc := r.proc
+	r.mu.Unlock()
+	if proc != nil && proc.abort != nil {
+		proc.abort()
+	}
+}
+
+func (r *AntigravityACPRunner) ExitConfirmed() bool { return r.exit == nil || r.exit.ExitConfirmed() }
+func (r *AntigravityACPRunner) LeftoversGone() bool { return r.exit != nil && r.exit.LeftoversGone() }
+func (r *AntigravityACPRunner) StopLeftoversOnStart() {
+	if r.exit != nil {
+		r.exit.StopLeftoversOnStart()
+	}
 }
 
 func (r *AntigravityACPRunner) Resize(rows, cols uint16) error { return nil }
@@ -678,9 +709,9 @@ func (r *AntigravityACPRunner) openSession(ctx context.Context, init acp.Initial
 	if mode, ok := acp.FindConfigOption(r.configOptions, "", "mode"); ok && mode.Current() != "" {
 		r.currentMode = mode.Current()
 	}
-	staging := r.staging
+	muted := r.staging || r.transcriptRetired
 	r.mu.Unlock()
-	if !staging && r.db != nil && r.cfg != nil {
+	if !muted && r.db != nil && r.cfg != nil {
 		if err := r.db.UpdateSessionProviderSessionID(context.Background(), r.cfg.SessionID, opened); err != nil {
 			log.Printf("[antigravity] %s: persist provider session id: %v", r.sessionLabel(), err)
 		}

@@ -463,21 +463,27 @@ func TestSwitchRefusesToLeaveAnAgentThatDoesNotExit(t *testing.T) {
 		{"forced, another harness", "codex", false},
 		{"forced, same harness", "antigravity", false},
 		{"idle, same harness", "antigravity", true},
+		{"idle, another harness", "codex", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			defer runtime.SetSwitchStopWaitForTest(50 * time.Millisecond)()
 			f := newForcedSwitchFixture(t)
 			f.old.idle, f.old.stubborn = c.idle, true
 			started := 0
+			var next *simApplicationRunner
 			f.mgr.SetSwitchRunnerFactory(func(*database.Project, runtime.BackendStrategy, map[string]string, func([]byte), []string, *runtime.SessionConfig, func(string, string) (string, error)) (runtime.Runner, error) {
 				started++
-				return newSimApplicationRunner("new-1", true), nil
+				next = newSimApplicationRunner("new-1", true)
+				return next, nil
 			}, -1)
 			command := switchCommand(f.sess.ID, c.target)
 			command.Force = !c.idle
 			_, err := f.svc.SwitchHarness(context.Background(), command)
 			if ErrorCode(err) != "agent_did_not_exit" {
 				t.Fatalf("switch = %v (code %q)", err, ErrorCode(err))
+			}
+			if next != nil && next.stopped {
+				started-- // prepared next to the old agent, and discarded
 			}
 			row, _ := f.db.GetSession(context.Background(), f.sess.ID)
 			if started != 0 || f.lanes.releasedFor != "" || !f.mgr.IsSessionRunning(f.sess.ID) || row.Status != "running" || row.Backend != "antigravity" {

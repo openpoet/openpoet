@@ -620,6 +620,15 @@ func switchTargetError(err error) error {
 // agentDidNotExitError reports a switch refused because the current agent
 // ignored the stop. The session, its lane and its files are still that agent's.
 func agentDidNotExitError(cause error) error {
+	if errors.Is(cause, runtime.ErrAgentExitUnconfirmed) {
+		return &Error{
+			Kind: ErrorConflict,
+			Code: "agent_did_not_exit",
+			Message: "The connection to the current agent ended before its exit was confirmed, so nothing was switched. " +
+				"The session was stopped and its worktree stays held for it; reopen or switch the session to stop what is left on the host and free the worktree",
+			Cause: cause,
+		}
+	}
 	return &Error{
 		Kind: ErrorConflict,
 		Code: "agent_did_not_exit",

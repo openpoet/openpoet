@@ -447,6 +447,21 @@ func (s *SessionService) Create(ctx context.Context, command CreateSessionComman
 	// disconnecting) may kill it: every remaining step runs detached from the
 	// caller's cancellation.
 	ctx = context.WithoutCancel(ctx)
+	if workspace != nil {
+		// First of all: from now on the lane follows the session's agent, also
+		// when a step below fails.
+		if err := s.creation.Workspaces.Bind(ctx, workspace.ID, reservationToken, created.ID); err != nil {
+			log.Printf("[Sessions] workspace lease bind failed for %s → %s: %v", workspace.ID, created.ID, err)
+		} else {
+			reservationToken = "" // consumed — the deferred release must not fire
+			if !s.manager.IsSessionRunning(created.ID) {
+				// Already over, and its end came before there was a lease to free.
+				if err := s.releaseLaneIfEnded(ctx, created.ID); err != nil {
+					log.Printf("[Sessions] %s: release lane of a session that ended at once: %v", created.ID, err)
+				}
+			}
+		}
+	}
 	if linkedTask != nil {
 		if s.linker == nil {
 			err := validationError("session_task_linker_unavailable", "Session task linker is unavailable")
@@ -478,13 +493,6 @@ func (s *SessionService) Create(ctx context.Context, command CreateSessionComman
 	if initialPrompt != "" {
 		s.expectInput(ctx, created.ID, initialPrompt, command.Authorization.Actor, sessioninput.ViaInitialPrompt)
 		s.deliverInitialPrompt(ctx, created.ID, initialPrompt)
-	}
-	if workspace != nil {
-		if err := s.creation.Workspaces.Bind(ctx, workspace.ID, reservationToken, created.ID); err != nil {
-			log.Printf("[Sessions] workspace lease bind failed for %s → %s: %v", workspace.ID, created.ID, err)
-		} else {
-			reservationToken = "" // consumed — the deferred release must not fire
-		}
 	}
 	s.recordLineageAndWorkRun(ctx, command, created)
 	s.publish(ctx, SessionChange{Action: "created", Session: created, ID: created.ID, Actor: command.Authorization.Actor})
@@ -581,7 +589,7 @@ func (s *SessionService) stopLive(ctx context.Context, session *database.Session
 		return nil, validationError("session_manager_unavailable", "Session manager is unavailable")
 	}
 	if err := s.manager.StopSession(ctx, session.ID); err != nil && !errors.Is(err, runtime.ErrSessionNotRunning) {
-		return nil, err
+		return nil, sessionStopError(err)
 	}
 	if err := s.store.EndSession(ctx, session.ID, "stopped"); err != nil {
 		return nil, err
@@ -592,6 +600,16 @@ func (s *SessionService) stopLive(ctx context.Context, session *database.Session
 	}
 	s.publish(ctx, SessionChange{Action: action, Session: stored, ID: stored.ID, Actor: actor})
 	return stored, nil
+}
+
+func sessionStopError(err error) error {
+	if errors.Is(err, runtime.ErrAgentDidNotExit) {
+		return &Error{
+			Kind: ErrorConflict, Code: "agent_did_not_exit", Cause: err,
+			Message: "The agent was told to stop but is still running. The session keeps it and its worktree, and ends as stopped when the agent exits",
+		}
+	}
+	return err
 }
 
 // CloseCompletedQuietPeriod is how long a session whose turn state is unknown
@@ -921,7 +939,7 @@ func (s *SessionService) Isolate(ctx context.Context, command IsolateSessionComm
 
 	if err := s.manager.StopSession(ctx, session.ID); err != nil {
 		_ = s.creation.Workspaces.ReleaseForSession(ctx, session.ID)
-		return nil, err
+		return nil, sessionStopError(err)
 	}
 	_ = s.store.EndSession(ctx, session.ID, "stopped")
 
@@ -1292,6 +1310,11 @@ func sessionStartSettingsError(err error) error {
 		return &Error{Kind: ErrorConflict, Code: "session_already_running", Message: "Session is already running", Cause: err}
 	case errors.Is(err, runtime.ErrSessionChanged):
 		return &Error{Kind: ErrorConflict, Code: "session_changed", Message: "The session changed while it was being reopened; try again", Cause: err}
+	case errors.Is(err, runtime.ErrLaneUnavailable):
+		return &Error{Kind: ErrorConflict, Code: "workspace_leased", Message: "Workspace is leased by another session", Cause: err}
+	case errors.Is(err, runtime.ErrAgentDidNotExit):
+		return &Error{Kind: ErrorConflict, Code: "agent_did_not_exit", Cause: err,
+			Message: "An earlier agent of this session was told to stop but is still running; try again after it exits"}
 	case errors.Is(err, runtime.ErrSessionSettingsUnresolved):
 		return unresolvedSettingsError(err)
 	case errors.Is(err, runtime.ErrInvalidSessionSetting):
@@ -1453,7 +1476,11 @@ type sessionErrorRecorder interface {
 }
 
 func (s *SessionService) compensateFailedCreate(ctx context.Context, sessionID string, cause error) {
-	_ = s.manager.StopSession(ctx, sessionID)
+	if err := s.manager.StopSession(ctx, sessionID); errors.Is(err, runtime.ErrAgentDidNotExit) {
+		// Still its session: the row and the lane end when the agent does.
+		log.Printf("[Sessions] %s: creation failed (%v) and its agent did not exit: %v", sessionID, cause, err)
+		return
+	}
 	_ = s.store.EndSession(ctx, sessionID, "error")
 	if recorder, ok := s.store.(sessionErrorRecorder); ok && cause != nil {
 		_ = recorder.SetSessionErrorDetails(ctx, sessionID, "session creation failed after start: "+cause.Error(), "")

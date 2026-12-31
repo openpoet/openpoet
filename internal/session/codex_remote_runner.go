@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -30,6 +31,9 @@ type RemoteCodexRunner struct {
 	tunnelListener net.Listener
 	launcherPath   string
 	isWindows      bool
+	transport      atomic.Pointer[ssh.Client] // the same client, for Kill: mu may be held by a stuck cleanup
+
+	remoteExit
 }
 
 func NewRemoteCodexRunner(
@@ -90,6 +94,7 @@ func (r *RemoteCodexRunner) Start(ctx context.Context) error {
 		return fmt.Errorf("failed to connect to SSH server: %w", err)
 	}
 	r.client = client
+	r.transport.Store(client)
 	remote.client = client
 	startSSHKeepalive(client, sshKeepaliveConfigFromEnv(), "remote-codex "+addr)
 	r.isWindows = isWindowsServer(client)
@@ -102,6 +107,12 @@ func (r *RemoteCodexRunner) Start(ctx context.Context) error {
 
 	if r.inner.cfg != nil && r.inner.cfg.IsReopen && !r.isWindows {
 		r.stopStaleAppServers(client, r.inner.cfg.SessionID)
+	}
+
+	if err := r.prepare(client, r.isWindows, r.inner.envVars); err != nil {
+		r.cleanup()
+		close(r.inner.done)
+		return err
 	}
 
 	session, err := client.NewSession()
@@ -149,6 +160,7 @@ func (r *RemoteCodexRunner) Start(ctx context.Context) error {
 		close(r.inner.done)
 		return fmt.Errorf("failed to start remote codex app-server: %w", err)
 	}
+	r.started.Store(true)
 	// The launch command and its script stay out of the log: the script
 	// carries the session's tokens and environment.
 	log.Printf("[remote-codex] started codex app-server on %s for session %s", addr, r.sessionLabel())
@@ -159,7 +171,7 @@ func (r *RemoteCodexRunner) Start(ctx context.Context) error {
 	go r.inner.readStdout(stdout)
 	go r.inner.readStderr(stderr)
 	go func() {
-		r.inner.finishProcess("remote codex app-server", session.Wait())
+		r.inner.finishProcess("remote codex app-server", r.observe(session.Wait(), client, r.isWindows, r.sessionLabel()))
 	}()
 
 	initCtx, initCancel := context.WithTimeout(ctx, 30*time.Second)
@@ -329,6 +341,7 @@ func buildRemotePOSIXExecScript(envVars map[string]string, workDir, command, def
 	script.WriteString("  echo \"PATH=$PATH\" >&2\n")
 	script.WriteString("  exit 127\n")
 	script.WriteString("fi\n")
+	script.WriteString(remoteAgentRecord)
 	script.WriteString(fmt.Sprintf("exec \"$%s\"", binVar))
 	for _, a := range args {
 		script.WriteString(" " + shellWord(a))
@@ -396,10 +409,23 @@ func (r *RemoteCodexRunner) Stop() error {
 		cancel()
 	}
 	if stdin != nil {
-		_ = stdin.Close()
+		_ = stdin.Close() // app-server exits at the end of its input
+	}
+	if r.started.Load() && !waitRunnerDone(r, remoteStopWait) {
+		r.mu.Lock()
+		client := r.client
+		r.mu.Unlock()
+		r.stopAgent(client, r.isWindows, r.sessionLabel())
 	}
 	r.cleanup()
 	return nil
+}
+
+// Kill drops the SSH connection, which is what a stuck Stop waits on.
+func (r *RemoteCodexRunner) Kill() {
+	if client := r.transport.Load(); client != nil {
+		_ = client.Close()
+	}
 }
 
 func (r *RemoteCodexRunner) cleanup() {

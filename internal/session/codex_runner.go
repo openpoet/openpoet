@@ -255,6 +255,13 @@ func (r *CodexRunner) RetireTranscript() {
 	r.mu.Unlock()
 }
 
+// ResumeTranscript undoes RetireTranscript: the runner was not replaced.
+func (r *CodexRunner) ResumeTranscript() {
+	r.mu.Lock()
+	r.transcriptRetired = false
+	r.mu.Unlock()
+}
+
 // CommitStaging transitions a staged Codex runner to live mode, flushing any
 // buffered transcript rows and publishing its current state.
 func (r *CodexRunner) CommitStaging() {
@@ -441,6 +448,20 @@ func (r *CodexRunner) Stop() error {
 		}
 	}
 	return nil
+}
+
+// Kill ends the app-server without waiting for anything.
+func (r *CodexRunner) Kill() {
+	r.mu.Lock()
+	r.shuttingDown = true
+	cancel, cmd := r.cancel, r.cmd
+	r.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
 }
 
 func (r *CodexRunner) Write(data []byte) (int, error) {
@@ -797,11 +818,8 @@ func (r *CodexRunner) openThread(ctx context.Context) error {
 
 	r.mu.Lock()
 	r.providerThreadID = threadID
-	staging := r.staging
 	r.mu.Unlock()
-	if !staging && r.db != nil && r.cfg != nil {
-		_ = r.db.UpdateSessionProviderSessionID(context.Background(), r.cfg.SessionID, threadID)
-	}
+	r.persistThreadID(threadID)
 	r.write([]byte(fmt.Sprintf("\x1b[90mCodex thread: %s\x1b[0m\r\n\r\n", threadID)))
 	return nil
 }
@@ -1538,10 +1556,21 @@ func (r *CodexRunner) switchCodexThread(threadID string) {
 	r.lastReasoningChunk = false
 	r.lastCommandOutChunk = false
 	r.mu.Unlock()
-	if r.db != nil && r.cfg != nil {
-		_ = r.db.UpdateSessionProviderSessionID(context.Background(), r.cfg.SessionID, threadID)
-	}
+	r.persistThreadID(threadID)
 	r.setCodexPhase("idle", "Thread ready")
+}
+
+// persistThreadID records the session's thread. A runner being prepared for a
+// switch does not own the row yet (CommitHarnessSwitch writes its thread), and
+// one that was replaced does not own it any more.
+func (r *CodexRunner) persistThreadID(threadID string) {
+	r.mu.Lock()
+	muted := r.staging || r.transcriptRetired
+	r.mu.Unlock()
+	if muted || r.db == nil || r.cfg == nil {
+		return
+	}
+	_ = r.db.UpdateSessionProviderSessionID(context.Background(), r.cfg.SessionID, threadID)
 }
 
 func codexThreadIDFromResult(result json.RawMessage) string {
@@ -2233,9 +2262,7 @@ func (r *CodexRunner) handleNotification(method string, params json.RawMessage) 
 			r.mu.Lock()
 			r.providerThreadID = id
 			r.mu.Unlock()
-			if r.db != nil && r.cfg != nil {
-				_ = r.db.UpdateSessionProviderSessionID(context.Background(), r.cfg.SessionID, id)
-			}
+			r.persistThreadID(id)
 			r.setCodexPhase("idle", "Thread ready")
 		}
 	case "thread/compacted":

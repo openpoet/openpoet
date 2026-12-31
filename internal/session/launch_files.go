@@ -165,6 +165,7 @@ func buildPOSIXLauncherScript(envVars map[string]string, workDir, backendCommand
 		sb.WriteString("export " + k + "=" + shellQuote(envVars[k]) + "\n")
 	}
 	sb.WriteString("cd " + shellQuote(workDir) + " || exit 1\n")
+	sb.WriteString(remoteAgentRecord)
 	execLine := func(args []string) string {
 		line := "exec " + shellCommandWord(backendCommand)
 		for _, arg := range args {
