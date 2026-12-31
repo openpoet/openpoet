@@ -132,7 +132,7 @@ const NAME_LISTS = {
     fileBrowser.currentPath = '';
     fileBrowser.loadFiles = path => calls.push(path);
     fileBrowser.openFile = (path, name) => calls.push(path === name ? path : [path, name]);
-    fileBrowser.renderFiles(names.map((name, i) => ({ name, path: name, is_dir: i % 2 === 0, size: 1 })));
+    fileBrowser.renderFiles([true, false].flatMap(is_dir => names.map(name => ({ name, path: name, is_dir, size: 1 }))));
     return host.querySelectorAll('.file-item');
   },
   'parent directory': ({ names, calls, host }) => {
@@ -152,12 +152,13 @@ const NAME_LISTS = {
     app._loadDirectoryListing = path => calls.push(path);
     return host.querySelectorAll('.file-item');
   },
-  'tag filter': ({ app, names, calls }) => {
+  'tag filter': ({ app, names, calls, host }) => {
     app._allTags = names.map(name => ({ name, color: '#112233' }));
     app._activeTagFilter = null;
     app.renderTagFilterBar();
     app.filterByTag = name => calls.push(name);
-    return [...document.querySelectorAll('#tag-filter-bar .tag-filter-chip')].slice(1);
+    host.append(document.getElementById('tag-filter-bar'));
+    return [...host.querySelectorAll('.tag-filter-chip')].slice(1);
   },
   'project skills': async ({ app, names, calls, host }) => {
     host.id = 'project-skills-list';
@@ -186,6 +187,9 @@ const COLORS = {
   '#7aa2f7': '#7aa2f7', '#ABC': '#AABBCC', '#abcd': '#aabbcc', '#11223380': '#112233',
   'red': '#ff0000', ' rgb(10,20,30) ': '#0a141e', 'rgba(10, 20, 30, .5)': '#0a141e', 'hsl(120 100% 50%)': '#00ff00',
   'oklch(100% 0 0)': '#ffffff', 'var(--test-color)': '#010203',
+  'rgba(10, 20, 30, 0)': '#0a141e', 'oklch(100% 0 0 / 0)': '#ffffff', 'color(srgb 0.3 0.7 0.95 / 0.02)': '#4db3f2',
+  'var(--no-such-color)': '#7aa2f7', 'var(--no-such-color, red)': '#ff0000', 'inherit': '#7aa2f7', 'unset': '#7aa2f7', 'initial': '#7aa2f7',
+  'currentColor': '#7aa2f7', 'transparent': '#7aa2f7',
   '#12345': '#7aa2f7', '#1234567': '#7aa2f7', 'nope': '#7aa2f7', '': '#7aa2f7', 'red;background:url(x)': '#7aa2f7',
 };
 
@@ -358,11 +362,42 @@ async function main() {
         check(`${name}: ordinary markdown is unchanged`, () => assert.equal(result, 'same'));
       }
 
-      const target = await page.evaluate(() => {
-        const el = window.structuredView._renderTextBlock({ text: '<a target="_blank" href="https://example.com">x</a>' });
-        return el.querySelector('a').target;
+      const targets = await page.evaluate(() => ['_blank', '_BLANK', '_top', 'other'].map(target => {
+        const el = window.structuredView._renderTextBlock({ text: `<a target="${target}" rel="opener" href="https://example.com">x</a>` });
+        const a = el.querySelector('a');
+        return a.getAttribute('target') && [a.getAttribute('target'), a.rel];
+      }));
+      check('a link may open a new tab, without a way back, and no other window', () =>
+        assert.deepEqual(targets, [['_blank', 'noopener noreferrer'], null, null, null]));
+
+      const ids = await page.evaluate(() => {
+        const host = document.createElement('div');
+        document.body.prepend(host);
+        host.innerHTML = SafeHTML.markdown('<b id="project-skills-list">x</b><a name="app">y</a><input id="docViewer">');
+        const taken = ['project-skills-list', 'app', 'docViewer'].filter(id => host.contains(document.getElementById(id)) || document.getElementsByName(id).length);
+        host.remove();
+        return taken;
       });
-      check('a link may still open a new tab', () => assert.equal(target, '_blank'));
+      check('an id in the text does not stand in for one of the app', () => assert.deepEqual(ids, []));
+
+      for (const library of ['DOMPurify', 'marked']) {
+        const found = await page.evaluate(async ({ sources, library, text }) => {
+          const saved = window[library];
+          const { _purifier } = SafeHTML;
+          window[library] = undefined;
+          SafeHTML._purifier = null;
+          const out = [];
+          try {
+            for (const [name, source] of Object.entries(sources)) {
+              let el = await eval(`(${source})`)({ id: name, markup: text });
+              if (name === 'markdown file') el = fileViewer.overlay; // shown in its code pane
+              if (el.querySelector('u') || !el.textContent.includes('<u>plain</u>')) out.push(name);
+            }
+          } finally { window[library] = saved; SafeHTML._purifier = _purifier; }
+          return out;
+        }, { sources: Object.fromEntries(Object.entries(RENDERERS).map(([k, v]) => [k, v.toString()])), library, text: 'a <u>plain</u> text' });
+        check(`without ${library} the text is shown as text`, () => assert.deepEqual(found, []));
+      }
 
       const diagram = await page.evaluate(async () => {
         window.fileViewer.renderMarkdown('```mermaid\nflowchart LR\n  A["a < b & c"] -->|yes| B["x<br/>y"]\n```');
@@ -393,39 +428,13 @@ async function main() {
         check(`${name}: field is shown as text`, () => assert.equal(found, 0));
       }
 
-      const clicks = await page.evaluate(async () => {
-        window.__ran.length = 0;
-        const names = [`a');window.__ran.push('quote');('`, `b&#39;);window.__ran.push('entity');(&#39;`, `c\\');window.__ran.push('slash');//`, `d"onmouseover="window.__ran.push('attr')`];
-        const seen = [];
-        fileBrowser.fileList = document.body.appendChild(document.createElement('div'));
-        fileBrowser.currentPath = '';
-        fileBrowser.loadFiles = p => seen.push(p);
-        fileBrowser.openFile = p => seen.push(p);
-        fileBrowser.renderFiles([
-          ...names.map(n => ({ name: n, path: n, is_dir: true })),
-          ...names.map(n => ({ name: n, path: n, is_dir: false, size: 1 })),
-        ]);
-        const errors = [];
-        window.addEventListener('error', e => errors.push(e.message));
-        fileBrowser.fileList.querySelectorAll('.file-item').forEach(el => {
-          el.dispatchEvent(new MouseEvent('mouseover'));
-          el.click();
-        });
-
-        const attr = names.map(n => {
-          const el = document.createElement('div');
-          el.innerHTML = `<b onclick="window.__got = '${app._escapeAttr(n)}'"></b>`;
-          el.firstChild.click();
-          return window.__got;
-        });
-        return { ran: [...window.__ran], seen, errors, attr, names };
-      });
-      check('file names reach the click handler as they are', () => {
-        assert.deepEqual(clicks.ran, []);
-        assert.deepEqual(clicks.errors, []);
-        assert.deepEqual(clicks.seen, [...clicks.names, ...clicks.names]);
-        assert.deepEqual(clicks.attr, clicks.names);
-      });
+      const attr = await page.evaluate(names => names.map(n => {
+        const el = document.createElement('div');
+        el.innerHTML = `<b onclick="window.__got = '${app._escapeAttr(n)}'"></b>`;
+        el.firstChild.click();
+        return window.__got;
+      }), NAMES);
+      check('_escapeAttr keeps every name as it is', () => assert.deepEqual(attr, NAMES));
 
       const opened = await page.evaluate(() => {
         const urls = [];
@@ -455,10 +464,12 @@ async function main() {
                 if (/^on/i.test(attr)) found.push(attr);
                 if (/^attributename$/i.test(attr) && /href/i.test(value)) found.push(`animates ${value}`);
                 if (!/^(href|xlink:href|src|action|formaction|data|to|from|values)$/i.test(attr)) continue;
-                let scheme = '';
-                try { scheme = new URL(value, location.href).protocol; } catch { /* no address */ }
-                const image = scheme === 'data:' && el.localName === 'img';
-                if (!image && !/^(https?|mailto):$|^$/.test(scheme)) found.push(`${attr}=${scheme}`);
+                for (const address of /^values$/i.test(attr) ? value.split(';') : [value]) {
+                  let scheme = 'unreadable';
+                  try { scheme = new URL(address, location.href).protocol; } catch { /* reported below */ }
+                  const image = scheme === 'data:' && el.localName === 'img';
+                  if (!image && !/^(https?|mailto):$/.test(scheme)) found.push(`${attr}=${scheme}`);
+                }
               }
             }
             return found;
@@ -501,7 +512,7 @@ async function main() {
           for (const id of ['project-skills-list', 'project-custom-tools-list', 'project-mcps-list', 'dir-picker-list']) document.getElementById(id)?.remove();
           const app = window.app;
           const elements = [...await eval(`(${source})`)({ app, names, calls, host })];
-          const extra = elements.flatMap(el => el.getAttributeNames()).filter(a => /^on/.test(a) && a !== 'onclick');
+          const extra = [...host.querySelectorAll('*')].flatMap(el => el.getAttributeNames()).filter(a => /^on/.test(a) && a !== 'onclick' && a !== 'onchange');
           elements.forEach(el => { el.dispatchEvent(new MouseEvent('mouseover')); el.click(); });
           await new Promise(resolve => setTimeout(resolve, 100));
           window.removeEventListener('error', onError);
@@ -509,7 +520,7 @@ async function main() {
           host.remove();
           return { ran: window.__ran.length, errors, extra, injected, calls };
         }, { source: render.toString(), names: NAMES });
-        const expected = name === 'parent directory' ? NAMES.map(n => n.replaceAll('/', '')) : NAMES;
+        const expected = name === 'parent directory' ? NAMES.map(n => n.replaceAll('/', '')) : name === 'files' ? [...NAMES, ...NAMES] : NAMES;
         check(`${name}: every name reaches its handler as it is (${NAMES.length} cases)`, () =>
           assert.deepEqual(out, { ran: 0, errors: [], extra: [], injected: 0, calls: expected }));
       }
@@ -543,8 +554,9 @@ async function main() {
           el.querySelectorAll('.mermaid svg .node').forEach(n => { if (!n.closest('a')) n.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
           out.push({
             drawn: el.querySelectorAll('.mermaid svg .node').length,
-            handlers: el.querySelectorAll('[onerror], [onclick]').length,
-            links: [...el.querySelectorAll('.mermaid a')].map(a => a.getAttribute('href') || a.getAttribute('xlink:href')).filter(href => href && href !== 'about:blank'),
+            handlers: [...el.querySelectorAll('.mermaid *')].flatMap(n => n.getAttributeNames()).filter(a => /^on/i.test(a)).length +
+              el.querySelectorAll('.mermaid script').length,
+            links: [...el.querySelectorAll('.mermaid a')].flatMap(a => [a.getAttribute('href'), a.getAttribute('xlink:href')]).filter(href => href && href !== 'about:blank'),
           });
         }
         await new Promise(resolve => setTimeout(resolve, 200));

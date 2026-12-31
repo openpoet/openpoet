@@ -6112,7 +6112,7 @@ class OpenPoet {
                             ${tags.map(t => `
                                 <label style="display:block;font-size:11px;padding:2px 4px;cursor:pointer;">
                                     <input type="checkbox" class="agent-tag-cb" value="${t.id}" ${filterTagIds.includes(t.id) ? 'checked' : ''}>
-                                    <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${SafeHTML.color(t.color, '#666')};margin-right:4px;"></span>
+                                    <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${SafeHTML.color(t.color, '#666666')};margin-right:4px;"></span>
                                     ${this.escapeHtml(t.name)}
                                 </label>
                             `).join('')}

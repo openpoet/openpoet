@@ -50,6 +50,7 @@ const GROUPS = {
     'tests/artifact-viewer-smoke.js',
     'tests/artifact-viewer-zoom-smoke.js',
     'tests/codex-slash-palette-smoke.js',
+    'tests/file-preview-smoke.js',
     'tests/decision-queue-smoke.js',
     'tests/decision-context-smoke.js',
     'tests/decision-enforcement-smoke.js',

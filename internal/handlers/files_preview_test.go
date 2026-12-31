@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,7 +68,7 @@ func TestInlineProjectFilesCarryTheSandboxPolicy(t *testing.T) {
 			if response.Code != http.StatusOK || response.Body.String() != "content of "+name {
 				t.Fatalf("%s %s = %d %q", route, name, response.Code, response.Body.String())
 			}
-			if policy := response.Header().Get("Content-Security-Policy"); policy != "sandbox allow-scripts" {
+			if policy := response.Header().Get("Content-Security-Policy"); policy != previewContentSecurityPolicy {
 				t.Fatalf("%s %s policy = %q", route, name, policy)
 			}
 			if disposition := response.Header().Get("Content-Disposition"); disposition != "" {
@@ -78,5 +80,23 @@ func TestInlineProjectFilesCarryTheSandboxPolicy(t *testing.T) {
 	download := get(sessionRoot+"page.html", "")
 	if download.Code != http.StatusOK || download.Header().Get("Content-Disposition") == "" {
 		t.Fatalf("download = %d %v", download.Code, download.Header())
+	}
+}
+
+// The browser applies the stricter of the viewer's sandbox attribute and the
+// response's, so a difference would silently disable something in the viewer.
+func TestPreviewPolicyMatchesTheViewerFrame(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("..", "..", "web", "templates", "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := regexp.MustCompile(`<iframe id="file-viewer-html-frame"[^>]* sandbox="([^"]*)"`).FindSubmatch(page)
+	if frame == nil || "sandbox "+string(frame[1]) != previewContentSecurityPolicy {
+		t.Fatalf("viewer frame = %q, policy = %q", frame, previewContentSecurityPolicy)
+	}
+	for _, token := range []string{"allow-same-origin", "allow-popups-to-escape-sandbox", "allow-top-navigation"} {
+		if strings.Contains(previewContentSecurityPolicy, token) {
+			t.Fatalf("policy grants %s", token)
+		}
 	}
 }
