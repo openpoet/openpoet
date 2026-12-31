@@ -1981,13 +1981,8 @@ func (a *API) AutoRestoreSession(ctx context.Context, sess *database.Session) er
 	// giveUp ends the row and frees the lane, unless the session came back by
 	// another path in the meantime: then both belong to its live runner.
 	giveUp := func() {
-		ended, endErr := a.sessionMgr.EndSessionIfNotRunning(ctx, sessionID, "stopped")
-		if endErr != nil {
+		if _, endErr := a.sessionMgr.EndSessionIfNotRunning(ctx, sessionID, "stopped"); endErr != nil {
 			log.Printf("[AutoRestore] Could not end session %s: %v", sessionID, endErr)
-			return
-		}
-		if ended {
-			_ = a.db.ReleaseWorkspaceLeaseBySession(ctx, sessionID)
 		}
 	}
 
@@ -2089,12 +2084,16 @@ func (a *API) AutoRestoreSession(ctx context.Context, sess *database.Session) er
 			log.Printf("[AutoRestore] Session %s came back by another path, nothing to restore", sessionID)
 			return nil
 		}
-		giveUp()
 		if errors.Is(err, session.ErrSessionChanged) {
 			// Not a start failure: retrying would bring back an agent the
-			// session no longer uses.
+			// session no longer uses, and its row belongs to the one that
+			// replaced it. Only the lane taken above may have to go back.
+			if laneErr := a.sessionMgr.ReleaseLaneIfEnded(ctx, sessionID); laneErr != nil {
+				log.Printf("[AutoRestore] Could not release the lane of session %s: %v", sessionID, laneErr)
+			}
 			return fmt.Errorf("not restoring session %s: %w", sessionID, err)
 		}
+		giveUp()
 		return &restoreReopenError{sessionID: sessionID, err: err}
 	}
 

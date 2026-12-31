@@ -445,22 +445,126 @@ func (r *exitOldOnProviderID) ProviderSessionID() string {
 	return r.fakeSwitchRunner.ProviderSessionID()
 }
 
-func TestInterruptForSwitchWaitsForTheAgentToExit(t *testing.T) {
-	previous := interruptStopWait
-	interruptStopWait = 50 * time.Millisecond
-	defer func() { interruptStopWait = previous }()
+// neverExits is an agent that ignores both the polite stop and the kill. It
+// records what was asked of it, in order.
+type neverExits struct {
+	*fakeSwitchRunner
+	calls chan string
+}
 
-	mgr, _, _, sess := openSwitchTestManager(t)
-	stubborn := &neverExits{newFakeSwitchRunner("claude-orig-uuid", false)}
-	registerLive(mgr, sess, stubborn)
-	if err := mgr.InterruptForSwitch(context.Background(), sess.ID); err == nil {
-		t.Fatal("an agent that still runs can still write: the switch must not go on")
+func newNeverExits(providerID string) *neverExits {
+	return &neverExits{newFakeSwitchRunner(providerID, false), make(chan string, 8)}
+}
+
+func (r *neverExits) Stop() error { r.calls <- "stop"; return nil }
+
+// registerStubborn registers an agent that does not exit, watched as in
+// production, on a session that owns a temporary directory.
+func registerStubborn(t *testing.T, mgr *Manager, sess *database.Session, backend string) (*neverExits, *runningSession, string) {
+	t.Helper()
+	t.Setenv("TMPDIR", t.TempDir())
+	sess.Backend = backend
+	r := newNeverExits(sess.ProviderSessionID)
+	rs := registerLive(mgr, sess, r)
+	rs.cancel = func() { r.calls <- "cancel" }
+	dir := antigravityTempDir(sess.ID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	go mgr.monitorSession(sess.ID, rs)
+	return r, rs, dir
+}
+
+func assertStillOwned(t *testing.T, mgr *Manager, db *database.DB, rs *runningSession, r *neverExits, dir string, flushed *[]string) {
+	t.Helper()
+	id := rs.session.ID
+	mgr.mu.RLock()
+	current := mgr.sessions[id]
+	mgr.mu.RUnlock()
+	if current != rs {
+		t.Fatal("the session lost its agent while that agent still runs")
+	}
+	if row, _ := db.GetSession(context.Background(), id); row.Status != "running" {
+		t.Fatalf("status = %q with the agent alive", row.Status)
+	}
+	if len(*flushed) != 0 {
+		t.Fatal("the lane was released with the agent alive")
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("temporary directory of a live agent: %v", err)
+	}
+	if first := <-r.calls; first != "stop" {
+		t.Fatalf("first request to the agent = %q, want the polite stop", first)
+	}
+	// Once it does exit, the session ends as usual, lane and files included.
+	r.fakeSwitchRunner.Stop()
+	<-rs.monitoredDone
+	if row, _ := db.GetSession(context.Background(), id); row.Status != "stopped" || len(*flushed) != 1 || mgr.IsSessionRunning(id) {
+		t.Fatalf("after the exit: status %q, lane released %d times", row.Status, len(*flushed))
+	}
+	// Only Antigravity's directory is the session's to delete.
+	if _, err := os.Stat(dir); rs.session.Backend == "antigravity" && !os.IsNotExist(err) {
+		t.Fatalf("temporary directory left behind: %v", err)
 	}
 }
 
-type neverExits struct{ *fakeSwitchRunner }
+func TestInterruptForSwitchKeepsAnAgentThatDoesNotExit(t *testing.T) {
+	defer SetSwitchStopWaitForTest(50 * time.Millisecond)()
+	mgr, db, _, sess := openSwitchTestManager(t)
+	flushed := []string{}
+	mgr.OnSessionFlush = func(id string) { flushed = append(flushed, id) }
+	r, rs, dir := registerStubborn(t, mgr, sess, "antigravity")
+	if err := mgr.InterruptForSwitch(context.Background(), sess.ID); !errors.Is(err, ErrAgentDidNotExit) {
+		t.Fatalf("InterruptForSwitch = %v", err)
+	}
+	assertStillOwned(t, mgr, db, rs, r, dir, &flushed)
+}
 
-func (r *neverExits) Stop() error { return nil }
+func TestSameBackendSwitchKeepsAnAgentThatDoesNotExit(t *testing.T) {
+	for _, backend := range []string{"claude_code", "codex", "antigravity"} {
+		t.Run(backend, func(t *testing.T) {
+			defer SetSwitchStopWaitForTest(50 * time.Millisecond)()
+			mgr, db, proj, sess := openSwitchTestManager(t)
+			flushed := []string{}
+			mgr.OnSessionFlush = func(id string) { flushed = append(flushed, id) }
+			r, rs, dir := registerStubborn(t, mgr, sess, backend)
+			started := 0
+			mgr.switchRunnerFactory = func(*database.Project, BackendStrategy, map[string]string, func([]byte), []string, *SessionConfig, func(string, string) (string, error)) (Runner, error) {
+				started++
+				return newFakeSwitchRunner("new", true), nil
+			}
+			_, err := mgr.SwitchSessionHarness(context.Background(), switchRequest(sess, proj, backend))
+			if !errors.Is(err, ErrAgentDidNotExit) || errors.Is(err, ErrSwitchStoppedPrevious) || started != 0 {
+				t.Fatalf("switch = %v, new agents started = %d", err, started)
+			}
+			assertStillOwned(t, mgr, db, rs, r, dir, &flushed)
+		})
+	}
+}
+
+// Every stop made for a switch asks before it kills.
+func TestSwitchAsksTheOldAgentToStopBeforeKillingIt(t *testing.T) {
+	for _, target := range []string{"claude_code", "codex"} {
+		t.Run(target, func(t *testing.T) {
+			defer SetSwitchStopWaitForTest(50 * time.Millisecond)()
+			mgr, _, proj, sess := openSwitchTestManager(t)
+			r := &exitsWhenAsked{newNeverExits("claude-orig-uuid")}
+			rs := registerLive(mgr, sess, r)
+			rs.cancel = func() { r.calls <- "cancel" }
+			stageRunner(mgr, newFakeSwitchRunner("new", true))
+			if _, err := mgr.SwitchSessionHarness(context.Background(), switchRequest(sess, proj, target)); err != nil {
+				t.Fatal(err)
+			}
+			if first, second := <-r.calls, <-r.calls; first != "stop" || second != "cancel" {
+				t.Fatalf("the old agent got %q, then %q", first, second)
+			}
+		})
+	}
+}
+
+type exitsWhenAsked struct{ *neverExits }
+
+func (r *exitsWhenAsked) Stop() error { r.calls <- "stop"; r.fakeSwitchRunner.Stop(); return nil }
 
 func TestAbandonSwitchSurvivesCancelledRequest(t *testing.T) {
 	mgr, db, _, sess := openSwitchTestManager(t)
@@ -561,24 +665,82 @@ func TestAgyACPNewConversationAfterFailedResumeGetsHandoff(t *testing.T) {
 	}
 }
 
-// The new agent may not have reported its conversation yet; the row then has
-// nothing but the harness to tell that the old one was replaced.
+// The new agent may not have reported its conversation yet. A row read before
+// the switch still names the old one, on another harness or on the same.
 func TestReopenWithStaleRowIsRefusedBeforeTheNewConversationIsKnown(t *testing.T) {
+	for _, c := range []struct{ from, to string }{
+		{"claude_code", "codex"}, {"codex", "codex"}, {"antigravity", "antigravity"},
+	} {
+		t.Run(c.from+" to "+c.to, func(t *testing.T) {
+			mgr, db, proj, _ := openSwitchTestManager(t)
+			ctx := context.Background()
+			sess := &database.Session{
+				ID: "sess-stale", ProjectID: proj.ID, Name: "stale", Status: "running", Backend: c.from, Harness: c.from,
+				ProviderSessionID: "old-conversation", Model: switchTargetModels[c.from], RequestedModel: switchTargetModels[c.from],
+				Effort: "high", WorkDir: proj.Path, StartTime: time.Now(),
+			}
+			if err := db.CreateSession(ctx, sess); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.UpdateSessionProviderSessionID(ctx, sess.ID, "old-conversation"); err != nil {
+				t.Fatal(err)
+			}
+			stale, _ := db.GetSession(ctx, sess.ID)
+			if stale.ProviderSessionID != "old-conversation" {
+				t.Fatalf("setup: the stale row names %q", stale.ProviderSessionID)
+			}
+			registerLive(mgr, sess, newFakeSwitchRunner("old-conversation", false))
+			stageRunner(mgr, newFakeSwitchRunner("", true))
+			if _, err := mgr.SwitchSessionHarness(ctx, switchRequest(sess, proj, c.to)); err != nil {
+				t.Fatal(err)
+			}
+			if err := mgr.StopSession(ctx, sess.ID); err != nil {
+				t.Fatal(err)
+			}
+			if row, _ := db.GetSession(ctx, sess.ID); row.Backend != c.to || row.ProviderSessionID != "" {
+				t.Fatalf("setup: backend %q, conversation %q", row.Backend, row.ProviderSessionID)
+			}
+			configs := captureReopen(mgr)
+			if err := mgr.ReopenSession(ctx, stale, proj, map[string]string{}, nil); !errors.Is(err, ErrSessionChanged) || len(*configs) != 0 {
+				t.Fatalf("stale reopen = %v, agents started = %d", err, len(*configs))
+			}
+			// The row as it is now reopens, as a new conversation.
+			fresh, _ := db.GetSession(ctx, sess.ID)
+			if err := mgr.ReopenSession(ctx, fresh, proj, map[string]string{}, nil); err != nil || len(*configs) != 1 || (*configs)[0].ProviderSessionID == "old-conversation" {
+				t.Fatalf("current reopen = %v, agents = %+v", err, *configs)
+			}
+		})
+	}
+}
+
+// Ending a row without a runner frees its lane in the same step: freed later,
+// the lane could already belong to an agent that came up in between.
+func TestEndingASessionWithoutARunnerFreesItsLane(t *testing.T) {
 	mgr, db, proj, sess := openSwitchTestManager(t)
 	ctx := context.Background()
-	stale, _ := db.GetSession(ctx, sess.ID)
-	stageRunner(mgr, newFakeSwitchRunner("", true))
-	if _, err := mgr.SwitchSessionHarness(ctx, switchRequest(sess, proj, "codex")); err != nil {
+	ws := &database.Workspace{ProjectID: proj.ID, Kind: "worktree", Name: "lane", Path: t.TempDir(), Status: "ready"}
+	if err := db.CreateWorkspace(ctx, ws, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if err := mgr.StopSession(ctx, sess.ID); err != nil {
+	leased := func() bool {
+		got, err := db.GetWorkspace(ctx, ws.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.LeasedBySessionID.String == sess.ID
+	}
+	if err := db.LeaseWorkspaceForSession(ctx, ws.ID, sess.ID); err != nil {
 		t.Fatal(err)
 	}
-	if row, _ := db.GetSession(ctx, sess.ID); row.Backend != "codex" || row.ProviderSessionID != "" {
-		t.Fatalf("setup: backend %q, conversation %q", row.Backend, row.ProviderSessionID)
+	r := newFakeSwitchRunner("claude-orig-uuid", false)
+	registerLive(mgr, sess, r)
+	if ended, err := mgr.EndSessionIfNotRunning(ctx, sess.ID, "stopped"); ended || err != nil || !leased() {
+		t.Fatalf("with an agent: ended %v, %v, leased %v", ended, err, leased())
 	}
-	configs := captureReopen(mgr)
-	if err := mgr.ReopenSession(ctx, stale, proj, map[string]string{}, nil); !errors.Is(err, ErrSessionChanged) || len(*configs) != 0 {
-		t.Fatalf("stale reopen = %v, agents started = %d", err, len(*configs))
+	mgr.mu.Lock()
+	delete(mgr.sessions, sess.ID)
+	mgr.mu.Unlock()
+	if ended, err := mgr.EndSessionIfNotRunning(ctx, sess.ID, "stopped"); !ended || err != nil || leased() {
+		t.Fatalf("without an agent: ended %v, %v, leased %v", ended, err, leased())
 	}
 }

@@ -779,17 +779,21 @@ func (s *SessionService) Reopen(ctx context.Context, command ReopenSessionComman
 	}
 	if err := s.prepareReopenSettings(ctx, session, project, command.Model, command.Effort, environment); err != nil {
 		if laneReopen && session.WorkspaceID.Valid && s.creation.Workspaces != nil {
-			_ = s.creation.Workspaces.ReleaseForSession(ctx, session.ID)
+			if releaseErr := s.releaseLaneIfEnded(ctx, session.ID); releaseErr != nil {
+				log.Printf("[Session] %s: release lane after refused reopen: %v", session.ID, releaseErr)
+			}
 		}
 		return nil, err
 	}
 	if err := s.manager.ReopenSession(ctx, session, project, environment, s.decrypt); err != nil {
 		if laneReopen && session.WorkspaceID.Valid && s.creation.Workspaces != nil &&
-			!errors.Is(err, runtime.ErrSessionAlreadyRunning) && !s.manager.IsSessionRunning(session.ID) {
+			!errors.Is(err, runtime.ErrSessionAlreadyRunning) {
 			// Runner never started: give the lease back so the lane isn't
 			// stranded 'leased' by a stopped session. A session somebody else
 			// brought up in the meantime is using that same lease.
-			_ = s.creation.Workspaces.ReleaseForSession(ctx, session.ID)
+			if releaseErr := s.releaseLaneIfEnded(ctx, session.ID); releaseErr != nil {
+				log.Printf("[Session] %s: release lane after failed reopen: %v", session.ID, releaseErr)
+			}
 		}
 		return nil, sessionStartSettingsError(err)
 	}
@@ -799,6 +803,20 @@ func (s *SessionService) Reopen(ctx context.Context, command ReopenSessionComman
 	}
 	s.publish(ctx, SessionChange{Action: "reopened", Session: stored, ID: stored.ID, Actor: command.Authorization.Actor})
 	return stored, nil
+}
+
+// releaseLaneIfEnded leaves the check and the release to the manager, which
+// makes both under the session's lifecycle lock.
+func (s *SessionService) releaseLaneIfEnded(ctx context.Context, sessionID string) error {
+	if manager, ok := s.manager.(interface {
+		ReleaseLaneIfEnded(context.Context, string) error
+	}); ok {
+		return manager.ReleaseLaneIfEnded(ctx, sessionID)
+	}
+	if s.manager.IsSessionRunning(sessionID) {
+		return nil
+	}
+	return s.creation.Workspaces.ReleaseForSession(ctx, sessionID)
 }
 
 // IsolateSessionCommand moves a LIVE session out of the working tree it shares

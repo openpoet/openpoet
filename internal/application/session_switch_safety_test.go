@@ -27,6 +27,8 @@ type busySimRunner struct {
 	*simApplicationRunner
 	onStop func()
 	idle   bool
+	// stubborn makes it ignore the stop.
+	stubborn bool
 }
 
 func (r *busySimRunner) IsTurnActive() bool { return !r.idle }
@@ -34,6 +36,9 @@ func (r *busySimRunner) Stop() error {
 	if r.onStop != nil {
 		r.onStop()
 		r.onStop = nil
+	}
+	if r.stubborn {
+		return nil
 	}
 	return r.simApplicationRunner.Stop()
 }
@@ -443,6 +448,46 @@ func TestLaunchPolicyRefusalLeavesTheOldAgentRunning(t *testing.T) {
 			command.Force = true
 			if _, err := f.svc.SwitchHarness(ctx, command); err != nil || !f.old.stopped || started != 1 {
 				t.Fatalf("allowed switch = %v, old stopped=%v, new started=%d", err, f.old.stopped, started)
+			}
+		})
+	}
+}
+
+// An agent that ignores the stop still writes in its worktree: the switch is
+// refused and nothing of the session is let go, forced or not.
+func TestSwitchRefusesToLeaveAnAgentThatDoesNotExit(t *testing.T) {
+	for _, c := range []struct {
+		name, target string
+		idle         bool
+	}{
+		{"forced, another harness", "codex", false},
+		{"forced, same harness", "antigravity", false},
+		{"idle, same harness", "antigravity", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			defer runtime.SetSwitchStopWaitForTest(50 * time.Millisecond)()
+			f := newForcedSwitchFixture(t)
+			f.old.idle, f.old.stubborn = c.idle, true
+			started := 0
+			f.mgr.SetSwitchRunnerFactory(func(*database.Project, runtime.BackendStrategy, map[string]string, func([]byte), []string, *runtime.SessionConfig, func(string, string) (string, error)) (runtime.Runner, error) {
+				started++
+				return newSimApplicationRunner("new-1", true), nil
+			}, -1)
+			command := switchCommand(f.sess.ID, c.target)
+			command.Force = !c.idle
+			_, err := f.svc.SwitchHarness(context.Background(), command)
+			if ErrorCode(err) != "agent_did_not_exit" {
+				t.Fatalf("switch = %v (code %q)", err, ErrorCode(err))
+			}
+			row, _ := f.db.GetSession(context.Background(), f.sess.ID)
+			if started != 0 || f.lanes.releasedFor != "" || !f.mgr.IsSessionRunning(f.sess.ID) || row.Status != "running" || row.Backend != "antigravity" {
+				t.Fatalf("new agents = %d, lane released for %q, running = %v, row %s/%s",
+					started, f.lanes.releasedFor, f.mgr.IsSessionRunning(f.sess.ID), row.Backend, row.Status)
+			}
+			// When it can be stopped after all, the same request goes through.
+			f.old.stubborn = false
+			if _, err := f.svc.SwitchHarness(context.Background(), command); err != nil || started != 1 {
+				t.Fatalf("second try = %v, new agents = %d", err, started)
 			}
 		})
 	}

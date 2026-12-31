@@ -423,9 +423,9 @@ func (m *Manager) RestoreSession(ctx context.Context, session *database.Session,
 	return m.reopenSessionLocked(ctx, session, project, envVars, decryptFunc)
 }
 
-// EndSessionIfNotRunning ends the row of a session without a live runner and
-// reports whether it did. A session that is running, or being switched, is
-// left alone.
+// EndSessionIfNotRunning ends the row of a session without a live runner, frees
+// its lane, and reports whether it did. A session that is running, or being
+// switched, is left alone.
 func (m *Manager) EndSessionIfNotRunning(ctx context.Context, sessionID, status string) (bool, error) {
 	lock := m.sessionLifecycleLock(sessionID)
 	lock.Lock()
@@ -436,7 +436,30 @@ func (m *Manager) EndSessionIfNotRunning(ctx context.Context, sessionID, status 
 	if err := m.db.EndSession(ctx, sessionID, status); err != nil {
 		return false, err
 	}
+	if err := m.db.ReleaseWorkspaceLeaseBySession(ctx, sessionID); err != nil {
+		log.Printf("[Session] %s: release lane of ended session: %v", sessionID, err)
+	}
 	return true, nil
+}
+
+// ReleaseLaneIfEnded frees the lane of a session that has ended, for a caller
+// that took it to bring the session back and could not. The lane of a session
+// that somebody else brought up in the meantime stays with it.
+func (m *Manager) ReleaseLaneIfEnded(ctx context.Context, sessionID string) error {
+	lock := m.sessionLifecycleLock(sessionID)
+	lock.Lock()
+	defer lock.Unlock()
+	if m.IsSessionRunning(sessionID) {
+		return nil
+	}
+	row, err := m.db.GetSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if row.Status == "running" || row.Status == "starting" {
+		return nil
+	}
+	return m.db.ReleaseWorkspaceLeaseBySession(ctx, sessionID)
 }
 
 // checkReopenLocked refuses a reopen before anything is written: the session
@@ -455,7 +478,9 @@ func (m *Manager) checkReopenLocked(ctx context.Context, session *database.Sessi
 	}
 	if session.ProviderSessionID == "" {
 		session.ProviderSessionID = current.ProviderSessionID
-	} else if current.ProviderSessionID != "" && current.ProviderSessionID != session.ProviderSessionID {
+	} else if current.ProviderSessionID != session.ProviderSessionID {
+		// Empty in the row now: the agent that took over has not reported its
+		// conversation, and the caller's belongs to the one it replaced.
 		return fmt.Errorf("%w: %s now follows another conversation", ErrSessionChanged, session.ID)
 	}
 	return nil

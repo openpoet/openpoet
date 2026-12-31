@@ -178,6 +178,44 @@ func TestAutoRestoreDoesNotBringBackTheReplacedAgent(t *testing.T) {
 	}
 }
 
+// A restore that arrives after a switch owns neither the row nor the lane.
+func TestAutoRestoreOfASwitchedSessionTouchesNothing(t *testing.T) {
+	f := newSwitchFixture(t)
+	ctx := context.Background()
+	ws := &database.Workspace{ProjectID: f.sess.ProjectID, Kind: "worktree", Name: "lane", Path: t.TempDir(), Status: "ready"}
+	if err := f.db.CreateWorkspace(ctx, ws, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.LeaseWorkspaceForSession(ctx, ws.ID, f.sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	leasedBy := func() string {
+		got, err := f.db.GetWorkspace(ctx, ws.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.LeasedBySessionID.String
+	}
+	stale := f.row(t)
+	f.commitSwitch(t, "antigravity", `[]`)
+	if err := f.api.AutoRestoreSession(ctx, stale); !errors.Is(err, session.ErrSessionChanged) {
+		t.Fatalf("restore = %v", err)
+	}
+	if row := f.row(t); row.Status != "running" || leasedBy() != f.sess.ID {
+		t.Fatalf("status = %q, lane leased by %q", row.Status, leasedBy())
+	}
+	// Already ended: the lane the restore itself took goes back, the status stays.
+	if err := f.db.EndSession(ctx, f.sess.ID, "completed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.api.AutoRestoreSession(ctx, stale); !errors.Is(err, session.ErrSessionChanged) {
+		t.Fatalf("restore = %v", err)
+	}
+	if row := f.row(t); row.Status != "completed" || leasedBy() != "" {
+		t.Fatalf("status = %q, lane leased by %q", row.Status, leasedBy())
+	}
+}
+
 func TestRemoteReconnectLeavesSwitchedSessionAlone(t *testing.T) {
 	h := newReconnectHarness()
 	h.status["s"] = "running"

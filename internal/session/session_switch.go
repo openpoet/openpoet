@@ -36,6 +36,11 @@ var ErrSessionChanged = errors.New("session runner state changed during harness 
 // know the session is now stopped (history preserved) rather than still live.
 var ErrSwitchStoppedPrevious = errors.New("previous runner was stopped before replacement failed")
 
+// ErrAgentDidNotExit is returned when the outgoing agent ignored both the stop
+// and the kill. It may still write in its worktree, so the session stays its:
+// registered, with its lane and files, until it does exit.
+var ErrAgentDidNotExit = errors.New("the running agent did not exit")
+
 // BusyReporter is implemented by structured runners (Codex, Antigravity ACP)
 // that know accurately whether a turn or approval is currently active.
 type BusyReporter interface {
@@ -282,39 +287,67 @@ func (m *Manager) CheckSwitchTarget(ctx context.Context, check SwitchTargetCheck
 	return settings, nil
 }
 
-// interruptStopWait bounds how long InterruptForSwitch waits for the outgoing
-// agent to exit after the polite stop, and again after killing it.
+// interruptStopWait bounds how long a switch waits for the outgoing agent to
+// exit after the polite stop, and again after killing it.
 var interruptStopWait = 10 * time.Second
 
 // InterruptForSwitch stops the live runner of a session whose switch was
 // forced in the middle of a turn, and returns once it can write nothing more.
 // The caller holds the lifecycle lock (BeginSessionSwitch), reads the history
 // only after this returns, and from then on owns a session without a runner:
-// it either completes the switch or calls AbandonSwitch.
+// it either completes the switch or calls AbandonSwitch. After
+// ErrAgentDidNotExit it does neither: the session still has its agent.
 func (m *Manager) InterruptForSwitch(ctx context.Context, sessionID string) error {
-	m.mu.Lock()
+	m.mu.RLock()
 	rs := m.sessions[sessionID]
+	m.mu.RUnlock()
 	if rs == nil {
-		m.mu.Unlock()
 		return nil
 	}
-	rs.switching = true
-	delete(m.sessions, sessionID)
+	return m.detachForSwitch(sessionID, rs)
+}
+
+// detachForSwitch stops the agent rs and takes it out of the session, but only
+// once it has exited. An agent that does not exit stays registered, with its
+// row, lane and files, and the error is ErrAgentDidNotExit; when it exits later
+// its monitor ends the session as for any other stop.
+func (m *Manager) detachForSwitch(sessionID string, rs *runningSession) error {
+	m.mu.Lock()
+	if m.sessions[sessionID] != rs {
+		m.mu.Unlock()
+		return ErrSessionChanged
+	}
+	rs.switching = true // its monitor leaves the session's end to the switch
 	m.mu.Unlock()
 
+	exited := stopOutgoingAgent(sessionID, rs)
+
+	m.mu.Lock()
+	if !exited && m.sessions[sessionID] == rs {
+		rs.switching = false
+		rs.userStopped = true
+		m.mu.Unlock()
+		log.Printf("[Session] %s: the agent did not exit, harness switch refused", sessionID)
+		return ErrAgentDidNotExit
+	}
+	// Exited; the monitor may have taken it out of the map already.
+	if m.sessions[sessionID] == rs {
+		delete(m.sessions, sessionID)
+	}
+	m.mu.Unlock()
+	cleanupAntigravityTempDir(rs.session, sessionID)
+	return nil
+}
+
+// stopOutgoingAgent asks the agent to stop, kills it if it does not, and
+// reports whether it exited.
+func stopOutgoingAgent(sessionID string, rs *runningSession) bool {
 	if err := rs.runner.Stop(); err != nil {
-		log.Printf("[Session] %s: stop interrupted runner before harness switch: %v", sessionID, err)
+		log.Printf("[Session] %s: stop outgoing agent for harness switch: %v", sessionID, err)
 	}
 	exited := waitRunnerDone(rs.runner, interruptStopWait)
 	rs.cancel()
-	if !exited {
-		exited = waitRunnerDone(rs.runner, interruptStopWait)
-	}
-	cleanupAntigravityTempDir(rs.session, sessionID)
-	if !exited {
-		return errors.New("the running agent did not exit")
-	}
-	return nil
+	return exited || waitRunnerDone(rs.runner, interruptStopWait)
 }
 
 func waitRunnerDone(runner Runner, wait time.Duration) bool {
@@ -508,19 +541,9 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 	// For same-backend live switches (e.g. codex -> codex under concurrent
 	// session limits), stop the outgoing runner first so the provider slot is freed.
 	if sameBackendLive {
-		m.mu.Lock()
-		oldRS.switching = true
-		if m.sessions[sessionID] == oldRS {
-			delete(m.sessions, sessionID)
+		if err := m.detachForSwitch(sessionID, oldRS); err != nil {
+			return nil, err
 		}
-		m.mu.Unlock()
-		oldRS.cancel()
-		_ = oldRS.runner.Stop()
-		select {
-		case <-oldRS.runner.Done():
-		case <-time.After(3 * time.Second):
-		}
-		cleanupAntigravityTempDir(oldRS.session, sessionID)
 	}
 
 	runner, err := m.createSwitchRunner(targetProject, targetBackend, envVars, outputHandler, cliArgs, cfg, req.DecryptFunc)
@@ -781,13 +804,9 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 	// is live, and remove its Antigravity temp dir once it exits.
 	if oldRS != nil && !sameBackendLive {
 		go func(outgoing *runningSession) {
-			outgoing.cancel()
-			if stopErr := outgoing.runner.Stop(); stopErr != nil {
-				log.Printf("[Session] %s: stop outgoing runner after harness switch: %v", sessionID, stopErr)
-			}
-			select {
-			case <-outgoing.runner.Done():
-			case <-time.After(5 * time.Second):
+			if !stopOutgoingAgent(sessionID, outgoing) {
+				log.Printf("[Session] %s: the agent replaced by the harness switch did not exit and may still be running", sessionID)
+				return
 			}
 			if outgoing.session != nil && BackendType(outgoing.session.Backend) == BackendAntigravity {
 				m.mu.RLock()
@@ -888,6 +907,14 @@ func (m *Manager) RegisterRunningRunnerForTest(sess *database.Session, runner Ru
 	m.sessions[sess.ID] = rs
 	m.mu.Unlock()
 	go m.monitorSession(sess.ID, rs)
+}
+
+// SetSwitchStopWaitForTest shortens the wait for an outgoing agent that does
+// not exit; the returned function restores it.
+func SetSwitchStopWaitForTest(wait time.Duration) func() {
+	previous := interruptStopWait
+	interruptStopWait = wait
+	return func() { interruptStopWait = previous }
 }
 
 func handoffStatusForPrompt(prompt string) string {

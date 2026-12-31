@@ -160,6 +160,9 @@ func TestManagerReopenCodexOverrideSelectsRemoteAppServer(t *testing.T) {
 	if err := db.CreateSession(ctx, sess); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.UpdateSessionProviderSessionID(ctx, sess.ID, sess.ProviderSessionID); err != nil {
+		t.Fatal(err)
+	}
 	originalFactory := remoteRunnerFactory
 	t.Cleanup(func() { remoteRunnerFactory = originalFactory })
 	remoteRunnerFactory = func(*database.Project, map[string]string, func([]byte), func(string, string) (string, error), []string) (Runner, error) {

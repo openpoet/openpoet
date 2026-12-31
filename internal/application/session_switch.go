@@ -411,7 +411,7 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 	if command.Force && s.harnessSwitcher.IsSessionBusy(sess.ID) {
 		interrupted = true
 		defer func() {
-			if err == nil {
+			if err == nil || ErrorCode(err) == "agent_did_not_exit" {
 				return
 			}
 			if !errors.Is(err, runtime.ErrSwitchStoppedPrevious) {
@@ -420,6 +420,9 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 			err = s.stoppedSwitchError(ctx, sess, err)
 		}()
 		if err := s.harnessSwitcher.InterruptForSwitch(ctx, sess.ID); err != nil {
+			if errors.Is(err, runtime.ErrAgentDidNotExit) {
+				return nil, agentDidNotExitError(err)
+			}
 			return nil, err
 		}
 		if history, err = s.readSwitchHistory(ctx, sess, command.AllowMissingHistory); err != nil {
@@ -505,6 +508,9 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 	if err != nil {
 		if interrupted {
 			return nil, err // the messages below are for an agent that still runs
+		}
+		if errors.Is(err, runtime.ErrAgentDidNotExit) {
+			return nil, agentDidNotExitError(err)
 		}
 		releaseLaneOnError()
 		if errors.Is(err, runtime.ErrSwitchStoppedPrevious) {
@@ -609,6 +615,18 @@ func switchTargetError(err error) error {
 		return validationError("launch_refused", "Cannot switch harness: "+err.Error()+". Nothing was switched")
 	}
 	return validationError("unsupported_target", err.Error())
+}
+
+// agentDidNotExitError reports a switch refused because the current agent
+// ignored the stop. The session, its lane and its files are still that agent's.
+func agentDidNotExitError(cause error) error {
+	return &Error{
+		Kind: ErrorConflict,
+		Code: "agent_did_not_exit",
+		Message: "The current agent was told to stop but is still running, so nothing was switched. " +
+			"The session keeps its agent and its worktree; when the agent exits, the session ends as stopped and can be reopened or switched",
+		Cause: cause,
+	}
 }
 
 // stoppedSwitchError reports a switch that failed after its session's agent had
