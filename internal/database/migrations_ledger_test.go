@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -132,6 +133,17 @@ func readSchemaVersion(t *testing.T, db *sqlx.DB) int {
 	return v
 }
 
+// shippedVersions lists the versions this binary carries, ascending. Other
+// branches add theirs, so tests on the real schema must not fix the list.
+func shippedVersions() []int {
+	versions := make([]int, 0, len(migrations))
+	for _, m := range migrations {
+		versions = append(versions, m.Version)
+	}
+	sort.Ints(versions)
+	return versions
+}
+
 func readLedgerVersions(t *testing.T, db *sqlx.DB) []int {
 	t.Helper()
 	var versions []int
@@ -195,12 +207,12 @@ func TestMigrationLedgerFreshDBFromZero(t *testing.T) {
 		}
 		defer db.Close()
 
-		if got := readSchemaVersion(t, db.DB); got != 137 {
-			t.Fatalf("schema_version = %d, want 137", got)
+		want := shippedVersions()
+		if got := readSchemaVersion(t, db.DB); got != want[len(want)-1] {
+			t.Fatalf("schema_version = %d, want %d", got, want[len(want)-1])
 		}
-		want := append(intRange(1, 104), 137)
 		if got := readLedgerVersions(t, db.DB); !reflect.DeepEqual(got, want) {
-			t.Fatalf("schema_migrations = len %d, want len %d (1..104, 137)", len(got), len(want))
+			t.Fatalf("schema_migrations = %v, want %v", got, want)
 		}
 
 		if err := RunMigrations(db.DB); err != nil {
@@ -588,10 +600,10 @@ func TestMigrationLedgerRollbackToCF936FBAfterV137OpensCleanly(t *testing.T) {
 	}
 
 	// schema_version, schema_migrations and session_segments remain intact for a later upgrade.
-	if got := readSchemaVersion(t, legacyConn); got != 137 {
-		t.Fatalf("schema_version after rollback = %d, want 137", got)
+	wantLedger := shippedVersions()
+	if got := readSchemaVersion(t, legacyConn); got != wantLedger[len(wantLedger)-1] {
+		t.Fatalf("schema_version after rollback = %d, want %d", got, wantLedger[len(wantLedger)-1])
 	}
-	wantLedger := append(intRange(1, 104), 137)
 	if got := readLedgerVersions(t, legacyConn); !reflect.DeepEqual(got, wantLedger) {
 		t.Fatalf("schema_migrations after rollback len=%d, want %d", len(got), len(wantLedger))
 	}
