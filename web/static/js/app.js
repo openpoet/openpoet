@@ -1625,6 +1625,11 @@ class OpenPoet {
             return;
         }
 
+        if (taskSelection && taskSelection.switchHarness) {
+            window.harnessSwitch?.open?.(taskSelection.switchHarness, { openAfterSwitch: true });
+            return;
+        }
+
         // Step 2a: Prompt for skip-permissions if project allows it (for new and reopen paths)
         let skipPermissions = false;
         if (project?.dangerously_skip_permissions) {
@@ -1885,6 +1890,7 @@ class OpenPoet {
                         actionsHtml = `
                             <div class="task-select-item-actions">
                                 <button class="btn btn-sm btn-warning task-select-reopen" data-session-id="${this.escapeHtml(summary.latest_stopped_session)}" title="Reopen stopped session (continue conversation)">Reopen</button>
+                                <button class="btn btn-sm btn-secondary task-select-switch" data-session-id="${this.escapeHtml(summary.latest_stopped_session)}" title="Continue this conversation on another harness">Switch Harness…</button>
                                 <button class="btn btn-sm btn-secondary task-select-new" data-task-id="${task.id}" data-task-title="${this.escapeHtml(task.title)}" title="Start fresh session">New</button>
                             </div>`;
                     }
@@ -1934,6 +1940,13 @@ class OpenPoet {
                     btn.addEventListener('click', (e) => {
                         e.stopPropagation();
                         finish({ reopen: btn.dataset.sessionId });
+                    });
+                });
+
+                listEl.querySelectorAll('.task-select-switch').forEach(btn => {
+                    btn.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        finish({ switchHarness: btn.dataset.sessionId });
                     });
                 });
 
@@ -5854,6 +5867,7 @@ class OpenPoet {
         if (activeTab === 'settings') {
             this.loadDeciQueueConnections();
             this.loadDecisionAgentNames();
+            this.loadAutomationClients?.();
         }
         this._restoreScrollTop('config-content', this._viewState['config']?.scrollTop);
     }
@@ -6481,6 +6495,17 @@ class OpenPoet {
                         </div>
                     </div>
                     <button class="btn btn-primary btn-sm" onclick="withLoading(this, () => app.saveMCPHTTPSettings())">Save</button>
+                </div>
+            </div>
+            <div class="card" style="margin-top: 16px;">
+                <div class="card-header">
+                    <div class="card-title">Automation Clients</div>
+                </div>
+                <div class="card-body">
+                    <p style="margin-bottom: 12px; color: var(--text-secondary, #999); font-size: 13px;">
+                        Programs that use OpenPoet through the automation API, and what each one may do. A change applies to the client's next request: no new token and no restart.
+                    </p>
+                    <div id="automation-clients-list" class="ac-list"><div class="ac-muted">Loading...</div></div>
                 </div>
             </div>
             <div class="card" style="margin-top: 16px;">
@@ -11488,6 +11513,7 @@ class OpenPoet {
         ai: '<span style="font-weight:700;font-size:12px;line-height:1;letter-spacing:-0.5px">AI</span>',
         play: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>',
         check: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>',
+        switchHarness: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 3 21 8 16 13"/><line x1="21" y1="8" x2="7" y2="8"/><polyline points="8 21 3 16 8 11"/><line x1="3" y1="16" x2="17" y2="16"/></svg>',
         session: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
         trash: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>',
     };
@@ -11748,6 +11774,18 @@ class OpenPoet {
             onClick: () => { window.docViewer.close(); this.startSessionFromTask(projectId, taskId); }
         };
     }
+    _buildSwitchHarnessAction(sessionId) {
+        return {
+            label: 'Switch Harness…',
+            role: 'secondary',
+            icon: this._taskDetailIcons.switchHarness,
+            class: 'btn btn-secondary',
+            onClick: () => {
+                window.docViewer.close();
+                window.harnessSwitch?.open?.(sessionId, { openAfterSwitch: true });
+            }
+        };
+    }
     _buildNoteAction(projectId, taskId) {
         return {
             label: 'Add Note',
@@ -11819,6 +11857,8 @@ class OpenPoet {
         } else if (!isDone) {
             actions.push(this._buildStatusAction(projectId, taskId, task));
             actions.push(this._buildSessionAction(projectId, taskId, activeSession, latestStoppedSession));
+            const switchable = activeSession || latestStoppedSession;
+            if (switchable) actions.push(this._buildSwitchHarnessAction(switchable.id));
         }
 
         actions.push(this._buildEditAction(projectId, taskId));

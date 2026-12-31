@@ -72,6 +72,32 @@ class HarnessSwitchModal {
         }
     }
 
+    // A switch is refused when neither the project nor Settings gives the target
+    // a model and an effort. Offer those of the last session that ran on that
+    // harness, preferring the same project, instead of a form that cannot pass.
+    _lastUsedRuntime(backend, projectId, defaults) {
+        const none = { model: '', effort: '' };
+        if (!defaults) return none;
+        const app = window.app;
+        const project = (app.projects || []).find(p => p.id === projectId);
+        let config = {};
+        if (project?.backend === backend) {
+            try { config = JSON.parse(project.backend_config || '{}') || {}; } catch { config = {}; }
+        }
+        const model = config.model || defaults[`default_model_${backend}`] || '';
+        const effort = config.reasoning_effort || config.effort || defaults[`default_effort_${backend}`] || '';
+        if (model && effort) return none;
+
+        const known = s => s.backend === backend && s.status !== 'error' && (effort || s.effort)
+            && s.model && s.model !== 'unknown' && !s.model.startsWith('<')
+            && (!model || s.model === model);
+        const last = (app.sessions || []).filter(known).sort((a, b) =>
+            (b.project_id === projectId) - (a.project_id === projectId)
+            || new Date(b.start_time) - new Date(a.start_time))[0];
+        if (!last) return none;
+        return { model: model ? '' : last.model, effort: effort ? '' : last.effort };
+    }
+
     close() {
         if (this._overlay) {
             this._overlay.remove();
@@ -85,10 +111,12 @@ class HarnessSwitchModal {
 
         let sess = null;
         let segInfo = null;
+        let defaults = null;
         try {
-            [sess, segInfo] = await Promise.all([
+            [sess, segInfo, defaults] = await Promise.all([
                 window.app.api('GET', `/sessions/${encodeURIComponent(sessionId)}`),
                 window.app.api('GET', `/sessions/${encodeURIComponent(sessionId)}/segments`).catch(() => null),
+                window.app._loadRuntimeDefaults?.(true),
             ]);
         } catch (err) {
             window.app.showToast?.('Error', err.message || 'Could not load session details', 'error');
@@ -203,15 +231,16 @@ class HarnessSwitchModal {
                 modelSlot.innerHTML = '';
                 return;
             }
+            const last = this._lastUsedRuntime(backend, sess.project_id, defaults);
             const modelHTML = window.app._modelPickerHTML
-                ? window.app._modelPickerHTML('model', '', 'Global default', harness, {
+                ? window.app._modelPickerHTML('model', last.model, 'Global default', harness, {
                     backend,
                     allowDefault: true,
                     oneMillionVariants: backend === 'claude_code',
                 })
                 : `<input type="text" class="form-input" name="model" placeholder="Global default">`;
             const effortHTML = window.app._effortSelectHTML
-                ? window.app._effortSelectHTML('effort', '', harness, 'model', {
+                ? window.app._effortSelectHTML('effort', last.effort, harness, 'model', {
                     backend,
                     allowDefault: true,
                 })
@@ -225,6 +254,7 @@ class HarnessSwitchModal {
                     <label>Reasoning effort</label>
                     ${effortHTML}
                 </div>
+                ${last.model || last.effort ? `<div class="hs-last-used">Filled in from your last ${this._escapeHtml(this._backendLabel(backend))} session: Settings has no default for it.</div>` : ''}
             `;
             window.app.initModelPickers?.(modelSlot);
             window.app.initEffortSelects?.(modelSlot);

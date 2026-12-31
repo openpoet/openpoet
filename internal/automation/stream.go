@@ -79,6 +79,9 @@ func (a *commandAPI) streamEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		matched, next, caughtUp, scanErr := a.scanUntilMatchOrHead(r.Context(), after, filter)
 		if scanErr == nil {
+			if len(matched) > 0 && recheckScopes(r.Context(), ScopeEventsRead) != nil {
+				return // the client lost the scope while the stream was open
+			}
 			after = next
 			wrote := false
 			for _, ev := range matched {
@@ -105,6 +108,9 @@ func (a *commandAPI) streamEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-wake:
 		case <-heartbeat.C:
+			if recheckScopes(r.Context(), ScopeEventsRead) != nil {
+				return
+			}
 			fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()
 		case <-lifetime:

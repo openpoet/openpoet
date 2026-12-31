@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Permissions of automation clients.** Settings > Automation Clients (and
+  `GET /api/config/automation-clients`, `PUT .../{id}/scopes`) shows what each
+  client of the automation API may do, and grants or removes scopes. A change
+  applies to the client's next request, with the same token and no restart; an
+  open event stream or wait ends when its scope is removed. Only the signed-in
+  person can do it, never a client or a session. Two edits at the same time
+  cannot overwrite each other, and each change is recorded. A command refused
+  for a missing scope can be sent again with the same idempotency key once the
+  scope is granted. See `docs/automation/client-permissions.md`.
+
 - **Artifacts with decisions nobody can answer are refused.** Publishing a
   version whose text leaves more decisions open than it declares as questions
   now fails (`undeclared_decisions`) on every path (sessions, chat, REST, CLI,

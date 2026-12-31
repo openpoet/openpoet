@@ -66,45 +66,77 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "authentication_required", "a valid automation bearer token is required", false)
 			return
 		}
-		prefix, ok := parseTokenPrefix(token)
-		if !ok {
-			writeError(w, http.StatusUnauthorized, "invalid_token", "the automation bearer token is invalid", false)
+		actor, failure := a.authenticate(r.Context(), token)
+		if failure != nil {
+			writeError(w, failure.status, failure.code, failure.message, failure.retryable)
 			return
 		}
-
-		client, err := a.store.GetAutomationClientByTokenPrefix(r.Context(), prefix)
-		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeError(w, http.StatusUnauthorized, "invalid_token", "the automation bearer token is invalid", false)
-				return
-			}
-			writeError(w, http.StatusServiceUnavailable, "automation_auth_unavailable", "automation authentication is unavailable", true)
-			return
-		}
-		hash := sha256.Sum256([]byte(token))
-		if !client.Enabled || len(client.TokenHash) != sha256.Size ||
-			subtle.ConstantTimeCompare(hash[:], client.TokenHash) != 1 {
-			writeError(w, http.StatusUnauthorized, "invalid_token", "the automation bearer token is invalid", false)
-			return
-		}
-
-		scopes, err := ParseScopeSet(client.Scopes)
-		if err != nil {
-			writeError(w, http.StatusServiceUnavailable, "automation_auth_invalid", "automation client configuration is invalid", false)
-			return
-		}
-		actor := Actor{
-			Type:     "automation_client",
-			ID:       client.ID,
-			Name:     client.Name,
-			Scopes:   scopes,
-			ClientID: client.ID,
-		}
-		if client.ProjectFilter.Valid {
-			actor.ProjectFilter = strings.TrimSpace(client.ProjectFilter.String)
-		}
-		next.ServeHTTP(w, r.WithContext(WithActor(r.Context(), actor)))
+		ctx := context.WithValue(WithActor(r.Context(), actor), scopeRecheckContextKey{},
+			scopeRecheck(func(ctx context.Context, scopes ...Scope) *commandFailure {
+				current, failure := a.authenticate(ctx, token)
+				if failure != nil {
+					return failure
+				}
+				if !current.Scopes.HasAll(scopes...) {
+					return errInsufficientScope
+				}
+				return nil
+			}))
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// authenticate returns the client a token belongs to, with the scopes it has
+// now: they are read again on every call.
+func (a *Authenticator) authenticate(ctx context.Context, token string) (Actor, *commandFailure) {
+	invalid := &commandFailure{status: http.StatusUnauthorized, code: "invalid_token", message: "the automation bearer token is invalid"}
+	prefix, ok := parseTokenPrefix(token)
+	if !ok {
+		return Actor{}, invalid
+	}
+	client, err := a.store.GetAutomationClientByTokenPrefix(ctx, prefix)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Actor{}, invalid
+		}
+		return Actor{}, &commandFailure{status: http.StatusServiceUnavailable, code: "automation_auth_unavailable", message: "automation authentication is unavailable", retryable: true}
+	}
+	hash := sha256.Sum256([]byte(token))
+	if !client.Enabled || len(client.TokenHash) != sha256.Size ||
+		subtle.ConstantTimeCompare(hash[:], client.TokenHash) != 1 {
+		return Actor{}, invalid
+	}
+	scopes, err := ParseScopeSet(client.Scopes)
+	if err != nil {
+		return Actor{}, &commandFailure{status: http.StatusServiceUnavailable, code: "automation_auth_invalid", message: "automation client configuration is invalid"}
+	}
+	actor := Actor{
+		Type:     "automation_client",
+		ID:       client.ID,
+		Name:     client.Name,
+		Scopes:   scopes,
+		ClientID: client.ID,
+	}
+	if client.ProjectFilter.Valid {
+		actor.ProjectFilter = strings.TrimSpace(client.ProjectFilter.String)
+	}
+	return actor, nil
+}
+
+var errInsufficientScope = &commandFailure{status: http.StatusForbidden, code: "insufficient_scope", message: "the automation client lacks a required scope"}
+
+type scopeRecheckContextKey struct{}
+
+type scopeRecheck func(ctx context.Context, scopes ...Scope) *commandFailure
+
+// recheckScopes tells a request that stays open whether its client still has
+// the scopes: they can be removed while it waits. It returns nil when the
+// client has them, or when the request has no client to check.
+func recheckScopes(ctx context.Context, scopes ...Scope) *commandFailure {
+	if check, ok := ctx.Value(scopeRecheckContextKey{}).(scopeRecheck); ok {
+		return check(ctx, scopes...)
+	}
+	return nil
 }
 
 func RequireScopes(scopes ...Scope) func(http.Handler) http.Handler {
@@ -116,7 +148,7 @@ func RequireScopes(scopes ...Scope) func(http.Handler) http.Handler {
 				return
 			}
 			if !actor.Scopes.HasAll(scopes...) {
-				writeError(w, http.StatusForbidden, "insufficient_scope", "the automation client lacks a required scope", false)
+				writeError(w, errInsufficientScope.status, errInsufficientScope.code, errInsufficientScope.message, false)
 				return
 			}
 			next.ServeHTTP(w, r)

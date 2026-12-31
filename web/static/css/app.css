@@ -4150,6 +4150,63 @@ body {
     white-space: nowrap;
 }
 
+/* Automation clients (settings) */
+.ac-list { display: flex; flex-direction: column; gap: 8px; }
+.ac-muted { font-size: 12px; color: var(--color-text-secondary); }
+.ac-client {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--color-border);
+    border-radius: 6px;
+    background: var(--color-bg);
+}
+.ac-client-info { flex: 1; min-width: 0; }
+.ac-client-name { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.ac-client .btn { flex-shrink: 0; min-height: 36px; }
+.ac-notice {
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    border: 1px solid var(--color-warning);
+    border-radius: 6px;
+    font-size: 13px;
+}
+/* The list is long: the buttons stay in sight. */
+.modal-container:has(.ac-group) .modal-footer {
+    position: sticky;
+    bottom: 0;
+    background: var(--color-bg-secondary);
+}
+#automation-review-btn:disabled { opacity: 0.5; cursor: default; }
+.ac-group { margin-bottom: 16px; }
+.ac-group-title { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+.ac-scope {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 8px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+}
+.ac-scope:hover { background: var(--color-surface); }
+.ac-scope input { flex-shrink: 0; width: 18px; height: 18px; margin: 0; }
+.ac-scope-text { min-width: 0; font-size: 13px; line-height: 1.4; }
+.ac-scope-name {
+    display: block;
+    font-family: var(--font-mono, monospace);
+    font-size: 11px;
+    color: var(--color-text-secondary);
+    overflow-wrap: anywhere;
+}
+.ac-sensitive { color: var(--color-warning); font-weight: 600; }
+.ac-history { border-top: 1px solid var(--color-border); padding-top: 12px; }
+.ac-change { padding: 6px 0; font-size: 12px; overflow-wrap: anywhere; }
+.ac-diff { margin: 8px 0 0; padding: 0; list-style: none; max-height: 45vh; overflow-y: auto; }
+.ac-diff li { padding: 4px 0; overflow-wrap: anywhere; }
+.ac-granted { color: var(--color-success); font-weight: 600; }
+.ac-removed { color: var(--color-danger); font-weight: 600; }
+
 /* Tools button and panel */
 .ai-chat-tools-btn {
     position: relative;
@@ -6309,6 +6366,7 @@ body {
     flex-shrink: 0;
     width: 100%;
     justify-content: flex-end;
+    flex-wrap: wrap;
     padding-top: 4px;
     border-top: 1px solid var(--color-border-light, #eee);
     margin-top: 2px;
@@ -7649,6 +7707,14 @@ body {
     display: grid;
     grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
     gap: 10px;
+}
+
+.hs-last-used {
+    grid-column: 1 / -1;
+    margin-top: -6px;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--color-text-muted);
 }
 
 .hs-model-effort-grid:empty {

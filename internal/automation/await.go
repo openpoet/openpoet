@@ -90,6 +90,16 @@ func (a *commandAPI) awaitEvents(w http.ResponseWriter, r *http.Request) {
 	// the SSE stream): a scoped client is never woken by another group's event.
 	scope := resolveActorProjectScope(r.Context(), a.scopeStore, actor)
 
+	// The scope can be removed while the request waits.
+	answer := func(events []automationEvent, next int64) {
+		if failure := recheckScopes(r.Context(), ScopeEventsRead); failure != nil {
+			writeError(w, failure.status, failure.code, failure.message, failure.retryable)
+			return
+		}
+		cursor := strconv.FormatInt(next, 10)
+		writeJSON(w, http.StatusOK, eventPage{Events: events, NextCursor: &cursor, HasMore: false})
+	}
+
 	for {
 		// Take the wake channel BEFORE reading, so a commit racing the read is
 		// never missed (we re-read after waking).
@@ -109,8 +119,7 @@ func (a *commandAPI) awaitEvents(w http.ResponseWriter, r *http.Request) {
 		after = next
 		matched = filterEventsByScope(matched, scope)
 		if len(matched) > 0 {
-			cursor := strconv.FormatInt(next, 10)
-			writeJSON(w, http.StatusOK, eventPage{Events: matched, NextCursor: &cursor, HasMore: false})
+			answer(matched, next)
 			return
 		}
 		// Only park once we have scanned all the way to the committed head:
@@ -125,8 +134,7 @@ func (a *commandAPI) awaitEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-wake:
 		case <-deadline:
-			cursor := strconv.FormatInt(after, 10)
-			writeJSON(w, http.StatusOK, eventPage{Events: []automationEvent{}, NextCursor: &cursor, HasMore: false})
+			answer([]automationEvent{}, after)
 			return
 		case <-r.Context().Done():
 			return
@@ -220,6 +228,14 @@ func (a *commandAPI) waitForSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "event_page_failed", "events could not be loaded", true)
 		return
 	}
+	// The scope can be removed while the request waits.
+	answer := func(response sessionWaitResponse) {
+		if failure := recheckScopes(r.Context(), ScopeSessionsRead); failure != nil {
+			writeError(w, failure.status, failure.code, failure.message, failure.retryable)
+			return
+		}
+		writeJSON(w, http.StatusOK, response)
+	}
 	for {
 		var wake <-chan struct{}
 		if a.waiter != nil {
@@ -230,7 +246,7 @@ func (a *commandAPI) waitForSession(w http.ResponseWriter, r *http.Request) {
 			after = next
 			for _, ev := range matched {
 				if response, settled := sessionWaitSettled(sessionID, ev); settled {
-					writeJSON(w, http.StatusOK, response)
+					answer(response)
 					return
 				}
 			}
@@ -239,7 +255,7 @@ func (a *commandAPI) waitForSession(w http.ResponseWriter, r *http.Request) {
 		// row on every wake so we report 'stopped' promptly, not at timeout.
 		if cur, _ := a.sessions.GetSession(r.Context(), sessionID); cur != nil {
 			if ts, terminal := terminalSessionState(cur.Status); terminal {
-				writeJSON(w, http.StatusOK, sessionWaitResponse{SessionID: sessionID, State: ts, SignalQuality: "exact"})
+				answer(sessionWaitResponse{SessionID: sessionID, State: ts, SignalQuality: "exact"})
 				return
 			}
 		}
@@ -249,7 +265,7 @@ func (a *commandAPI) waitForSession(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-wake:
 		case <-deadline:
-			writeJSON(w, http.StatusOK, sessionWaitResponse{SessionID: sessionID, State: "running", SignalQuality: "heuristic"})
+			answer(sessionWaitResponse{SessionID: sessionID, State: "running", SignalQuality: "heuristic"})
 			return
 		case <-r.Context().Done():
 			return

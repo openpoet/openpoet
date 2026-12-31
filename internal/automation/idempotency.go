@@ -45,6 +45,12 @@ type idempotencyCommandReader interface {
 	GetAutomationCommand(ctx context.Context, id string) (*database.AutomationCommand, error)
 }
 
+// refusedCommandReopener lets a retry of a command refused for a missing scope
+// run again. Optional: without it the refusal is replayed.
+type refusedCommandReopener interface {
+	ReopenRefusedAutomationCommand(ctx context.Context, id string, responseStatus int, responseBody []byte) (bool, error)
+}
+
 type IdempotencyOptions struct {
 	TTL               time.Duration
 	MaxCachedResponse int
@@ -210,6 +216,13 @@ func (i *Idempotency) Middleware(next http.Handler) http.Handler {
 		if claimed.RequestFingerprint != fingerprint {
 			writeError(w, http.StatusConflict, "idempotency_conflict", "Idempotency-Key was already used for a different request", false)
 			return
+		}
+		if !created {
+			created, err = i.reopenRefused(r.Context(), claimed)
+			if err != nil {
+				writeError(w, http.StatusServiceUnavailable, "idempotency_unavailable", "the refused command could not be reopened", true)
+				return
+			}
 		}
 		if !created {
 			i.replay(w, i.awaitCompletion(r.Context(), claimed))
@@ -457,6 +470,28 @@ func (i *Idempotency) awaitCompletion(ctx context.Context, command *database.Aut
 			}
 		}
 	}
+}
+
+// reopenRefused takes over a command that was refused because the client lacked
+// a scope. It never ran, and the scope may have been granted since: replaying
+// the refusal would keep a granted scope from working for that key.
+func (i *Idempotency) reopenRefused(ctx context.Context, command *database.AutomationCommand) (bool, error) {
+	reopener, ok := i.store.(refusedCommandReopener)
+	if !ok || command.Status != "failed" || command.ResponseStatus != http.StatusForbidden {
+		return false, nil
+	}
+	var envelope errorEnvelope
+	if json.Unmarshal(command.ResponseBody, &envelope) != nil || envelope.Error.Code != errInsufficientScope.code {
+		return false, nil
+	}
+	reopened, err := reopener.ReopenRefusedAutomationCommand(ctx, command.ID, command.ResponseStatus, command.ResponseBody)
+	if err != nil {
+		return false, err
+	}
+	if !reopened {
+		command.Status = "processing" // another retry took it: wait for its result
+	}
+	return reopened, nil
 }
 
 func (i *Idempotency) replay(w http.ResponseWriter, command *database.AutomationCommand) {

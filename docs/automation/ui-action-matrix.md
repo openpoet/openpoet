@@ -65,6 +65,10 @@ Automation API.
 - Telemetry, OTLP and the test-only endpoint live in a machine-readable
   allowlist with a justification; they do not become capabilities.
 
+- Changing the scopes of an automation client is `internal_only`: only the person
+  does it, and no capability exists for it. See
+  [`client-permissions.md`](client-permissions.md).
+
 ## Shared Application Services
 
 - `ProjectService`: list/get/create/update/delete/duplicate, encrypted
