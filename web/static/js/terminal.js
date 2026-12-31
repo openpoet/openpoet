@@ -271,6 +271,10 @@ class TerminalManager {
         this.showConnectingOverlay(sessionId);
         setTimeout(() => this.dismissConnectingOverlay(sessionId), 10000);
 
+        // A switch that ended while this session had no tab was never told to
+        // the page; the server repeats the state to whoever connects during one.
+        this._switchingSessions.delete(sessionId);
+
         // Create WebSocket connection
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const ws = new WebSocket(`${protocol}//${window.location.host}/ws/session/${sessionId}`);
@@ -581,6 +585,7 @@ class TerminalManager {
             } else if (msg.type === 'session_status') {
                 if (msg.data.status === 'completed' || msg.data.status === 'error' || msg.data.status === 'stopped') {
                     this.dismissConnectingOverlay(sessionId);
+                    this._switchingSessions.delete(sessionId);
                     if (!this.isCodexAppServerSession(sessionId)) {
                         terminal.writeln(`\r\n\x1b[33mSession ${msg.data.status}\x1b[0m`);
                     }
@@ -867,6 +872,7 @@ class TerminalManager {
                     }
                 } else if (msg.type === 'session_status') {
                     if (msg.data.status === 'completed' || msg.data.status === 'error' || msg.data.status === 'stopped') {
+                        this._switchingSessions.delete(sessionId);
                         if (!this.isCodexAppServerSession(sessionId)) {
                             td.terminal.writeln(`\r\n\x1b[33mSession ${msg.data.status}\x1b[0m`);
                         }
@@ -1215,6 +1221,7 @@ class TerminalManager {
 
         // Remove from map
         this.terminals.delete(sessionId);
+        this._switchingSessions.delete(sessionId);
 
         // If this was active, switch to another tab
         if (this.activeSessionId === sessionId) {
@@ -1516,6 +1523,8 @@ class TerminalManager {
         this._knownInput.delete(sessionId);
         const mobileInput = document.getElementById('mobile-terminal-input');
         if (mobileInput && sessionId === this.activeSessionId) mobileInput._lastSyncedValue = '';
+        const lastSubmit = this._lastMobileSubmit;
+        if (lastSubmit?.sessionId === sessionId) lastSubmit.agentReplaced = true;
 
         const termData = this.terminals.get(sessionId);
         if (termData && targetBackend) {
@@ -1675,7 +1684,9 @@ class TerminalManager {
         if (text === '\r' && sent?.sessionId === sessionId && Date.now() - sent.at < 10000) {
             this._lastMobileSubmit = null;
             this.keepUnsentInput(sessionId, sent.text);
-            input._lastSyncedValue = sent.text; // the old agent's prompt still has it
+            // The prompt still has the text, unless its agent was replaced:
+            // then all of it has to go again, not just the Enter.
+            input._lastSyncedValue = sent.agentReplaced ? '' : sent.text;
             return;
         }
         // The bar still shows the text; only what was synced goes back.

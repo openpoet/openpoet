@@ -334,6 +334,102 @@ async function main() {
       window.__takeInput = take;
       return out;
     });
+    // The end of a switch may never reach the page: the tab was closed, the
+    // connection dropped, or the switch failed and ended the session. None of
+    // them may leave the session refusing what the user types.
+    const releaseChecks = await page.evaluate(async () => {
+      const wait = ms => new Promise(r => setTimeout(r, ms));
+      const sockets = [];
+      const real = { WebSocket: window.WebSocket, fetch: window.fetch, tm: window.terminalManager };
+      class FakeSocket {
+        constructor() { this.readyState = 1; this.sent = []; sockets.push(this); }
+        send(raw) { this.sent.push(JSON.parse(raw)); }
+        close() { this.readyState = 3; }
+        receive(type, data) { return this.onmessage({ data: JSON.stringify({ type, data }) }); }
+      }
+      FakeSocket.OPEN = 1;
+      window.WebSocket = FakeSocket;
+      window.fetch = async () => ({ ok: false, status: 404 });
+      window.Terminal = class {
+        constructor() { this.cols = 80; this.rows = 24; this.buffer = { active: { baseY: 0, viewportY: 0 } }; }
+        loadAddon() {} open() {} write() {} writeln() {} scrollToBottom() {} scrollLines() {} focus() {} dispose() {} refresh() {} resize() {}
+        onData() {} onResize() {} onScroll() {} onWriteParsed() {} onSelectionChange() {} attachCustomKeyEventHandler() {}
+      };
+      window.FitAddon = { FitAddon: class { fit() {} proposeDimensions() { return { cols: 80, rows: 24 }; } } };
+      window.WebLinksAddon = { WebLinksAddon: class {} };
+      window.app._isRemoteSession = () => false;
+      const tm = window.terminalManager = new TerminalManager();
+      const out = {};
+      const sid = 'sess-release-smoke';
+      const last = () => sockets[sockets.length - 1];
+      const switching = () => last().receive('session_switching', { active: true });
+      const goes = () => { last().sent.length = 0; return tm.submitTerminalLine(sid, 'typed') && last().sent.length > 0; };
+
+      await tm.connect(sid, 'release', { backend: 'claude_code' });
+      await switching();
+      out.blockedDuringSwitch = !goes();
+      tm.disconnect(sid);
+      out.keptAfterClose = tm._switchingSessions.has(sid);
+
+      tm._switchingSessions.add(sid);
+      await tm.connect(sid, 'release', { backend: 'claude_code' });
+      out.goesAfterOpen = goes();
+
+      out.goesAfterStatus = {};
+      for (const status of ['stopped', 'error', 'completed']) {
+        await switching();
+        await last().receive('session_status', { status });
+        out.goesAfterStatus[status] = goes();
+      }
+
+      // Same thing on the socket of a reconnection, which has its own handler.
+      const before = sockets.length;
+      last().onclose();
+      for (let i = 0; i < 40 && sockets.length === before; i++) await wait(100);
+      out.reconnected = sockets.length > before;
+      await last().onopen();
+      out.goesAfterReconnect = {};
+      for (const status of ['stopped', 'error', 'completed']) {
+        await switching();
+        await last().receive('session_status', { status });
+        out.goesAfterReconnect[status] = goes();
+      }
+
+      // The refusal of an Enter may arrive after the new agent took over: its
+      // prompt is empty, so sending again has to carry the text.
+      const bar = document.getElementById('mobile-terminal-input');
+      tm.activeSessionId = sid;
+      tm._switchingSessions.delete(sid);
+      bar.value = '';
+      bar._lastSyncedValue = '';
+      tm._lastMobileSubmit = { sessionId: sid, text: 'written before', at: Date.now() };
+      await tm.handleHarnessSwitched(sid, { to: { backend: 'claude_code', model: 'y' } });
+      tm.handleInputRejected(sid, { kind: 'input', text: '\r', message: 'not sent' });
+      out.barAfterLateRejection = bar.value;
+      last().sent.length = 0;
+      window.app.sendMobileTerminalInput();
+      out.resent = last().sent.map(m => `${m.type}:${m.data}`);
+
+      tm.disconnect(sid);
+      bar.value = '';
+      bar._lastSyncedValue = '';
+      window.WebSocket = real.WebSocket;
+      window.fetch = real.fetch;
+      window.terminalManager = real.tm;
+      return out;
+    });
+    const allGo = { stopped: true, error: true, completed: true };
+    assert.deepEqual(releaseChecks, {
+      blockedDuringSwitch: true,
+      keptAfterClose: false,
+      goesAfterOpen: true,
+      goesAfterStatus: allGo,
+      reconnected: true,
+      goesAfterReconnect: allGo,
+      barAfterLateRejection: 'written before',
+      resent: ['submit_line:written before'],
+    });
+
     await page.setViewportSize({ width: 1024, height: 700 });
     const svChecks = await page.evaluate(() => {
       const sid = 'sess-input-smoke';
