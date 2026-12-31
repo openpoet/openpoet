@@ -123,48 +123,50 @@ class HarnessSwitchModal {
                 </div>
 
                 <form class="harness-switch-form">
-                    <div class="form-group">
-                        <label for="hs-backend-select">Target Harness</label>
-                        <select id="hs-backend-select" name="backend" class="form-select">
-                            <optgroup label="Supported targets (full bidirectional history)">
-                                <option value="claude_code"${initialTarget === 'claude_code' ? ' selected' : ''}>Claude Code</option>
-                                <option value="antigravity"${initialTarget === 'antigravity' ? ' selected' : ''}>Antigravity (ACP)</option>
-                                <option value="codex"${initialTarget === 'codex' ? ' selected' : ''}>Codex (app-server)</option>
-                            </optgroup>
-                            <optgroup label="Unavailable as target in this version">
-                                <option value="opencode" disabled>OpenCode — disabled (CLI prompt arg exposes history / auto-runs)</option>
-                                <option value="copilot" disabled>GitHub Copilot — disabled (no handoff system prompt support)</option>
-                                <option value="acp" disabled>ACP CLI — disabled (CLI arg exposes history in ps)</option>
-                            </optgroup>
-                        </select>
-                        <div class="hs-backend-hint">
-                            OpenCode, Copilot, and generic ACP are disabled as targets in this version because they either expose history on the command line or cannot receive a handoff system prompt.
+                    <div class="harness-switch-body">
+                        <div class="form-group">
+                            <label for="hs-backend-select">Target Harness</label>
+                            <select id="hs-backend-select" name="backend" class="form-select">
+                                <optgroup label="Supported targets (full bidirectional history)">
+                                    <option value="claude_code"${initialTarget === 'claude_code' ? ' selected' : ''}>Claude Code</option>
+                                    <option value="antigravity"${initialTarget === 'antigravity' ? ' selected' : ''}>Antigravity (ACP)</option>
+                                    <option value="codex"${initialTarget === 'codex' ? ' selected' : ''}>Codex (app-server)</option>
+                                </optgroup>
+                                <optgroup label="Unavailable as target in this version">
+                                    <option value="opencode" disabled>OpenCode — disabled (CLI prompt arg exposes history / auto-runs)</option>
+                                    <option value="copilot" disabled>GitHub Copilot — disabled (no handoff system prompt support)</option>
+                                    <option value="acp" disabled>ACP CLI — disabled (CLI arg exposes history in ps)</option>
+                                </optgroup>
+                            </select>
+                            <div class="hs-backend-hint">
+                                OpenCode, Copilot, and generic ACP are disabled as targets in this version because they either expose history on the command line or cannot receive a handoff system prompt.
+                            </div>
                         </div>
-                    </div>
 
-                    <div id="hs-model-effort-slot" class="hs-model-effort-grid"></div>
+                        <div id="hs-model-effort-slot" class="hs-model-effort-grid"></div>
 
-                    <div class="form-group">
-                        <div class="hs-label-row">
-                            <label for="hs-prompt-input">Initial prompt after switch (optional)</label>
-                            <button type="button" class="hs-quick-chip" id="hs-chip-continue">Continue from where it left off</button>
+                        <div class="form-group">
+                            <div class="hs-label-row">
+                                <label for="hs-prompt-input">Initial prompt after switch (optional)</label>
+                                <button type="button" class="hs-quick-chip" id="hs-chip-continue">Continue from where it left off</button>
+                            </div>
+                            <textarea id="hs-prompt-input" name="prompt" class="form-input hs-prompt-input" rows="2"
+                                placeholder="Leave blank to start ready and idle with prior history loaded..."></textarea>
                         </div>
-                        <textarea id="hs-prompt-input" name="prompt" class="form-input hs-prompt-input" rows="2"
-                            placeholder="Leave blank to start ready and idle with prior history loaded..."></textarea>
+
+                        <div class="form-group">
+                            <label for="hs-reason-input">Reason (optional)</label>
+                            <input id="hs-reason-input" name="reason" type="text" class="form-input"
+                                placeholder="e.g. quota exhausted, second opinion">
+                        </div>
+
+                        <label class="hs-force-row" id="hs-force-row" hidden>
+                            <input type="checkbox" id="hs-force-checkbox" name="force">
+                            <span>Force switch even though a turn or approval is active</span>
+                        </label>
+
+                        <div id="hs-error-banner" class="hs-alert hs-alert-danger" hidden></div>
                     </div>
-
-                    <div class="form-group">
-                        <label for="hs-reason-input">Reason (optional)</label>
-                        <input id="hs-reason-input" name="reason" type="text" class="form-input"
-                            placeholder="e.g. quota exhausted, second opinion">
-                    </div>
-
-                    <label class="hs-force-row" id="hs-force-row" hidden>
-                        <input type="checkbox" id="hs-force-checkbox" name="force">
-                        <span>Force switch even though a turn or approval is active</span>
-                    </label>
-
-                    <div id="hs-error-banner" class="hs-alert hs-alert-danger" hidden></div>
 
                     <div class="confirm-modal-actions harness-switch-actions">
                         <button type="button" class="confirm-modal-cancel hs-cancel-btn">Cancel</button>

@@ -7570,11 +7570,19 @@ body {
 
 /* ============ Harness Switch Modal ============ */
 
+.harness-switch-overlay {
+    padding: 12px;
+    box-sizing: border-box;
+}
+
 .harness-switch-modal {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
     width: min(520px, calc(100vw - 24px));
     max-width: 520px;
-    max-height: calc(100vh - 32px);
-    overflow-y: auto;
+    max-height: min(92dvh, calc(100vh - 24px));
+    overflow: hidden;
     text-align: left;
 }
 
@@ -7583,7 +7591,8 @@ body {
     align-items: flex-start;
     justify-content: space-between;
     gap: 12px;
-    margin-bottom: 14px;
+    margin-bottom: 12px;
+    flex-shrink: 0;
 }
 
 .harness-switch-current {
@@ -7610,11 +7619,30 @@ body {
 .harness-switch-form {
     display: flex;
     flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.harness-switch-body {
+    display: flex;
+    flex-direction: column;
     gap: 12px;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 2px;
 }
 
 .harness-switch-form .form-group {
     margin-bottom: 0;
+}
+
+.hs-backend-hint {
+    margin-top: 5px;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--color-text-muted);
 }
 
 .hs-model-effort-grid {
@@ -7659,7 +7687,7 @@ body {
 
 .hs-prompt-input {
     resize: vertical;
-    min-height: 56px;
+    min-height: 52px;
     font-family: inherit;
 }
 
@@ -7700,21 +7728,37 @@ body {
 }
 
 .harness-switch-actions {
-    margin-top: 4px;
+    flex-shrink: 0;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--color-border);
+    background: var(--color-bg-secondary);
+    display: flex;
     justify-content: flex-end;
+    gap: 8px;
 }
 
 @media (max-width: 540px) {
+    .harness-switch-modal {
+        width: calc(100vw - 16px);
+        max-height: min(94dvh, calc(100vh - 16px));
+        padding: 16px;
+    }
+
     .hs-model-effort-grid {
         grid-template-columns: minmax(0, 1fr);
     }
 
     .harness-switch-actions {
-        flex-direction: column-reverse;
-        align-items: stretch;
+        flex-direction: row;
+        align-items: center;
+        gap: 8px;
     }
 
     .harness-switch-actions button {
-        width: 100%;
+        flex: 1 1 0;
+        min-width: 0;
+        white-space: nowrap;
+        padding: 8px 10px;
     }
 }

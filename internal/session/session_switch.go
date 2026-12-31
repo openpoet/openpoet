@@ -687,6 +687,42 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 	}, nil
 }
 
+// SwitchRunnerFactoryFunc overrides runner creation during SwitchSessionHarness
+// for deterministic testing without spawning real agent CLIs.
+type SwitchRunnerFactoryFunc func(
+	project *database.Project,
+	backend BackendStrategy,
+	envVars map[string]string,
+	outputHandler func([]byte),
+	cliArgs []string,
+	cfg *SessionConfig,
+	decryptFunc func(string, string) (string, error),
+) (Runner, error)
+
+// SetSwitchRunnerFactory injects a custom runner factory and early-health wait
+// for testing SwitchSessionHarness with a real Manager and simulated runners.
+func (m *Manager) SetSwitchRunnerFactory(factory SwitchRunnerFactoryFunc, earlyHealthWait time.Duration) {
+	m.switchRunnerFactory = factory
+	m.switchEarlyHealthWait = earlyHealthWait
+}
+
+// RegisterRunningRunnerForTest registers an existing live runner in Manager
+// for cross-package tests exercising real Manager locking and switch flows.
+func (m *Manager) RegisterRunningRunnerForTest(sess *database.Session, runner Runner) {
+	_, cancel := context.WithCancel(context.Background())
+	rs := &runningSession{
+		session:       sess,
+		runner:        runner,
+		cancel:        cancel,
+		outputBuffer:  NewOutputBuffer(4096),
+		monitoredDone: make(chan struct{}),
+	}
+	m.mu.Lock()
+	m.sessions[sess.ID] = rs
+	m.mu.Unlock()
+	go m.monitorSession(sess.ID, rs)
+}
+
 func handoffStatusForPrompt(prompt string) string {
 	if strings.TrimSpace(prompt) == "" {
 		return ""

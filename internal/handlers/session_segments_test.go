@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	coderws "github.com/coder/websocket"
 	"github.com/go-chi/chi/v5"
 
 	"openpoet/internal/application"
@@ -696,5 +697,98 @@ func TestUserPromptSubmitHookMarksSegmentHandoffDelivered(t *testing.T) {
 	seg, err := db.GetActiveSessionSegment(ctx, sess.ID)
 	if err != nil || seg == nil || seg.HandoffStatus != "delivered" {
 		t.Fatalf("expected UserPromptSubmit hook to mark handoff_status=delivered, got %+v err=%v", seg, err)
+	}
+}
+
+func TestHandleSessionSourceChangeMultiSegmentUsesStitchedReload(t *testing.T) {
+	db, err := database.New(filepath.Join(t.TempDir(), "source-change.db"))
+	if err != nil {
+		t.Fatalf("database.New: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	workDir := t.TempDir()
+	proj := &database.Project{Name: "demo", Path: workDir, Type: "local", Backend: "claude_code"}
+	if err := db.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	sess := &database.Session{
+		ID: "sess-claude-src", ProjectID: proj.ID, Status: "running",
+		Backend: "claude_code", Harness: "claude_code", ProviderSessionID: "claude-seg-1",
+		WorkDir: workDir, StartTime: time.Now(),
+	}
+	if err := db.CreateSession(ctx, sess); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, _, err := db.CommitHarnessSwitch(ctx, database.HarnessSwitchCommitParams{
+		SessionID: sess.ID,
+		ClosingSegment: database.SessionSegment{
+			Backend: "claude_code", Harness: "claude_code", ProviderSessionID: "claude-seg-1",
+			TranscriptSnapshotJSON: `[{"type":"user","uuid":"u1","message":{"role":"user","content_blocks":[{"type":"text","text":"prior turn"}]}}]`,
+		},
+		OpeningSegment: database.SessionSegment{
+			Backend: "claude_code", Harness: "claude_code", ProviderSessionID: "claude-seg-2",
+		},
+		SessionUpdate: database.SessionHarnessSwitchUpdate{
+			Backend: "claude_code", Harness: "claude_code", ProviderSessionID: "claude-seg-2", Status: "running",
+		},
+	}); err != nil {
+		t.Fatalf("CommitHarnessSwitch: %v", err)
+	}
+
+	hub := websocket.NewHub()
+	go hub.Run()
+	defer hub.Stop()
+
+	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, aerr := coderws.Accept(w, r, nil)
+		if aerr != nil {
+			return
+		}
+		client := websocket.NewClient(hub, conn)
+		hub.Register(client)
+		client.Subscribe("session:" + sess.ID)
+		client.WritePump(r.Context())
+	}))
+	defer wsSrv.Close()
+
+	dialCtx, cancelDial := context.WithTimeout(ctx, 2*time.Second)
+	defer cancelDial()
+	wsConn, _, err := coderws.Dial(dialCtx, "ws"+strings.TrimPrefix(wsSrv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("coderws.Dial: %v", err)
+	}
+	defer wsConn.CloseNow()
+	time.Sleep(30 * time.Millisecond)
+
+	sv := NewStructuredViewHandler(db, hub, nil)
+	// Pretend a file watcher was already active on segment 1.
+	watcherStopped := false
+	sv.registerWatcher(sess.ID, &watcherEntry{stopFunc: func() { watcherStopped = true }})
+
+	sv.HandleSessionSourceChange(sess.ID, "claude-seg-2")
+	if !watcherStopped {
+		t.Fatalf("expected existing watcher stopped on source change")
+	}
+
+	readCtx, cancelRead := context.WithTimeout(ctx, 2*time.Second)
+	defer cancelRead()
+	_, raw, err := wsConn.Read(readCtx)
+	if err != nil {
+		t.Fatalf("wsConn.Read: %v", err)
+	}
+	var msg struct {
+		Type string         `json:"type"`
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		t.Fatalf("unmarshal ws msg: %v", err)
+	}
+	if msg.Type != string(websocket.MsgTypeStructuredViewSourceChanged) {
+		t.Fatalf("unexpected ws msg type: %q", msg.Type)
+	}
+	if replaying, _ := msg.Data["replaying"].(bool); replaying {
+		t.Fatalf("multi-segment source change must send replaying=false so frontend reloads stitched /events (got %+v)", msg.Data)
 	}
 }

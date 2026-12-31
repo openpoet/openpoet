@@ -686,3 +686,222 @@ func TestSwitchHarnessRefusesWhenTranscriptReadFails(t *testing.T) {
 		t.Fatalf("expected current-segment read error to refuse switch, err=%v calls=%d", err, mgr.calls)
 	}
 }
+
+type simApplicationRunner struct {
+	mu         sync.Mutex
+	startHook  func(context.Context) error
+	startErr   error
+	providerID string
+	staging    bool
+	stopped    bool
+	done       chan struct{}
+	closeOnce  sync.Once
+}
+
+func newSimApplicationRunner(providerID string, staging bool) *simApplicationRunner {
+	return &simApplicationRunner{
+		providerID: providerID,
+		staging:    staging,
+		done:       make(chan struct{}),
+	}
+}
+
+func (r *simApplicationRunner) Start(ctx context.Context) error {
+	r.mu.Lock()
+	hook := r.startHook
+	r.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx); err != nil {
+			return err
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.startErr
+}
+func (r *simApplicationRunner) Stop() error {
+	r.mu.Lock()
+	r.stopped = true
+	r.mu.Unlock()
+	r.closeOnce.Do(func() { close(r.done) })
+	return nil
+}
+func (r *simApplicationRunner) Write(b []byte) (int, error)    { return len(b), nil }
+func (r *simApplicationRunner) Resize(rows, cols uint16) error { return nil }
+func (r *simApplicationRunner) Wait() error                    { <-r.done; return nil }
+func (r *simApplicationRunner) PID() int                       { return 9001 }
+func (r *simApplicationRunner) Done() <-chan struct{}          { return r.done }
+func (r *simApplicationRunner) IsTurnActive() bool             { return false }
+func (r *simApplicationRunner) ProviderSessionID() string      { return r.providerID }
+func (r *simApplicationRunner) CommitStaging()                 { r.mu.Lock(); r.staging = false; r.mu.Unlock() }
+
+func TestSwitchHarnessRealManagerBootFailureAndConcurrency(t *testing.T) {
+	db, err := database.New(t.TempDir() + "/real-mgr.db")
+	if err != nil {
+		t.Fatalf("database.New: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	workDir := t.TempDir()
+	proj := &database.Project{
+		Name:          "real-mgr-demo",
+		Path:          workDir,
+		Type:          "local",
+		Backend:       "claude_code",
+		BackendConfig: `{"model":"opus","reasoning_effort":"high"}`,
+	}
+	if err := db.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	sess := &database.Session{
+		ID:                "sess-real-mgr-1",
+		ProjectID:         proj.ID,
+		Name:              "Real Manager Switch",
+		Status:            "running",
+		Backend:           "claude_code",
+		Harness:           "claude_code",
+		ProviderSessionID: "orig-claude-real-1",
+		Model:             "opus",
+		RequestedModel:    "opus",
+		Effort:            "high",
+		WorkDir:           workDir,
+		StartTime:         time.Now().Add(-time.Minute),
+	}
+	if err := db.CreateSession(ctx, sess); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := db.UpdateSessionProviderSessionID(ctx, sess.ID, "orig-claude-real-1"); err != nil {
+		t.Fatalf("UpdateSessionProviderSessionID: %v", err)
+	}
+
+	mgr := runtime.NewManager(db, nil, "127.0.0.1:0")
+	origRunner := newSimApplicationRunner("orig-claude-real-1", false)
+	mgr.RegisterRunningRunnerForTest(sess, origRunner)
+
+	reader := &fakeSwitchTranscriptReader{
+		full: []*jsonlview.SessionEvent{
+			makeTextEvent("u-real-1", "user", "", "Keep this history intact", time.Now().Add(-30*time.Second)),
+			makeTextEvent("a-real-1", "assistant", "claude-opus-4-6", "Confirmed.", time.Now().Add(-20*time.Second)),
+		},
+	}
+	reader.current = reader.full
+	effects := &recordingSwitchEffects{}
+	svc := NewSessionService(db, mgr, nil, nil, nil, nil, nil, effects)
+	svc.SetHarnessSwitchSupport(mgr, db, reader)
+
+	// 1. BootFailurePreservesSessionAndHistory with REAL Manager + simulated failing runner.
+	mgr.SetSwitchRunnerFactory(func(p *database.Project, b runtime.BackendStrategy, env map[string]string, out func([]byte), args []string, cfg *runtime.SessionConfig, _ func(string, string) (string, error)) (runtime.Runner, error) {
+		r := newSimApplicationRunner("", cfg.Staging)
+		r.startErr = errors.New("simulated CLI boot failure")
+		return r, nil
+	}, -1)
+
+	_, err = svc.SwitchHarness(ctx, SwitchHarnessCommand{
+		SessionID:     sess.ID,
+		Backend:       "antigravity",
+		Model:         "gemini-4-neon",
+		Effort:        "high",
+		Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "previous session and history left intact") {
+		t.Fatalf("expected safe cross-backend failure error, got %v", err)
+	}
+	if origRunner.stopped {
+		t.Fatalf("original live runner was stopped on cross-backend boot failure")
+	}
+	stored, _ := db.GetSession(ctx, sess.ID)
+	if stored.Backend != "claude_code" || stored.ProviderSessionID != "orig-claude-real-1" || stored.Status != "running" {
+		t.Fatalf("DB mutated on real-manager boot failure: %+v", stored)
+	}
+	segs, _ := db.ListSessionSegments(ctx, sess.ID)
+	if len(segs) != 0 {
+		t.Fatalf("expected 0 segments after boot failure, got %d", len(segs))
+	}
+
+	// 2. Concurrent SwitchHarness + SendInputWithAck + second SwitchHarness on real Manager:
+	// - Input during switch fails with 409 session_switching.
+	// - Second concurrent switch blocks until first commits, then switches FROM the first
+	//   switch's new backend/segment (no mixed ID/model/history).
+	enteredFirst := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var callNum int
+	var callMu sync.Mutex
+	mgr.SetSwitchRunnerFactory(func(p *database.Project, b runtime.BackendStrategy, env map[string]string, out func([]byte), args []string, cfg *runtime.SessionConfig, _ func(string, string) (string, error)) (runtime.Runner, error) {
+		callMu.Lock()
+		callNum++
+		n := callNum
+		callMu.Unlock()
+		r := newSimApplicationRunner(fmt.Sprintf("%s-native-%d", b.Type(), n), cfg.Staging)
+		if n == 1 {
+			r.startHook = func(context.Context) error {
+				close(enteredFirst)
+				<-releaseFirst
+				return nil
+			}
+		}
+		return r, nil
+	}, -1)
+
+	res1Ch := make(chan *SwitchHarnessResult, 1)
+	err1Ch := make(chan error, 1)
+	go func() {
+		res, serr := svc.SwitchHarness(ctx, SwitchHarnessCommand{
+			SessionID:     sess.ID,
+			Backend:       "antigravity",
+			Model:         "gemini-4-neon",
+			Effort:        "high",
+			Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
+		})
+		res1Ch <- res
+		err1Ch <- serr
+	}()
+
+	<-enteredFirst
+
+	// Concurrent SendInputWithAck during switch must be rejected with conflict (session_switching or session_busy).
+	_, sendErr := svc.SendInputWithAck(ctx, SendSessionInputCommand{
+		SessionID:     sess.ID,
+		Text:          "must not vanish during switch",
+		Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
+	})
+	var sendAppErr *Error
+	if !errors.As(sendErr, &sendAppErr) || sendAppErr.Kind != ErrorConflict {
+		t.Fatalf("expected conflict error sending input during switch, got %v", sendErr)
+	}
+
+	// Second concurrent switch must wait on lifecycle lock and switch antigravity -> codex cleanly.
+	res2Ch := make(chan *SwitchHarnessResult, 1)
+	err2Ch := make(chan error, 1)
+	go func() {
+		res, serr := svc.SwitchHarness(ctx, SwitchHarnessCommand{
+			SessionID:     sess.ID,
+			Backend:       "codex",
+			Model:         "gpt-5.3-codex",
+			Effort:        "high",
+			Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
+		})
+		res2Ch <- res
+		err2Ch <- serr
+	}()
+
+	close(releaseFirst)
+	if serr := <-err1Ch; serr != nil {
+		t.Fatalf("first concurrent switch failed: %v", serr)
+	}
+	res1 := <-res1Ch
+	if serr := <-err2Ch; serr != nil {
+		t.Fatalf("second concurrent switch failed: %v", serr)
+	}
+	res2 := <-res2Ch
+	if res1.From.Backend != "claude_code" || res1.To.Backend != "antigravity" {
+		t.Fatalf("unexpected first switch endpoints: %+v -> %+v", res1.From, res1.To)
+	}
+	if res2.From.Backend != "antigravity" || res2.From.ProviderSessionID != res1.To.ProviderSessionID || res2.To.Backend != "codex" {
+		t.Fatalf("second concurrent switch mixed state! first.To=%+v second.From=%+v second.To=%+v", res1.To, res2.From, res2.To)
+	}
+	finalSegs, _ := db.ListSessionSegments(ctx, sess.ID)
+	if len(finalSegs) != 3 {
+		t.Fatalf("expected 3 cleanly chained segments after serialized concurrent switches, got %d", len(finalSegs))
+	}
+}

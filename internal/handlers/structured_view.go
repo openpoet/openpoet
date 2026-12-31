@@ -323,6 +323,16 @@ func (h *StructuredViewHandler) HandleSessionSourceChange(sessionID, providerSes
 		})
 	}
 
+	// Item 13: for multi-segment sessions (/clear, /resume, or Claude->Claude),
+	// replaying only the active JSONL file from offset 0 would erase prior
+	// frozen segments and harness_switch dividers from the browser timeline.
+	// Ask connected clients to reload through the stitched GET /events route
+	// instead (which then re-attaches the live watcher at EOF).
+	if segs, segErr := h.db.ListSessionSegments(context.Background(), sessionID); segErr == nil && len(segs) > 0 {
+		broadcastReset(false)
+		return
+	}
+
 	if !wasWatching {
 		// A client may have loaded the view while watching was unavailable. It
 		// can refetch the now-correct source when it receives this notification.
