@@ -4,7 +4,7 @@ import "time"
 
 // SessionEvent is a parsed JSONL event sent to the frontend.
 type SessionEvent struct {
-	Type        string    `json:"type"` // "user", "assistant", "progress"
+	Type        string    `json:"type"` // "user", "assistant", "progress", "harness_switch"
 	UUID        string    `json:"uuid"`
 	ParentUUID  string    `json:"parent_uuid,omitempty"`
 	Timestamp   time.Time `json:"timestamp"`
@@ -12,10 +12,31 @@ type SessionEvent struct {
 	IsSidechain bool      `json:"isSidechain,omitempty"`
 	// IsMeta marks harness-injected user lines (skill bodies, command
 	// caveats, image notes); IsSummary marks a compaction summary.
-	IsMeta    bool          `json:"isMeta,omitempty"`
-	IsSummary bool          `json:"isCompactSummary,omitempty"`
-	Message   *EventMessage `json:"message,omitempty"`
-	Progress  *ProgressData `json:"progress,omitempty"`
+	IsMeta        bool               `json:"isMeta,omitempty"`
+	IsSummary     bool               `json:"isCompactSummary,omitempty"`
+	Message       *EventMessage      `json:"message,omitempty"`
+	Progress      *ProgressData      `json:"progress,omitempty"`
+	HarnessSwitch *HarnessSwitchData `json:"harness_switch,omitempty"`
+}
+
+// HarnessSwitchData marks a harness transition inside a multi-segment session
+// timeline so Structured View and API consumers render one continuous thread.
+type HarnessSwitchData struct {
+	Seq              int       `json:"seq"`
+	FromBackend      string    `json:"from_backend"`
+	FromHarness      string    `json:"from_harness,omitempty"`
+	FromModel        string    `json:"from_model,omitempty"`
+	FromEffort       string    `json:"from_effort,omitempty"`
+	ToBackend        string    `json:"to_backend"`
+	ToHarness        string    `json:"to_harness,omitempty"`
+	ToModel          string    `json:"to_model,omitempty"`
+	ToEffort         string    `json:"to_effort,omitempty"`
+	Reason           string    `json:"reason,omitempty"`
+	SwitchedBy       string    `json:"switched_by,omitempty"`
+	HandoffChars     int       `json:"handoff_chars,omitempty"`
+	HandoffMessages  int       `json:"handoff_messages,omitempty"`
+	HandoffTruncated bool      `json:"handoff_truncated,omitempty"`
+	SwitchedAt       time.Time `json:"switched_at"`
 }
 
 // EventMessage represents a parsed message from the JSONL.
