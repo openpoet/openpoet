@@ -110,16 +110,9 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 	log.Printf("[remote] SSH connection established to %s (server=%s, windows=%v)", addr, client.ServerVersion(), r.isWindows)
 
 	if r.privateLaunch {
-		sc, e := sftp.NewClient(client)
-		if e != nil {
+		if err := r.inspectSources(client); err != nil {
 			client.Close()
-			return database.ErrUnsafeConfig
-		}
-		e = r.checkRemoteSources(sc)
-		sc.Close()
-		if e != nil {
-			client.Close()
-			return database.ErrUnsafeConfig
+			return err
 		}
 	}
 	if r.envVars == nil {
@@ -1192,6 +1185,33 @@ func (r *RemoteRunner) checkLauncherFailure() error {
 		return errors.New("private launch unavailable")
 	}
 	return nil
+}
+
+func (r *RemoteRunner) inspectSources(client *ssh.Client) error {
+	sc, err := sftp.NewClient(client)
+	if err != nil {
+		return database.ErrUnsafeConfig
+	}
+	defer sc.Close()
+	if r.checkRemoteSources(sc) != nil {
+		return database.ErrUnsafeConfig
+	}
+	return nil
+}
+
+// preflightSources asks the host, over a connection of its own, whether a
+// protected launch would be refused. It starts nothing there.
+func (r *RemoteRunner) preflightSources() error {
+	config, err := r.buildSSHConfig()
+	if err != nil {
+		return fmt.Errorf("failed to build SSH config: %w", err)
+	}
+	client, err := ssh.Dial("tcp", fmt.Sprintf("%s:%d", r.project.SSHHost.String, r.project.SSHPort.Int64), config)
+	if err != nil {
+		return fmt.Errorf("failed to connect to SSH server: %w", err)
+	}
+	defer client.Close()
+	return r.inspectSources(client)
 }
 
 func (r *RemoteRunner) checkRemoteSources(sc *sftp.Client) error {

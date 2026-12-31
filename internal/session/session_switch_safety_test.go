@@ -833,7 +833,9 @@ func TestSwitchRefusedByProtectedSourcesKeepsTheAgent(t *testing.T) {
 	stageRunner(mgr, next)
 	refused := func(target string) {
 		t.Helper()
-		_, err := mgr.SwitchSessionHarness(ctx, switchRequest(sess, proj, target))
+		req := switchRequest(sess, proj, target)
+		req.DecryptFunc = fakeDecrypt
+		_, err := mgr.SwitchSessionHarness(ctx, req)
 		if !errors.Is(err, ErrLaunchRefused) || errors.Is(err, ErrSwitchStoppedPrevious) {
 			t.Fatalf("switch to %s = %v, want ErrLaunchRefused with the agent kept", target, err)
 		}
@@ -849,6 +851,13 @@ func TestSwitchRefusedByProtectedSourcesKeepsTheAgent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(proj.Path, ".mcp.json"), []byte(`{"mcpServers":{"sample":{"command":"tool"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	refused("claude_code")
+	// The configuration of a remote project is only known by asking its host,
+	// here one without SFTP.
+	host := startShellSSHHost(t)
+	id := proj.ID
+	proj = host.project(t, "claude_code")
+	proj.ID, proj.Type = id, "remote"
 	refused("claude_code")
 	if err := mgr.WriteToSession(sess.ID, []byte("x")); err != nil {
 		t.Fatalf("a refused switch left the session blocked: %v", err)

@@ -311,9 +311,16 @@ func (r *LocalRunner) Done() <-chan struct{} {
 	return r.done
 }
 
-func (r *LocalRunner) prepareLocalLaunch(platform string, args []string) ([]string, error) {
+func (r *LocalRunner) checkPlatform(platform string) error {
 	if platform == "windows" && r.privateLaunch {
-		return nil, fmt.Errorf("protected launch unavailable on Windows")
+		return fmt.Errorf("protected launch unavailable on Windows")
+	}
+	return nil
+}
+
+func (r *LocalRunner) prepareLocalLaunch(platform string, args []string) ([]string, error) {
+	if err := r.checkPlatform(platform); err != nil {
+		return nil, err
 	}
 	if platform != "windows" {
 		fileArgs, configPath, ferr := writeLocalMCPConfigFile(args)

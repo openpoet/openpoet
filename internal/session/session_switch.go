@@ -285,14 +285,20 @@ func (m *Manager) CheckSwitchTarget(ctx context.Context, check SwitchTargetCheck
 	// leave the outgoing agent running. Only Claude Code has a runner that
 	// supports protected sources; nil stands for the others.
 	var probe Runner
+	var remote *RemoteRunner
 	if targetType == BackendClaudeCode {
 		if targetProject.Type == "local" {
 			probe = &LocalRunner{workDir: targetProject.Path, envVars: check.EnvVars}
 		} else {
-			probe = &RemoteRunner{}
+			remote = &RemoteRunner{project: targetProject, envVars: check.EnvVars, decryptFunc: check.DecryptFunc}
+			probe = remote
 		}
 	}
-	if err := m.applyLaunchPolicy(ctx, targetProject, probe); err != nil {
+	err = m.applyLaunchPolicy(ctx, targetProject, probe)
+	if err == nil && remote != nil && remote.privateLaunch {
+		err = remote.preflightSources()
+	}
+	if err != nil {
 		return SwitchTargetSettings{}, fmt.Errorf("%w: %w", ErrLaunchRefused, err)
 	}
 	if m.launchPolicyCheck != nil {

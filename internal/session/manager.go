@@ -15,6 +15,7 @@ import (
 	"openpoet/internal/websocket"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -2408,6 +2409,9 @@ func (m *Manager) applyLaunchPolicy(ctx context.Context, project *database.Proje
 	case *LocalRunner:
 		r.privateLaunch = len(managed) > 0
 		if r.privateLaunch {
+			if e := r.checkPlatform(runtime.GOOS); e != nil {
+				return e
+			}
 			home, e := os.UserHomeDir()
 			if e != nil {
 				return database.ErrUnsafeConfig
