@@ -188,7 +188,7 @@ const COLORS = {
   'red': '#ff0000', ' rgb(10,20,30) ': '#0a141e', 'rgba(10, 20, 30, .5)': '#0a141e', 'hsl(120 100% 50%)': '#00ff00',
   'oklch(100% 0 0)': '#ffffff', 'var(--test-color)': '#010203',
   'rgba(10, 20, 30, 0)': '#0a141e', 'oklch(100% 0 0 / 0)': '#ffffff', 'color(srgb 0.3 0.7 0.95 / 0.02)': '#4db3f2',
-  'var(--no-such-color)': '#7aa2f7', 'var(--no-such-color, red)': '#ff0000', 'inherit': '#7aa2f7', 'unset': '#7aa2f7', 'initial': '#7aa2f7',
+  'var(--no-such-color)': '#7aa2f7', 'var(--no-such-color, red)': '#ff0000', 'inherit': '#7aa2f7', 'unset': '#7aa2f7', 'initial': '#7aa2f7', '/*x*/ INITIAL': '#7aa2f7',
   'currentColor': '#7aa2f7', 'transparent': '#7aa2f7',
   '#12345': '#7aa2f7', '#1234567': '#7aa2f7', 'nope': '#7aa2f7', '': '#7aa2f7', 'red;background:url(x)': '#7aa2f7',
 };
@@ -339,7 +339,7 @@ async function main() {
           return {
             ran: [...window.__ran],
             links: links.filter(h => /^[\s\x00-\x1f]*(java\s*script|data|vbscript):/i.test(h)),
-            handlers: [...el.querySelectorAll('*')].flatMap(n => n.getAttributeNames().filter(a => a.startsWith('on') && !n.closest('.modal-container'))),
+            handlers: [...el.querySelectorAll('*')].flatMap(n => n.getAttributeNames().filter(a => a.startsWith('on'))),
             tags: [...el.querySelectorAll('script, iframe, style, form, object, embed')].map(n => n.tagName),
           };
         }, { source: render.toString(), id: name, markup: MARKUP(name) });

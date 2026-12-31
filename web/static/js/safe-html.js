@@ -88,7 +88,7 @@ class SafeHTML {
         const probe = parent.appendChild(document.createElement('span'));
         parent.style.color = 'rgba(1, 2, 3, 0.5)';
         probe.style.color = text;
-        if (!probe.style.color || /^initial$/i.test(text)) return fallback;
+        if (!probe.style.color || probe.style.color === 'initial') return fallback;
         document.body.appendChild(parent);
         const inherited = getComputedStyle(parent).color;
         const resolved = getComputedStyle(probe).color;
