@@ -56,6 +56,9 @@ func (m *Manager) holdLaneOfLostAgent(sessionID string) {
 // session's, because of cause. If it does not exit, the lane is held until it
 // does.
 func (m *Manager) discardRunner(sessionID string, runner Runner, cancel context.CancelFunc, cause error) {
+	// A successful sweep may have removed the last PID record even when
+	// the new launch itself failed.
+	m.confirmLaneAfterStart(sessionID, runner)
 	if errors.Is(cause, ErrAgentDidNotExit) {
 		m.holdLaneOfLostAgent(sessionID) // it found an earlier agent it could not stop
 	}
@@ -67,6 +70,7 @@ func (m *Manager) discardRunner(sessionID string, runner Runner, cancel context.
 	}
 	if stopWithin(sessionID, runner, cancel, interruptStopWait) {
 		if !exitConfirmed(runner) {
+			m.rememberLostLaunch(sessionID, runner)
 			m.holdLaneOfLostAgent(sessionID)
 		}
 		return
@@ -85,6 +89,9 @@ func (m *Manager) discardRunner(sessionID string, runner Runner, cancel context.
 	m.mu.Unlock()
 	go func() {
 		<-runner.Done()
+		if !exitConfirmed(runner) {
+			m.rememberLostLaunch(sessionID, runner)
+		}
 		m.orphanExited(sessionID, exitConfirmed(runner))
 	}()
 }
@@ -145,20 +152,54 @@ func (m *Manager) claimLaneLocked(ctx context.Context, session *database.Session
 	}, nil
 }
 
-// stopLeftoversOnStart makes a remote runner end what earlier launches of its
-// session left on the host. Only for a session without a live agent.
-func stopLeftoversOnStart(runner Runner) {
-	if stopper, ok := runner.(leftoverStopper); ok {
-		stopper.StopLeftoversOnStart()
+func (m *Manager) rememberLostLaunch(sessionID string, runner Runner) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rememberLostLaunchLocked(sessionID, runner)
+}
+
+func (m *Manager) rememberLostLaunchLocked(sessionID string, runner Runner) {
+	if exit := remoteState(runner); exit != nil {
+		if m.lostLaunches == nil {
+			m.lostLaunches = make(map[string]string)
+		}
+		m.lostLaunches[sessionID] = exit.launchID
 	}
+}
+
+// prepareRestart checks both the launch seen by this manager and the lease
+// that survives a server restart. A normal reopen can have no PID record.
+func (m *Manager) prepareRestart(ctx context.Context, sess *database.Session, runner Runner) error {
+	m.mu.RLock()
+	launch, lost := m.lostLaunches[sess.ID]
+	m.mu.RUnlock()
+	if !lost && sess.WorkspaceID.Valid {
+		ws, err := m.db.GetWorkspace(ctx, sess.WorkspaceID.String)
+		if err != nil {
+			return fmt.Errorf("check workspace before restart: %w", err)
+		}
+		lost = ws != nil && ws.LeasedBySessionID.String == database.UnconfirmedLeaseOwner(sess.ID)
+	}
+	exit := remoteState(runner)
+	if exit == nil {
+		if lost {
+			return ErrAgentExitUnconfirmed
+		}
+		return nil
+	}
+	exit.stopLeftovers, exit.requireGone, exit.previousLaunch = true, lost, launch
+	return nil
 }
 
 // confirmLaneAfterStart ends the hold on the lane once the runner has seen
 // every earlier agent gone.
 func (m *Manager) confirmLaneAfterStart(sessionID string, runner Runner) {
-	if stopper, ok := runner.(leftoverStopper); !ok || !stopper.LeftoversGone() {
+	if exit := remoteState(runner); exit == nil || !exit.leftoversGone.Load() {
 		return
 	}
+	m.mu.Lock()
+	delete(m.lostLaunches, sessionID)
+	m.mu.Unlock()
 	if err := m.db.ConfirmWorkspaceLease(context.Background(), sessionID); err != nil {
 		log.Printf("[Session] %s: end the hold on its lane: %v", sessionID, err)
 	}

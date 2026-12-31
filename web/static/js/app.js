@@ -5064,8 +5064,15 @@ class OpenPoet {
 
     // ==================== MOBILE TERMINAL INPUT ====================
 
+    // All edits and the final Enter share this draft through their wire IDs.
+    _mobileDraft(input, sessionId) {
+        if (input._draft?.sessionId !== sessionId) input._draft = { sessionId };
+        return input._draft;
+    }
+
     resetMobileTerminalInput(input = document.getElementById('mobile-terminal-input')) {
         if (!input) return;
+        input._draft = null;
         input._lastSyncedValue = '';
         input.value = '';
         input.style.height = '44px';
@@ -5152,16 +5159,17 @@ class OpenPoet {
                 const newSuffix = newVal.substring(prefixLen);
                 flog('MOBILE-INPUT', `diff: prefixLen=${prefixLen}, bsCount=${bsCount}, newSuffix="${newSuffix}" (len=${newSuffix.length})`);
 
+                const draft = this._mobileDraft(input, sessionId);
                 let synced = true;
                 if (bsCount === 0 && newSuffix.length > 0) {
                     flog('MOBILE-INPUT', `SEND additive: "${newSuffix}"`);
-                    synced = tm.sendInputToSession(sessionId, newSuffix);
+                    synced = tm.sendInputToSession(sessionId, newSuffix, draft);
                 } else if (bsCount > 0 && newSuffix.length === 0) {
                     flog('MOBILE-INPUT', `SEND ${bsCount} backspaces`);
-                    synced = tm.sendInputToSession(sessionId, '\x7f'.repeat(bsCount));
+                    synced = tm.sendInputToSession(sessionId, '\x7f'.repeat(bsCount), draft);
                 } else if (bsCount > 0 && newSuffix.length > 0) {
                     flog('MOBILE-INPUT', `SEND complex_edit: bs=${bsCount}, text="${newSuffix}"`);
-                    synced = tm.sendComplexEdit(sessionId, bsCount, newSuffix);
+                    synced = tm.sendComplexEdit(sessionId, bsCount, newSuffix, draft);
                 }
                 if (!synced) {
                     flog('MOBILE-INPUT', 'not sent — keeping _lastSyncedValue');
@@ -5346,7 +5354,7 @@ class OpenPoet {
                 // Suppress mobile sync to prevent terminal echo from clobbering input
                 window.terminalManager.suppressMobileSync(800);
                 // Atomic replace: backspaces + new text handled server-side
-                synced = window.terminalManager.replaceTerminalLine(sessionId, text, prevText.length);
+                synced = window.terminalManager.replaceTerminalLine(sessionId, text, prevText.length, input && this._mobileDraft(input, sessionId));
                 flog('EDITOR', `_closeEditor: replaceTerminalLine sent (atomic)`);
             }
             if (input) {
@@ -5517,20 +5525,19 @@ class OpenPoet {
         // Enter alone submits it. Text that could not be synced (typed while
         // the session switched harnesses) goes whole, over what was synced.
         const synced = input._lastSyncedValue || '';
+        const draft = this._mobileDraft(input, sessionId);
         let sent;
         if (input.value === synced) {
-            sent = tm.sendInputToSession(sessionId, '\r');
+            sent = tm.sendInputToSession(sessionId, '\r', draft);
         } else {
-            sent = (!synced || tm.sendComplexEdit(sessionId, synced.length, '')) && tm.submitTerminalLine(sessionId, input.value);
+            sent = (!synced || tm.sendComplexEdit(sessionId, synced.length, '', draft)) && tm.submitTerminalLine(sessionId, input.value, draft);
         }
         if (!sent) return; // the text stays in the bar
-        tm._lastMobileSubmit = { sessionId, text: input.value, at: Date.now() };
+        draft.submitted = true;
+        draft.text = input.value;
 
         flog('MOBILE-SEND', `sent \\r, clearing input. old value="${input.value}"`);
-        input._lastSyncedValue = '';
-        input.value = '';
-        input.style.height = '44px';
-        input.style.overflow = 'hidden';
+        this.resetMobileTerminalInput(input);
     }
 
     // ==================== LOCALSTORAGE PERSISTENCE ====================

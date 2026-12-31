@@ -450,6 +450,13 @@ func (r *RemoteCodexRunner) cleanup() {
 	}
 }
 
+// Transport is remote, but the inner app-server owns the turn and transcript.
+func (r *RemoteCodexRunner) ProviderSessionID() string { return r.inner.ProviderSessionID() }
+func (r *RemoteCodexRunner) CommitStaging()            { r.inner.CommitStaging() }
+func (r *RemoteCodexRunner) RetireTranscript()         { r.inner.RetireTranscript() }
+func (r *RemoteCodexRunner) ResumeTranscript()         { r.inner.ResumeTranscript() }
+func (r *RemoteCodexRunner) IsTurnActive() bool        { return r.inner.IsTurnActive() }
+
 func (r *RemoteCodexRunner) Write(data []byte) (int, error) { return r.inner.Write(data) }
 
 func (r *RemoteCodexRunner) HandleCodexCommand(ctx context.Context, data json.RawMessage) (interface{}, error) {

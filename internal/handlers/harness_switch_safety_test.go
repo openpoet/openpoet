@@ -26,6 +26,7 @@ import (
 	"openpoet/internal/database"
 	"openpoet/internal/jsonlview"
 	"openpoet/internal/session"
+	"openpoet/internal/sessiontoken"
 	"openpoet/internal/websocket"
 )
 
@@ -391,5 +392,72 @@ func TestRemoteTranscriptOpenErrorIsNotAMissingFile(t *testing.T) {
 				t.Fatalf("failed before the open: %v", err)
 			}
 		})
+	}
+}
+
+// The handler has accepted the token by the time it first reads the body.
+type pausedHookBody struct {
+	io.Reader
+	reading, resume chan struct{}
+	once            sync.Once
+}
+
+func (b *pausedHookBody) Read(p []byte) (int, error) {
+	b.once.Do(func() { close(b.reading); <-b.resume })
+	return b.Reader.Read(p)
+}
+
+func TestClaudeHookCannotRenameAnotherLaunchAfterSwitch(t *testing.T) {
+	f := newSwitchFixture(t)
+	f.goLive(t)
+	ctx := context.Background()
+	token, hash, err := sessiontoken.NewHookToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.UpdateSessionTokenHashes(ctx, f.sess.ID, "", hash); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHookHandler(f.hub, nil, f.mgr)
+	body := &pausedHookBody{Reader: strings.NewReader(`{"hook_event_name":"SessionStart","session_id":"claude-old"}`), reading: make(chan struct{}), resume: make(chan struct{})}
+	req := httptest.NewRequest(http.MethodPost, "/api/hooks/event", body)
+	req.Header.Set("X-Session-ID", f.sess.ID)
+	req.Header.Set("X-Hook-Token", token)
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { defer close(done); h.HandleEvent(w, req) }()
+	select {
+	case <-body.reading:
+	case <-done:
+		t.Fatalf("hook rejected before reading: %d", w.Code)
+	}
+	proj, err := f.db.GetProject(ctx, f.sess.ProjectID)
+	if err != nil {
+		close(body.resume)
+		t.Fatal(err)
+	}
+	f.mgr.SetSwitchRunnerFactory(func(*database.Project, session.BackendStrategy, map[string]string, func([]byte), []string, *session.SessionConfig, func(string, string) (string, error)) (session.Runner, error) {
+		return &recordingRunner{done: make(chan struct{})}, nil
+	}, -1)
+	sw, err := f.mgr.SwitchSessionHarness(ctx, session.SwitchHarnessManagerRequest{Session: f.sess, Project: proj, TargetBackend: "claude_code", TargetModel: "opus", TargetEffort: "high"})
+	close(body.resume)
+	<-done
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.mgr.StopSession(ctx, f.sess.ID)
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("late request status = %d", w.Code)
+	}
+	// Even an event that got past the body check immediately before the
+	// switch cannot update the row after it, or notify source watchers.
+	f.mgr.OnProviderSessionIDChange = func(string, string) { t.Error("stale launch notified watchers") }
+	f.mgr.PersistHookProviderSessionID(ctx, f.sess.ID, "claude-raced", "Claude", hash)
+	row, err := f.db.GetSession(ctx, f.sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.ProviderSessionID == "" || row.ProviderSessionID != sw.OpenedSegment.ProviderSessionID {
+		t.Fatalf("hook HTTP %d: got %q, want new UUID %q", w.Code, row.ProviderSessionID, sw.OpenedSegment.ProviderSessionID)
 	}
 }

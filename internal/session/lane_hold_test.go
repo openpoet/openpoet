@@ -234,3 +234,130 @@ func TestRemoteCodexStopConfirmsTheExit(t *testing.T) {
 		t.Fatalf("confirmed=%v alive=%v", r.ExitConfirmed(), alive())
 	}
 }
+
+func TestReopenRefusesLostSSHAgentWithoutPID(t *testing.T) {
+	skipWithoutProc(t)
+	ctx := context.Background()
+	mgr, db, _, sess := openSwitchTestManager(t)
+	_, owner := leaseLane(t, db, sess)
+	mgr.OnSessionFlush = func(id string) { _ = db.ReleaseWorkspaceLeaseBySession(ctx, id) }
+	host := startShellSSHHost(t)
+	host.installAgent(t, "claude", survivor)
+	first := startSurvivor(t, host, sess.ID)
+	if err := first.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rs := registerLive(mgr, sess, first)
+	rs.remote = true
+	go mgr.monitorSession(sess.ID, rs)
+	alive := host.agentAlive(t)
+	first.Kill()
+	<-rs.monitoredDone
+	if !alive() || owner() != database.UnconfirmedLeaseOwner(sess.ID) {
+		t.Fatal("expected a surviving agent with its lane held")
+	}
+	record := filepath.Join(host.home, remoteLaunchDir, "agent-"+sess.ID+"-"+first.launchID)
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	proj := host.project(t, "claude_code")
+	proj.Type = "remote"
+	mgr.reopenRunnerFactory = func(*database.Project, BackendStrategy, map[string]string, func([]byte), []string, *SessionConfig, func(string, string) (string, error)) (Runner, error) {
+		return startSurvivor(t, host, sess.ID), nil
+	}
+	row, err := db.GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = mgr.ReopenSession(ctx, row, proj, map[string]string{}, fakeDecrypt)
+	if err == nil {
+		defer mgr.StopSession(ctx, sess.ID)
+	}
+	if !errors.Is(err, ErrAgentDidNotExit) || !alive() || mgr.IsSessionRunning(sess.ID) || owner() != database.UnconfirmedLeaseOwner(sess.ID) {
+		t.Fatalf("reopen = %v, first alive=%v, replacement registered=%v, owner=%q", err, alive(), mgr.IsSessionRunning(sess.ID), owner())
+	}
+}
+
+// After a server restart the manager has only the persisted lease.
+func TestSwitchWithHeldLaneRequiresRemoteProof(t *testing.T) {
+	ctx := context.Background()
+	mgr, db, _, sess := openSwitchTestManager(t)
+	_, owner := leaseLane(t, db, sess)
+	if err := db.EndSession(ctx, sess.ID, "stopped"); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := db.HoldWorkspaceLease(ctx, sess.ID); !held || err != nil {
+		t.Fatalf("hold = %v, %v", held, err)
+	}
+	host := startShellSSHHost(t)
+	host.installAgent(t, "codex", exposureAppServer)
+	proj := host.project(t, "claude_code")
+	proj.Type = "remote"
+	req := switchRequest(sess, proj, "codex")
+	req.DecryptFunc = fakeDecrypt
+	req.EnvVars = map[string]string{"OPENPOET_SESSION_ID": sess.ID}
+	if _, err := mgr.SwitchSessionHarness(ctx, req); !errors.Is(err, ErrAgentExitUnconfirmed) {
+		if err == nil {
+			_ = mgr.StopSession(ctx, sess.ID)
+		}
+		t.Fatalf("switch without proof = %v", err)
+	}
+	if got := owner(); got != database.UnconfirmedLeaseOwner(sess.ID) {
+		t.Fatalf("owner = %q", got)
+	}
+}
+
+func TestSwitchToRemoteCodexCommitsTranscriptAndGuardsTurn(t *testing.T) {
+	ctx := context.Background()
+	mgr, db, _, sess := openSwitchTestManager(t)
+	host := startShellSSHHost(t)
+	host.installAgent(t, "codex", exposureAppServer)
+	proj := host.project(t, "claude_code")
+	proj.Type = "remote"
+	req := switchRequest(sess, proj, "codex")
+	req.DecryptFunc = fakeDecrypt
+	req.EnvVars = map[string]string{"OPENPOET_SESSION_ID": sess.ID}
+	res, err := mgr.SwitchSessionHarness(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.StopSession(ctx, sess.ID)
+	mgr.mu.RLock()
+	r := mgr.sessions[sess.ID].runner.(*RemoteCodexRunner)
+	mgr.mu.RUnlock()
+	row, err := db.GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.ProviderSessionID != "thread-1" || res.OpenedSegment.ProviderSessionID != "thread-1" {
+		t.Errorf("session=%q segment=%q inner=%q", row.ProviderSessionID, res.OpenedSegment.ProviderSessionID, r.inner.ProviderSessionID())
+	}
+	write := func(text string) int64 {
+		r.inner.addCodexTranscriptBlock("assistant", text, "", "", "")
+		n, err := db.GetMaxCodexTranscriptRowID(ctx, sess.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	n := write("first reply")
+	if n == 0 {
+		t.Error("no transcript after commit")
+	}
+	if tr, ok := any(r).(TranscriptRetirer); ok {
+		tr.RetireTranscript()
+		if write("late reply") != n {
+			t.Error("retired transcript changed")
+		}
+		tr.ResumeTranscript()
+		if write("resumed reply") <= n {
+			t.Error("transcript did not resume")
+		}
+	} else {
+		t.Error("missing transcript controls")
+	}
+	r.inner.handleNotification("turn/started", []byte(`{"turn":{"id":"busy"}}`))
+	if !mgr.IsSessionBusy(sess.ID) {
+		t.Error("active remote turn not visible to switch")
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -68,23 +70,42 @@ func TestCrossHarnessSwitchKeepsAnAgentThatDoesNotExit(t *testing.T) {
 	defer SetSwitchStopWaitForTest(50 * time.Millisecond)()
 	mgr, db, proj, sess := openSwitchTestManager(t)
 	flushed := []string{}
-	mgr.OnSessionFlush = func(id string) { flushed = append(flushed, id) }
+	_, owner := leaseLane(t, db, sess)
+	mgr.OnSessionFlush = func(id string) {
+		flushed = append(flushed, id)
+		if err := db.ReleaseWorkspaceLeaseBySession(context.Background(), id); err != nil {
+			t.Error(err)
+		}
+	}
 	old := &stubbornRetirable{neverExits: newNeverExits(sess.ProviderSessionID)}
 	r, rs, dir := registerStubbornRunner(t, mgr, sess, "claude_code", old.neverExits, old)
 	next := newFakeSwitchRunner("codex", true)
+	marker := filepath.Join(proj.Path, "replacement")
+	next.startHook = func(context.Context) error {
+		return os.WriteFile(marker, []byte("started"), 0600)
+	}
 	stageRunner(mgr, next)
 	_, err := mgr.SwitchSessionHarness(context.Background(), switchRequest(sess, proj, "codex"))
 	if !errors.Is(err, ErrAgentDidNotExit) || errors.Is(err, ErrSwitchStoppedPrevious) {
 		t.Fatalf("switch = %v", err)
 	}
-	if next.committed || !next.stopped || old.retired {
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("replacement wrote into the live worktree: %v", err)
+	}
+	if next.committed || old.retired {
 		t.Fatalf("new agent committed=%v stopped=%v, old transcript retired=%v", next.committed, next.stopped, old.retired)
 	}
 	if segs, _ := db.ListSessionSegments(context.Background(), sess.ID); len(segs) != 0 {
 		t.Fatalf("segments = %d", len(segs))
 	}
 	assertLifecycleFree(t, mgr, sess.ID)
+	if got := owner(); got != sess.ID {
+		t.Errorf("monitored owner = %q", got)
+	}
 	assertStillOwned(t, mgr, db, rs, r, dir, &flushed)
+	if got := owner(); got != "" {
+		t.Errorf("lease after monitored exit = %q", got)
+	}
 }
 
 // deafAgent reads nothing any more: every write to it, and the Stop that
@@ -176,7 +197,7 @@ func TestDiscardedAgentThatDoesNotExitHoldsTheLane(t *testing.T) {
 			t.Error("the switch went through")
 		}
 	})
-	if err := mgr.StopSession(ctx, sess.ID); err != nil {
+	if err := mgr.StopSession(ctx, sess.ID); !errors.Is(err, ErrSessionNotRunning) {
 		t.Fatal(err)
 	}
 	if err := db.LeaseWorkspaceForSession(ctx, lane, "another-session"); err == nil {

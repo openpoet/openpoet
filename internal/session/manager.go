@@ -80,6 +80,7 @@ type Manager struct {
 	switchLocksMu     sync.Mutex
 	switchLocks       map[string]*sync.Mutex
 	switchingSessions map[string]bool
+	lostLaunches      map[string]string          // session -> unconfirmed SSH launch, even without a workspace
 	orphans           map[string]*orphanedAgents // agents given up on that still run
 	sessions          map[string]*runningSession
 	clientSizes       map[string]map[string]TermSize // sessionID -> clientID -> size
@@ -777,8 +778,11 @@ func (m *Manager) reopenSessionLocked(ctx context.Context, session *database.Ses
 	m.sessions[sessionID] = rs
 	m.mu.Unlock()
 
-	stopLeftoversOnStart(runner)
-	if err := runner.Start(sessionCtx); err != nil {
+	err = m.prepareRestart(ctx, session, runner)
+	if err == nil {
+		err = runner.Start(sessionCtx)
+	}
+	if err != nil {
 		m.mu.Lock()
 		delete(m.sessions, sessionID)
 		m.mu.Unlock()
@@ -914,6 +918,16 @@ func (m *Manager) resolveRemoteCodexProviderSessionID(ctx context.Context, sessi
 }
 
 func (m *Manager) PersistProviderSessionID(ctx context.Context, sessionID, providerID, backend string) {
+	m.persistProviderSessionID(ctx, sessionID, providerID, backend, nil)
+}
+
+// PersistHookProviderSessionID carries the launch identity captured before
+// reading the HTTP body, including the empty hash of a legacy session.
+func (m *Manager) PersistHookProviderSessionID(ctx context.Context, sessionID, providerID, backend, hookHash string) {
+	m.persistProviderSessionID(ctx, sessionID, providerID, backend, &hookHash)
+}
+
+func (m *Manager) persistProviderSessionID(ctx context.Context, sessionID, providerID, backend string, authenticated *string) {
 	providerID = strings.TrimSpace(providerID)
 	if providerID == "" {
 		return
@@ -937,8 +951,15 @@ func (m *Manager) PersistProviderSessionID(ctx context.Context, sessionID, provi
 	if previousID == providerID {
 		return
 	}
-	if err := m.db.UpdateSessionProviderSessionID(ctx, sessionID, providerID); err != nil {
-		log.Printf("[%s] failed to persist provider session id %s for OpenPoet session %s: %v", backend, providerID, sessionID, err)
+	hash := sess.HookTokenHash.String
+	if authenticated != nil {
+		hash = *authenticated
+	}
+	updated, err := m.db.UpdateLaunchProviderSessionID(ctx, sessionID, providerID, hash)
+	if err != nil || !updated {
+		if err != nil {
+			log.Printf("[%s] failed to persist provider session id %s for OpenPoet session %s: %v", backend, providerID, sessionID, err)
+		}
 		return
 	}
 	log.Printf("[%s] persisted provider session id %s for OpenPoet session %s", backend, providerID, sessionID)
@@ -1872,14 +1893,17 @@ func (m *Manager) monitorSession(sessionID string, rs *runningSession) {
 	switching := rs.switching
 	userStopped := rs.userStopped
 	isCurrent := m.sessions[sessionID] == rs
+	lostAgent := !exitConfirmed(rs.runner)
 	if isCurrent {
+		if !switching && lostAgent {
+			m.rememberLostLaunchLocked(sessionID, rs.runner)
+		}
 		delete(m.sessions, sessionID)
 	}
 	m.mu.Unlock()
 	if switching || !isCurrent {
 		return
 	}
-	lostAgent := !exitConfirmed(rs.runner)
 	if lostAgent {
 		m.holdLaneOfLostAgent(sessionID) // before anything below releases it
 	}

@@ -484,9 +484,6 @@ func TestSwitchRefusesToLeaveAnAgentThatDoesNotExit(t *testing.T) {
 			if ErrorCode(err) != "agent_did_not_exit" {
 				t.Fatalf("switch = %v (code %q)", err, ErrorCode(err))
 			}
-			if next != nil && next.stopped {
-				started-- // prepared next to the old agent, and discarded
-			}
 			row, _ := f.db.GetSession(context.Background(), f.sess.ID)
 			if started != 0 || f.lanes.releasedFor != "" || !f.mgr.IsSessionRunning(f.sess.ID) || row.Status != "running" || row.Backend != "antigravity" {
 				t.Fatalf("new agents = %d, lane released for %q, running = %v, row %s/%s",

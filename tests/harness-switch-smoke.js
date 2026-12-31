@@ -322,9 +322,10 @@ async function main() {
       // Refused by the server after it left the page.
       await type('late text');
       app.sendMobileTerminalInput();
+      const enter = sent.at(-1);
       take();
       out.barAfterSend = bar.value;
-      tm.handleInputRejected(sid, { kind: 'input', text: '\r', code: 'session_switching', message: 'not sent' });
+      tm.handleInputRejected(sid, { id: enter.id, kind: 'input', text: '\r', code: 'session_switching', message: 'not sent' });
       out.barAfterRejectedEnter = bar.value;
       bar.value = '';
       tm.handleInputRejected(sid, { kind: 'submit_line', text: 'rejected line', message: 'not sent' });
@@ -341,6 +342,14 @@ async function main() {
         app.sendMobileTerminalInput();
         return { ...state, sent: take() };
       };
+      reset();
+      await type('accepted');
+      app.sendMobileTerminalInput();
+      take();
+      await type('next');
+      refuse(sent.splice(0)[0]);
+      out.consecutive = again();
+
       out.partial = {};
 
       reset();
@@ -385,7 +394,6 @@ async function main() {
 
       bar.value = '';
       bar._lastSyncedValue = '';
-      tm._lastMobileSubmit = null;
       window.__takeInput = take;
       return out;
     });
@@ -457,9 +465,11 @@ async function main() {
       tm._switchingSessions.delete(sid);
       bar.value = '';
       bar._lastSyncedValue = '';
-      tm._lastMobileSubmit = { sessionId: sid, text: 'written before', at: Date.now() };
+      bar.value = bar._lastSyncedValue = 'written before';
+      window.app.sendMobileTerminalInput();
+      const enter = last().sent.at(-1);
       await tm.handleHarnessSwitched(sid, { to: { backend: 'claude_code', model: 'y' } });
-      tm.handleInputRejected(sid, { kind: 'input', text: '\r', message: 'not sent' });
+      tm.handleInputRejected(sid, { id: enter.id, kind: 'input', text: '\r', message: 'not sent' });
       out.barAfterLateRejection = bar.value;
       last().sent.length = 0;
       window.app.sendMobileTerminalInput();
@@ -513,6 +523,7 @@ async function main() {
     assert.equal(inputChecks.barAfterSend, '');
     assert.equal(inputChecks.barAfterRejectedEnter, 'late text');
     assert.equal(inputChecks.barAfterRejectedLine, 'rejected line');
+    assert.deepEqual(inputChecks.consecutive, { bar: 'next', synced: '', sent: ['submit_line:next'] });
     assert.deepEqual(inputChecks.partial, {
       textAndEnter: { bar: 'first second', synced: 'first', sent: ['complex_edit:5/', 'submit_line:first second'] },
       onlyText: { bar: 'first second', synced: '', sent: ['submit_line:first second'] },

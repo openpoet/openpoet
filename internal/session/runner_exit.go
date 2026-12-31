@@ -19,13 +19,12 @@ type runnerKiller interface{ Kill() }
 // agent having exited: over SSH a lost connection closes it too.
 type exitConfirmer interface{ ExitConfirmed() bool }
 
-// leftoverStopper is implemented by remote runners that can end, before they
-// start, what an earlier launch of the session left on the host.
-type leftoverStopper interface {
-	// StopLeftoversOnStart asks for it; call it before Start.
-	StopLeftoversOnStart()
-	// LeftoversGone reports whether every earlier agent is known to be gone.
-	LeftoversGone() bool
+// Remote runners share the launch identity and exit checks across transports.
+func remoteState(r Runner) *remoteExit {
+	if remote, ok := r.(interface{ remoteExitState() *remoteExit }); ok {
+		return remote.remoteExitState()
+	}
+	return nil
 }
 
 func exitConfirmed(r Runner) bool {
@@ -88,18 +87,19 @@ const remoteLaunchIDEnv = "OPENPOET_LAUNCH_ID"
 
 // remoteExit is what a remote runner knows about its agent's end.
 type remoteExit struct {
-	launchID      string
-	started       atomic.Bool
-	confirmed     atomic.Bool
-	stopLeftovers atomic.Bool
-	leftoversGone atomic.Bool
+	launchID       string
+	started        atomic.Bool
+	confirmed      atomic.Bool
+	stopLeftovers  bool // configured before Start
+	requireGone    bool
+	previousLaunch string
+	leftoversGone  atomic.Bool
 }
 
 // ExitConfirmed reports whether the agent is known to have exited (or never
 // started). The exit status comes from the agent itself: the launchers exec it.
-func (e *remoteExit) ExitConfirmed() bool   { return !e.started.Load() || e.confirmed.Load() }
-func (e *remoteExit) StopLeftoversOnStart() { e.stopLeftovers.Store(true) }
-func (e *remoteExit) LeftoversGone() bool   { return e.leftoversGone.Load() }
+func (e *remoteExit) ExitConfirmed() bool          { return !e.started.Load() || e.confirmed.Load() }
+func (e *remoteExit) remoteExitState() *remoteExit { return e }
 
 // observe reads the result of ssh.Session.Wait: only an exit status or signal
 // comes from the agent; any other error is the channel closing without one, and
@@ -115,7 +115,7 @@ func (e *remoteExit) observe(waitErr error, client *ssh.Client, windows bool, se
 }
 
 // prepare gives the launch an id and ends the agents of earlier launches when
-// that was asked for. It fails only when one of them is known to survive.
+// that was asked for. After a lost connection, only proof of exit suffices.
 func (e *remoteExit) prepare(client *ssh.Client, windows bool, envVars map[string]string) error {
 	id, err := randomHex(8)
 	if err != nil {
@@ -125,10 +125,18 @@ func (e *remoteExit) prepare(client *ssh.Client, windows bool, envVars map[strin
 	if envVars != nil {
 		envVars[remoteLaunchIDEnv] = id
 	}
-	if !e.stopLeftovers.Load() || windows {
+	if !e.stopLeftovers {
 		return nil
 	}
-	switch stopRemoteAgents(client, envVars["OPENPOET_SESSION_ID"], "") {
+	state := remoteAgentsUnknown
+	if !windows {
+		state = stopRemoteAgents(client, envVars["OPENPOET_SESSION_ID"], e.previousLaunch)
+	}
+	switch state {
+	case remoteAgentsUnknown:
+		if e.requireGone {
+			return ErrAgentExitUnconfirmed
+		}
 	case remoteAgentsGone:
 		e.leftoversGone.Store(true)
 	case remoteAgentsAlive:
@@ -228,15 +236,16 @@ func stopRemoteAgents(client *ssh.Client, sessionID, launchID string) remoteAgen
 		out, err := runRemoteShell(client, remoteAgentSweep(sessionID, launchID), nil)
 		if err != nil {
 			log.Printf("[remote] session %s: check that the agent exited: %v", sessionID, err)
+			out = ""
 		}
 		answer <- strings.TrimSpace(out)
 	}()
 	select {
 	case out := <-answer:
-		switch {
-		case strings.HasSuffix(out, "gone"):
+		switch out {
+		case "gone":
 			return remoteAgentsGone
-		case strings.HasSuffix(out, "alive"):
+		case "alive":
 			return remoteAgentsAlive
 		}
 	case <-time.After(remoteSweepTimeout):

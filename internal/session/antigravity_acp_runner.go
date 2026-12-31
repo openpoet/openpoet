@@ -393,13 +393,8 @@ func (r *AntigravityACPRunner) Kill() {
 	}
 }
 
-func (r *AntigravityACPRunner) ExitConfirmed() bool { return r.exit == nil || r.exit.ExitConfirmed() }
-func (r *AntigravityACPRunner) LeftoversGone() bool { return r.exit != nil && r.exit.LeftoversGone() }
-func (r *AntigravityACPRunner) StopLeftoversOnStart() {
-	if r.exit != nil {
-		r.exit.StopLeftoversOnStart()
-	}
-}
+func (r *AntigravityACPRunner) ExitConfirmed() bool          { return r.exit == nil || r.exit.ExitConfirmed() }
+func (r *AntigravityACPRunner) remoteExitState() *remoteExit { return r.exit }
 
 func (r *AntigravityACPRunner) Resize(rows, cols uint16) error { return nil }
 

@@ -814,14 +814,14 @@ func TestSwitchHarnessRealManagerBootFailureAndConcurrency(t *testing.T) {
 		Effort:        "high",
 		Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
 	})
-	if err == nil || !strings.Contains(err.Error(), "previous session and history left intact") {
+	if ErrorCode(err) != "switch_stopped_session" {
 		t.Fatalf("expected safe cross-backend failure error, got %v", err)
 	}
-	if origRunner.stopped {
-		t.Fatalf("original live runner was stopped on cross-backend boot failure")
+	if !origRunner.stopped {
+		t.Fatalf("original live runner still running on cross-backend boot failure")
 	}
 	stored, _ := db.GetSession(ctx, sess.ID)
-	if stored.Backend != "claude_code" || stored.ProviderSessionID != "orig-claude-real-1" || stored.Status != "running" {
+	if stored.Backend != "claude_code" || stored.ProviderSessionID != "orig-claude-real-1" || stored.Status != "stopped" {
 		t.Fatalf("DB mutated on real-manager boot failure: %+v", stored)
 	}
 	segs, _ := db.ListSessionSegments(ctx, sess.ID)

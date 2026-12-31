@@ -219,25 +219,25 @@ func TestRestoreSessionReopensStaleRunningRow(t *testing.T) {
 	}
 }
 
-// A turn may start while the new agent boots. The check at the start of the
-// switch cannot see it; the one right before the commit has to.
-func TestSwitchRefusedWhenTurnStartsDuringBoot(t *testing.T) {
+// A turn may start during target validation. The check at the start of the
+// switch cannot see it, so check again before stopping the current agent.
+func TestSwitchRefusedWhenTurnStartsDuringValidation(t *testing.T) {
 	mgr, db, proj, sess := openSwitchTestManager(t)
 	ctx := context.Background()
 	old := newFakeSwitchRunner("claude-orig-uuid", false)
 	registerLive(mgr, sess, old)
 	next := newFakeSwitchRunner("agy", true)
-	next.startHook = func(context.Context) error {
+	mgr.SetLaunchPolicyCheck(func(context.Context, SwitchTargetCheck) error {
 		old.mu.Lock()
 		old.busy = true
 		old.mu.Unlock()
 		return nil
-	}
+	})
 	stageRunner(mgr, next)
 	if _, err := mgr.SwitchSessionHarness(ctx, switchRequest(sess, proj, "antigravity")); !errors.Is(err, ErrSessionBusy) {
 		t.Fatalf("switch = %v, want ErrSessionBusy", err)
 	}
-	if old.stopped || !next.stopped || next.committed {
+	if old.stopped || next.stopped || next.committed {
 		t.Fatalf("old.stopped=%v next.stopped=%v next.committed=%v", old.stopped, next.stopped, next.committed)
 	}
 	if segs, _ := db.ListSessionSegments(ctx, sess.ID); len(segs) != 0 {
@@ -338,14 +338,17 @@ func TestSwitchRefusedWhenOldAgentKeepsWriting(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := newFakeSwitchRunner("codex", true)
-	next.startHook = func(context.Context) error { insertRow(t, db, sess.ID, 2, "written during the switch"); return nil }
+	mgr.SetLaunchPolicyCheck(func(context.Context, SwitchTargetCheck) error {
+		insertRow(t, db, sess.ID, 2, "written during the switch")
+		return nil
+	})
 	stageRunner(mgr, next)
 	req := switchRequest(sess, proj, "codex")
 	req.CodexRowIDWatermark, req.FenceCodexRows = watermark, true
 	if _, err := mgr.SwitchSessionHarness(ctx, req); !errors.Is(err, database.ErrTranscriptAdvanced) {
 		t.Fatalf("switch = %v, want ErrTranscriptAdvanced", err)
 	}
-	if old.stopped || !next.stopped || !mgr.IsSessionRunning(sess.ID) {
+	if old.stopped || next.stopped || !mgr.IsSessionRunning(sess.ID) {
 		t.Fatalf("old.stopped=%v next.stopped=%v running=%v", old.stopped, next.stopped, mgr.IsSessionRunning(sess.ID))
 	}
 	if segs, _ := db.ListSessionSegments(ctx, sess.ID); len(segs) != 0 {

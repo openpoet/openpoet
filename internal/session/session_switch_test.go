@@ -399,7 +399,7 @@ func TestSwitchSessionHarnessBusyGuardAndForceOverride(t *testing.T) {
 	}
 }
 
-func TestSwitchSessionHarnessStartFailureLeavesOriginalSessionIntact(t *testing.T) {
+func TestSwitchSessionHarnessStartFailurePreservesHistoryAndEndsSession(t *testing.T) {
 	mgr, db, proj, sess := openSwitchTestManager(t)
 	ctx := context.Background()
 
@@ -431,21 +431,17 @@ func TestSwitchSessionHarnessStartFailureLeavesOriginalSessionIntact(t *testing.
 		t.Fatalf("expected switch to fail when target runner Start fails")
 	}
 
-	// Original runner must still be running and registered in Manager.
-	if liveRunner.stopped {
-		t.Fatalf("original runner was stopped despite staging failure")
+	if !errors.Is(err, ErrSwitchStoppedPrevious) || !liveRunner.stopped || mgr.IsSessionRunning(sess.ID) {
+		t.Fatalf("failed start after detach: %v, stopped=%v", err, liveRunner.stopped)
 	}
-	if cur, ok := mgr.GetSession(sess.ID); !ok || cur.Backend != "claude_code" {
-		t.Fatalf("expected original claude_code session still active in manager, got %+v ok=%v", cur, ok)
-	}
-	// DB row, token hashes, and segments must be completely untouched.
+	// EndSession revokes the old tokens. The previous conversation stays.
 	dbSess, _ := db.GetSession(ctx, sess.ID)
-	if dbSess.Backend != "claude_code" || dbSess.ProviderSessionID != "claude-orig-uuid" || dbSess.Status != "running" {
-		t.Fatalf("DB session was mutated on failed switch: %+v", dbSess)
+	if dbSess.Backend != "claude_code" || dbSess.ProviderSessionID != "claude-orig-uuid" || dbSess.Status != "stopped" {
+		t.Fatalf("unexpected session after failed switch: %+v", dbSess)
 	}
 	mcpHash, hookHash, _ := db.GetSessionTokenHashes(ctx, sess.ID)
-	if mcpHash != "orig-mcp-hash" || hookHash != "orig-hook-hash" {
-		t.Fatalf("session credentials were mutated on failed switch: mcp=%q hook=%q", mcpHash, hookHash)
+	if mcpHash != "" || hookHash != "" {
+		t.Fatal("stopped session retained credentials")
 	}
 	segs, _ := db.ListSessionSegments(ctx, sess.ID)
 	if len(segs) != 0 {
@@ -676,7 +672,7 @@ func TestSwitchSessionHarnessCoordinatesStopReopenAndOutgoingExit(t *testing.T) 
 		t.Fatalf("expected no running session after coordinated stop")
 	}
 
-	// Case B: If the captured runner dies on its own during cross-backend staging,
+	// Case B: If the captured runner dies on its own during cross-backend validation,
 	// SwitchSessionHarness refuses to swap and does not resurrect it to running.
 	mgr2, db2, proj2, sess2 := openSwitchTestManager(t)
 	orig2 := newFakeSwitchRunner("claude-orig-2", false)
@@ -693,17 +689,14 @@ func TestSwitchSessionHarnessCoordinatesStopReopenAndOutgoingExit(t *testing.T) 
 	mgr2.mu.Unlock()
 	go mgr2.monitorSession(sess2.ID, rs2)
 
-	var staged2 *fakeSwitchRunner
-	mgr2.switchRunnerFactory = func(p *database.Project, b BackendStrategy, env map[string]string, out func([]byte), args []string, cfg *SessionConfig, _ func(string, string) (string, error)) (Runner, error) {
-		r := newFakeSwitchRunner("agy-new-2", cfg.Staging)
-		r.startHook = func(context.Context) error {
-			// Simulate the outgoing runner dying before commit.
-			_ = orig2.Stop()
-			<-rs2.monitoredDone
-			return nil
-		}
-		staged2 = r
-		return r, nil
+	mgr2.SetLaunchPolicyCheck(func(context.Context, SwitchTargetCheck) error {
+		_ = orig2.Stop()
+		<-rs2.monitoredDone
+		return nil
+	})
+	mgr2.switchRunnerFactory = func(*database.Project, BackendStrategy, map[string]string, func([]byte), []string, *SessionConfig, func(string, string) (string, error)) (Runner, error) {
+		t.Fatal("replacement created after losing the outgoing agent")
+		return nil, nil
 	}
 	_, err := mgr2.SwitchSessionHarness(ctx, SwitchHarnessManagerRequest{
 		Session:       sess2,
@@ -714,9 +707,6 @@ func TestSwitchSessionHarnessCoordinatesStopReopenAndOutgoingExit(t *testing.T) 
 	})
 	if !errors.Is(err, ErrSessionChanged) {
 		t.Fatalf("expected ErrSessionChanged when captured runner exited mid-staging, got %v", err)
-	}
-	if staged2 == nil || !staged2.stopped {
-		t.Fatalf("expected staged runner to be stopped on ErrSessionChanged")
 	}
 	dbSess2, _ := db2.GetSession(ctx, sess2.ID)
 	if dbSess2.Status == "running" {

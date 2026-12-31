@@ -1520,7 +1520,9 @@ class TerminalManager {
 
         // The new agent's prompt is empty: nothing typed so far is in it.
         this._knownInput.delete(sessionId);
-        this._sentInput.delete(sessionId);
+        // Keep operation IDs for delayed refusals, but never replay the old
+        // prompt into the new agent's synchronization state.
+        for (const op of this._sentInput.get(sessionId) || []) op.replaced = true;
         const mobileInput = document.getElementById('mobile-terminal-input');
         if (mobileInput && sessionId === this.activeSessionId) mobileInput._lastSyncedValue = '';
 
@@ -1667,19 +1669,21 @@ class TerminalManager {
     handleInputRejected(sessionId, data) {
         const text = data.text || '';
         const kind = data.kind || 'input';
-        const sent = this._lastMobileSubmit;
-        const fromBar = sent?.sessionId === sessionId && Date.now() - sent.at < 10000;
+        const ops = this._sentInput.get(sessionId) || [];
+        const draft = data.id && ops.find(op => op.id === data.id)?.mobile;
         const typed = text.replace(/\x1b\[[0-9;?<>]*[A-Za-z~]/g, '');
         if (kind === 'input' && !typed) return; // scrolling and other sequences nobody typed
         this._warnInput('Text not sent', data.message || 'The session did not receive your text.');
         if (kind === 'submit_line' || kind === 'type_line') {
             window.structuredView?.removeOptimisticUserMessage?.(sessionId, text);
-            if (fromBar) this._lastMobileSubmit = null;
+        }
+        if (draft?.submitted) {
+            // Several writes of a single submission can be rejected. Only
+            // restore its text once, even if the next draft is already open.
+            if (!draft.restored) this.keepUnsentInput(sessionId, draft.text);
+            draft.restored = true;
+        } else if (kind === 'submit_line' || kind === 'type_line') {
             this.keepUnsentInput(sessionId, text);
-        } else if (fromBar) {
-            // Any part of a message sent from the bar: the whole text comes back.
-            this._lastMobileSubmit = null;
-            this.keepUnsentInput(sessionId, sent.text);
         }
         // Whatever comes back to the bar, only what the agent really has counts
         // as synced: sending again carries the rest, not just the Enter.
@@ -1705,14 +1709,14 @@ class TerminalManager {
     }
 
     // Send a complex edit (autocorrect): backend splits backspaces + text with a delay
-    sendComplexEdit(sessionId, backspaces, text) {
+    sendComplexEdit(sessionId, backspaces, text, mobile) {
         const termData = this.terminals.get(sessionId);
         const wsOpen = termData?.ws?.readyState === WebSocket.OPEN;
         text = this._sanitizeTerminalClientInput(text);
         flog('TERM-INPUT', `sendComplexEdit: sessionId=${sessionId}, backspaces=${backspaces}, text="${text}", wsOpen=${wsOpen}`);
         if (termData && termData.ws && wsOpen) {
             if (this.inputBlocked(sessionId)) return false;
-            this._sendTerminalMessage(termData.ws, sessionId, 'complex_edit', text, backspaces);
+            this._sendTerminalMessage(termData.ws, sessionId, 'complex_edit', text, backspaces, mobile);
             return true;
         }
         return false;
@@ -1721,7 +1725,7 @@ class TerminalManager {
     // Replace terminal input line: clear with backspaces then type new text, all server-side (atomic).
     // Uses _knownInput as primary source, cross-checks with buffer read and caller hint.
     // Extra backspaces on empty prompt are harmless.
-    replaceTerminalLine(sessionId, newText, hintCharCount) {
+    replaceTerminalLine(sessionId, newText, hintCharCount, mobile) {
         const knownLen = (this._knownInput.get(sessionId) ?? '').length;
         const bufferText = this.getSessionLineContent(sessionId);
         const bufLen = bufferText.length;
@@ -1729,19 +1733,19 @@ class TerminalManager {
         const bsCount = Math.max(knownLen, bufLen, hintLen) * 2;
         flog('TERM-INPUT', `replaceTerminalLine: sessionId=${sessionId}, knownLen=${knownLen}, bufLen=${bufLen}, hintLen=${hintLen}, bsCount=${bsCount}, newText="${newText}" (len=${newText.length})`);
         if (bsCount > 0 || newText) {
-            if (!this.sendComplexEdit(sessionId, bsCount, newText)) return false;
+            if (!this.sendComplexEdit(sessionId, bsCount, newText, mobile)) return false;
         }
         return true;
     }
 
     // Submit text to terminal: server bulk-writes text, sleeps, then writes \r.
-    submitTerminalLine(sessionId, text) {
+    submitTerminalLine(sessionId, text, mobile) {
         text = this._sanitizeTerminalClientInput(text);
         flog('TERM-INPUT', `submitTerminalLine: sessionId=${sessionId}, text="${text}" (len=${text.length})`);
         const termData = this.terminals.get(sessionId);
         if (termData && termData.ws && termData.ws.readyState === WebSocket.OPEN) {
             if (this.inputBlocked(sessionId)) return false;
-            this._sendTerminalMessage(termData.ws, sessionId, 'submit_line', text);
+            this._sendTerminalMessage(termData.ws, sessionId, 'submit_line', text, 0, mobile);
             // Optimistic echo on SV — show the user card immediately instead of
             // waiting ~500ms+ for Claude Code to write the user line to JSONL.
             if (text && !this.isCodexAppServerSession(sessionId) && this.structuredViewActive.get(sessionId) && window.structuredView) {
@@ -1777,7 +1781,7 @@ class TerminalManager {
     }
 
     // Send input to a specific session by ID (safe against session switches)
-    sendInputToSession(sessionId, data) {
+    sendInputToSession(sessionId, data, mobile) {
         const termData = this.terminals.get(sessionId);
         const wsOpen = termData?.ws?.readyState === WebSocket.OPEN;
         data = this._sanitizeTerminalClientInput(data);
@@ -1787,7 +1791,7 @@ class TerminalManager {
         flog('TERM-INPUT', `sendInputToSession: sessionId=${sessionId}, data="${displayData}" (len=${data.length}), wsOpen=${wsOpen}`);
         if (termData && termData.ws && wsOpen) {
             if (this.inputBlocked(sessionId)) return false;
-            this._sendTerminalMessage(termData.ws, sessionId, 'input', data);
+            this._sendTerminalMessage(termData.ws, sessionId, 'input', data, 0, mobile);
             return true;
         }
         return false;
@@ -1808,11 +1812,11 @@ class TerminalManager {
     // Every message with terminal input leaves through here. It carries an id,
     // and what the prompt held before it is kept, so that a refusal that comes
     // back later can be taken out of what the page believes the agent has.
-    _sendTerminalMessage(ws, sessionId, type, text, backspaces = 0) {
+    _sendTerminalMessage(ws, sessionId, type, text, backspaces = 0, mobile) {
         const id = String(this._inputSeq = (this._inputSeq || 0) + 1);
         const bar = document.getElementById('mobile-terminal-input');
         const op = {
-            id, type, text,
+            id, type, text, mobile,
             keys: '\x7f'.repeat(backspaces) + text + (type === 'submit_line' || type === 'type_line' ? '\r' : ''),
             erase: backspaces,
             known: this._knownInput.get(sessionId) ?? '',
@@ -1833,7 +1837,7 @@ class TerminalManager {
         const text = data.text || '';
         let at = ops.length - 1;
         while (at >= 0 && (data.id ? ops[at].id !== data.id : ops[at].type !== data.kind || ops[at].text !== text)) at--;
-        if (at < 0) return; // sent to an agent that was replaced since
+        if (at < 0 || ops[at].replaced) return;
         const refused = ops[at];
         // What reached the agent of a refused message: the erasing of an edit,
         // or part of a line, which the server clears before the next write.
