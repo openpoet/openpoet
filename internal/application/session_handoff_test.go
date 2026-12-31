@@ -215,7 +215,7 @@ func TestBuildSessionHandoffDetectsUnansweredQuotaPrompt(t *testing.T) {
 	}
 	for _, reply := range quotaReplies {
 		eventsQuotaText := append(append([]*jsonlview.SessionEvent(nil), eventsNoReply...),
-			makeTextEvent("a2222222-0000-0000-0000-000000000004", "assistant", "claude-opus-4-6", reply, base.Add(3*time.Minute)),
+			makeTextEvent("a2222222-0000-0000-0000-000000000004", "assistant", "<synthetic>", reply, base.Add(3*time.Minute)),
 		)
 		pkg2 := BuildSessionHandoff(HandoffBuildInput{
 			Session:       &database.Session{ID: "sess-quota-2", Status: "running"},
@@ -327,8 +327,14 @@ func TestBuildSegmentSnapshotJSONCompactsAndSkipsSwitchMarkers(t *testing.T) {
 			},
 		},
 	}
-	raw := BuildSegmentSnapshotJSON(events)
-	parsed := ParseSegmentSnapshotJSON(raw)
+	raw, err := BuildSegmentSnapshotJSON(events)
+	if err != nil {
+		t.Fatalf("BuildSegmentSnapshotJSON: %v", err)
+	}
+	parsed, err := ParseSegmentSnapshotJSON(raw)
+	if err != nil {
+		t.Fatalf("ParseSegmentSnapshotJSON: %v", err)
+	}
 	if len(parsed) != 1 {
 		t.Fatalf("expected 1 non-switch event in snapshot, got %d", len(parsed))
 	}
@@ -338,5 +344,39 @@ func TestBuildSegmentSnapshotJSONCompactsAndSkipsSwitchMarkers(t *testing.T) {
 	tr := parsed[0].Message.ContentBlocks[1].Content
 	if len([]rune(tr)) > snapshotMaxToolBlockChars+30 || !strings.HasSuffix(tr, "END_TAIL") {
 		t.Fatalf("expected tool_result tail-bounded keeping END_TAIL, got len=%d", len(tr))
+	}
+}
+
+func TestAnswerAboutLimitsIsNotAnUnansweredPrompt(t *testing.T) {
+	at := time.Now()
+	const quota = "You've hit your weekly limit · resets Jan 2 at 6am"
+	notice := &jsonlview.SessionEvent{Type: "notice", Level: "error", UUID: "n1", Title: "Turn failed", Text: "usage limit reached", Timestamp: at}
+	died := &database.Session{Status: "error", ErrorReason: "usage limit reached"}
+	for name, tc := range map[string]struct {
+		model, reply string
+		extra        *jsonlview.SessionEvent
+		sess         *database.Session
+		unanswered   bool
+	}{
+		"feature about rate limits":    {model: "claude-opus-5-6", reply: "Done. The login endpoint now has a rate limit of 5 requests per minute."},
+		"error text the feature shows": {model: "claude-opus-5-6", reply: "Done: the API now answers 'too many requests' after 5 attempts."},
+		"plain answer":                 {model: "claude-opus-5-6", reply: "Done, all tests pass."},
+		"Claude's own limit message":   {model: transcriptSyntheticModel, reply: quota, unanswered: true},
+		"partial answer, then limit":   {model: "gpt-5.3-codex", reply: strings.Repeat("Working on it. ", 60), extra: notice, unanswered: true},
+		"session died of the limit":    {model: "gemini-4-neon", reply: "Let me look.", sess: died, unanswered: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			events := []*jsonlview.SessionEvent{
+				makeTextEvent("a1111111-0000-0000-0000-000000000001", "user", "", "protect the login endpoint", at),
+				makeTextEvent("a2222222-0000-0000-0000-000000000002", "assistant", tc.model, tc.reply, at),
+			}
+			if tc.extra != nil {
+				events = append(events, tc.extra)
+			}
+			pkg := BuildSessionHandoff(HandoffBuildInput{TargetBackend: "antigravity", Events: events, Session: tc.sess})
+			if (pkg.UnansweredUserPrompt != "") != tc.unanswered {
+				t.Fatalf("unanswered prompt = %q, want unanswered = %v", pkg.UnansweredUserPrompt, tc.unanswered)
+			}
+		})
 	}
 }

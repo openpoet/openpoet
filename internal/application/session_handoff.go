@@ -580,33 +580,40 @@ func detectUnansweredUserPrompt(messages []sessionTranscriptMessage, events []*j
 	if last.role == "user" {
 		return string(last.text), last.id
 	}
-	// If the last assistant turn was a short quota/limit error message right
-	// after a user prompt, treat the preceding user prompt as unanswered.
-	if last.role == "assistant" && len(effective) >= 2 {
-		prev := effective[len(effective)-2]
-		lastText := string(last.text)
-		sessQuotaErr := sess != nil && isQuotaOrLimitErrorText(sess.ErrorReason)
-		if prev.role == "user" && len(last.text) <= 400 && (isQuotaOrLimitErrorText(lastText) || (sessQuotaErr && sess.Status == "error")) {
-			return string(prev.text), prev.id
+	lastUser := -1
+	for i := len(effective) - 1; i >= 0; i-- {
+		if effective[i].role == "user" {
+			lastUser = i
+			break
 		}
 	}
-	// Also check if a trailing structured error notice (e.g. Antigravity/Codex
-	// error event) occurred with quota/limit text after the last real user turn.
-	if len(events) > 0 {
-		for i := len(events) - 1; i >= 0; i-- {
-			ev := events[i]
-			if ev == nil {
-				continue
-			}
-			if ev.Type == "notice" && ev.Level == "error" {
-				if isQuotaOrLimitErrorText(ev.Text) || isQuotaOrLimitErrorText(ev.Title) {
-					if last.role == "user" {
-						return string(last.text), last.id
-					}
-				}
-				continue
-			}
+	if lastUser < 0 {
+		return "", ""
+	}
+	asked := effective[lastUser]
+	// Claude Code writes its own limit errors as assistant messages of the
+	// "<synthetic>" model. The same words written by a real model are an
+	// answer about limits, not a missing answer.
+	if last.model == transcriptSyntheticModel && isQuotaOrLimitErrorText(string(last.text)) {
+		return string(asked.text), asked.id
+	}
+	// The session itself died of a limit right after a short reply.
+	if lastUser == len(effective)-2 && len(last.text) <= 400 &&
+		sess != nil && sess.Status == "error" && isQuotaOrLimitErrorText(sess.ErrorReason) {
+		return string(asked.text), asked.id
+	}
+	// Antigravity and Codex record the limit as an error after whatever part
+	// of the answer they had already produced.
+	for i := len(events) - 1; i >= 0; i-- {
+		ev := events[i]
+		if ev == nil {
+			continue
+		}
+		if ev.Type != "notice" || ev.Level != "error" {
 			break
+		}
+		if isQuotaOrLimitErrorText(ev.Text) || isQuotaOrLimitErrorText(ev.Title) {
+			return string(asked.text), asked.id
 		}
 	}
 	return "", ""
