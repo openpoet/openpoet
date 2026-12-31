@@ -706,6 +706,38 @@ func TestAgyACPNewConversationAfterFailedResumeGetsHandoff(t *testing.T) {
 	}
 }
 
+// A stale row can predate both native IDs. Only the backend distinguishes it
+// from the session that has since switched and stopped.
+func TestReopenRefusesPreviousBackendWithBothConversationIDsEmpty(t *testing.T) {
+	mgr, db, proj, sess := openSwitchTestManager(t)
+	ctx := context.Background()
+	if err := db.UpdateSessionProviderSessionID(ctx, sess.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := db.GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stageRunner(mgr, newFakeSwitchRunner("", true))
+	if _, err := mgr.SwitchSessionHarness(ctx, switchRequest(stale, proj, "codex")); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.StopSession(ctx, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	current, err := db.GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stale.Backend == current.Backend || stale.ProviderSessionID != "" || current.ProviderSessionID != "" {
+		t.Fatal("expected different backends with no conversation IDs")
+	}
+	configs := captureReopen(mgr)
+	if err := mgr.ReopenSession(ctx, stale, proj, map[string]string{}, nil); !errors.Is(err, ErrSessionChanged) || len(*configs) != 0 {
+		t.Fatalf("stale reopen = %v, agents started = %d", err, len(*configs))
+	}
+}
+
 // The new agent may not have reported its conversation yet. A row read before
 // the switch still names the old one, on another harness or on the same.
 func TestReopenWithStaleRowIsRefusedBeforeTheNewConversationIsKnown(t *testing.T) {
