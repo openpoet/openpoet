@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -25,9 +26,10 @@ func switchCommand(id, backend string) SwitchHarnessCommand {
 type busySimRunner struct {
 	*simApplicationRunner
 	onStop func()
+	idle   bool
 }
 
-func (r *busySimRunner) IsTurnActive() bool { return true }
+func (r *busySimRunner) IsTurnActive() bool { return !r.idle }
 func (r *busySimRunner) Stop() error {
 	if r.onStop != nil {
 		r.onStop()
@@ -73,6 +75,12 @@ type forcedSwitchFixture struct {
 
 func newForcedSwitchFixture(t *testing.T) *forcedSwitchFixture {
 	t.Helper()
+	return newForcedSwitchFixtureOn(t, "antigravity", "gemini-4-neon")
+}
+
+// newForcedSwitchFixtureOn starts a busy session on the given agent.
+func newForcedSwitchFixtureOn(t *testing.T, backend, model string) *forcedSwitchFixture {
+	t.Helper()
 	db, err := database.New(filepath.Join(t.TempDir(), "forced.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -80,14 +88,14 @@ func newForcedSwitchFixture(t *testing.T) *forcedSwitchFixture {
 	t.Cleanup(func() { db.Close() })
 	ctx := context.Background()
 	dir := t.TempDir()
-	proj := &database.Project{Name: "demo", Path: dir, Type: "local", Backend: "antigravity", BackendConfig: `{"model":"gemini-4-neon","reasoning_effort":"high"}`}
+	proj := &database.Project{Name: "demo", Path: dir, Type: "local", Backend: backend, BackendConfig: `{"model":"` + model + `","reasoning_effort":"high"}`}
 	if err := db.CreateProject(ctx, proj); err != nil {
 		t.Fatal(err)
 	}
 	sess := &database.Session{
 		ID: "sess-forced", ProjectID: proj.ID, Name: "forced", Status: "running",
-		Backend: "antigravity", Harness: "antigravity", ProviderSessionID: "agy-1",
-		Model: "gemini-4-neon", RequestedModel: "gemini-4-neon", Effort: "high", WorkDir: dir, StartTime: time.Now(),
+		Backend: backend, Harness: backend, ProviderSessionID: "agy-1",
+		Model: model, RequestedModel: model, Effort: "high", WorkDir: dir, StartTime: time.Now(),
 	}
 	if err := db.CreateSession(ctx, sess); err != nil {
 		t.Fatal(err)
@@ -355,5 +363,87 @@ func TestSwitchReportsConfigurationSyncFailure(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(res.Warnings, " "), "permission denied") {
 		t.Fatalf("warnings = %q", res.Warnings)
+	}
+}
+
+// A refused launch must cost nothing: with the same agent on both sides, or
+// with force, the switch stops the old agent before it starts the new one, so
+// the refusal has to come before the stop.
+func TestLaunchPolicyRefusalLeavesTheOldAgentRunning(t *testing.T) {
+	for origin, model := range map[string]string{"claude_code": "opus", "antigravity": "gemini-4-neon", "codex": "gpt-5.3-codex"} {
+		t.Run(origin, func(t *testing.T) {
+			f := newForcedSwitchFixtureOn(t, origin, model)
+			ctx := context.Background()
+			started := 0
+			f.mgr.SetSwitchRunnerFactory(func(*database.Project, runtime.BackendStrategy, map[string]string, func([]byte), []string, *runtime.SessionConfig, func(string, string) (string, error)) (runtime.Runner, error) {
+				started++
+				return newSimApplicationRunner("new-1", true), nil
+			}, -1)
+			var asked []string
+			f.mgr.SetLaunchPolicyCheck(func(_ context.Context, launch runtime.SwitchTargetCheck) error {
+				if launch.Project.Path != f.sess.WorkDir || launch.EnvVars == nil {
+					t.Errorf("policy asked about path %q, env %v", launch.Project.Path, launch.EnvVars)
+				}
+				asked = append(asked, launch.Project.Backend)
+				return errors.New("protected credentials")
+			})
+			before, err := f.db.GetSession(ctx, f.sess.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unchanged := func(step string) {
+				t.Helper()
+				after, err := f.db.GetSession(ctx, f.sess.ID)
+				if err != nil || !reflect.DeepEqual(before, after) {
+					t.Fatalf("%s: session row changed (%v):\nbefore %+v\nafter  %+v", step, err, before, after)
+				}
+				segs, err := f.db.ListSessionSegments(ctx, f.sess.ID)
+				if err != nil || len(segs) != 0 {
+					t.Fatalf("%s: segments = %d, %v", step, len(segs), err)
+				}
+				if f.old.stopped || started != 0 || !f.mgr.IsSessionRunning(f.sess.ID) || f.lanes.releasedFor != "" {
+					t.Fatalf("%s: old stopped=%v, new started=%d, running=%v, lane released for %q",
+						step, f.old.stopped, started, f.mgr.IsSessionRunning(f.sess.ID), f.lanes.releasedFor)
+				}
+				if err := f.mgr.WriteToSession(f.sess.ID, []byte("still here")); err != nil {
+					t.Fatalf("%s: the old agent takes no input: %v", step, err)
+				}
+			}
+			for _, target := range []string{"claude_code", "antigravity", "codex"} {
+				// Forced, in the middle of a turn, through the service.
+				command := switchCommand(f.sess.ID, target)
+				command.Force = true
+				_, err := f.svc.SwitchHarness(ctx, command)
+				if ErrorCode(err) != "launch_refused" || !strings.Contains(err.Error(), "protected credentials") {
+					t.Fatalf("forced switch to %s = %v", target, err)
+				}
+				unchanged("forced " + target)
+
+				// Idle, straight at the manager: it must hold the rule by itself.
+				f.old.idle = true
+				row, _ := f.db.GetSession(ctx, f.sess.ID)
+				project, _ := f.db.GetProject(ctx, f.sess.ProjectID)
+				_, err = f.mgr.SwitchSessionHarness(ctx, runtime.SwitchHarnessManagerRequest{
+					Session: row, Project: project, TargetBackend: target,
+					TargetModel: command.Model, TargetEffort: command.Effort, EnvVars: map[string]string{},
+				})
+				f.old.idle = false
+				if !errors.Is(err, runtime.ErrLaunchRefused) || errors.Is(err, runtime.ErrSwitchStoppedPrevious) {
+					t.Fatalf("idle switch to %s = %v", target, err)
+				}
+				unchanged("idle " + target)
+			}
+			if want := "claude_code claude_code antigravity antigravity codex codex"; strings.Join(asked, " ") != want {
+				t.Fatalf("policy asked for %q, want %q", strings.Join(asked, " "), want)
+			}
+
+			// Once the policy allows it, the same switch goes through.
+			f.mgr.SetLaunchPolicyCheck(func(context.Context, runtime.SwitchTargetCheck) error { return nil })
+			command := switchCommand(f.sess.ID, origin)
+			command.Force = true
+			if _, err := f.svc.SwitchHarness(ctx, command); err != nil || !f.old.stopped || started != 1 {
+				t.Fatalf("allowed switch = %v, old stopped=%v, new started=%d", err, f.old.stopped, started)
+			}
+		})
 	}
 }

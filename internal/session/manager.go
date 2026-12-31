@@ -89,6 +89,8 @@ type Manager struct {
 	// tracked via TurnTracker) currently has a turn in progress.
 	IsTurnActiveFunc func(sessionID string) bool
 
+	// launchPolicyCheck is consulted before a switch stops the outgoing agent.
+	launchPolicyCheck LaunchPolicyCheck
 	// switchRunnerFactory overrides runner creation in SwitchSessionHarness for
 	// deterministic tests without spawning real CLIs. Nil uses production runners.
 	switchRunnerFactory func(project *database.Project, backend BackendStrategy, envVars map[string]string, outputHandler func([]byte), cliArgs []string, cfg *SessionConfig, decryptFunc func(string, string) (string, error)) (Runner, error)

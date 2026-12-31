@@ -93,7 +93,7 @@ func (m *switchExecManager) IsSessionRunning(_ string) bool                { ret
 func (m *switchExecManager) WriteToSession(_ string, _ []byte) error       { return nil }
 func (m *switchExecManager) GetSessionOutput(_ string) ([]byte, error)     { return nil, nil }
 func (m *switchExecManager) IsSessionBusy(_ string) bool                   { return m.busy }
-func (m *switchExecManager) CheckSwitchTarget(_ context.Context, _ *database.Project, _, _ string) (runtime.SwitchTargetSettings, error) {
+func (m *switchExecManager) CheckSwitchTarget(_ context.Context, _ runtime.SwitchTargetCheck) (runtime.SwitchTargetSettings, error) {
 	return runtime.SwitchTargetSettings{}, nil
 }
 func (m *switchExecManager) InterruptForSwitch(_ context.Context, _ string) error {

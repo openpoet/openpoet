@@ -363,7 +363,7 @@ func (m *httpBusySwitchMgr) IsSessionRunning(_ string) bool                { ret
 func (m *httpBusySwitchMgr) WriteToSession(_ string, _ []byte) error       { return nil }
 func (m *httpBusySwitchMgr) GetSessionOutput(_ string) ([]byte, error)     { return nil, nil }
 func (m *httpBusySwitchMgr) IsSessionBusy(_ string) bool                   { return m.busy }
-func (m *httpBusySwitchMgr) CheckSwitchTarget(_ context.Context, _ *database.Project, _, _ string) (session.SwitchTargetSettings, error) {
+func (m *httpBusySwitchMgr) CheckSwitchTarget(_ context.Context, _ session.SwitchTargetCheck) (session.SwitchTargetSettings, error) {
 	return session.SwitchTargetSettings{}, nil
 }
 func (m *httpBusySwitchMgr) InterruptForSwitch(_ context.Context, _ string) error {

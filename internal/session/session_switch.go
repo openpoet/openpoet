@@ -228,10 +228,34 @@ func forceCodexAppServerConfig(raw string) string {
 // SwitchTargetSettings is the model and effort a switch target resolves to.
 type SwitchTargetSettings = sessionmeta.RuntimeSettings
 
-// CheckSwitchTarget validates the target harness, model and effort of a switch
-// without touching the session. targetProject comes from
-// TargetProjectForSwitch.
-func (m *Manager) CheckSwitchTarget(ctx context.Context, targetProject *database.Project, model, effort string) (SwitchTargetSettings, error) {
+// ErrLaunchRefused wraps a refusal of the launch policy.
+var ErrLaunchRefused = errors.New("launch refused by the project's policy")
+
+// LaunchPolicyCheck decides whether an agent may be launched. It must not
+// change anything.
+type LaunchPolicyCheck func(ctx context.Context, launch SwitchTargetCheck) error
+
+// SetLaunchPolicyCheck installs the policy a switch consults before it stops
+// the outgoing agent.
+func (m *Manager) SetLaunchPolicyCheck(check LaunchPolicyCheck) {
+	m.launchPolicyCheck = check
+}
+
+// SwitchTargetCheck describes the agent a switch wants to launch. Project comes
+// from TargetProjectForSwitch, with Path set to the session's directory.
+type SwitchTargetCheck struct {
+	Project     *database.Project
+	Model       string
+	Effort      string
+	EnvVars     map[string]string
+	DecryptFunc func(string, string) (string, error)
+}
+
+// CheckSwitchTarget validates the target harness, model and effort of a switch,
+// and the launch policy, without touching the session. Every switch passes here
+// before its outgoing agent is stopped, so a refusal leaves it running.
+func (m *Manager) CheckSwitchTarget(ctx context.Context, check SwitchTargetCheck) (SwitchTargetSettings, error) {
+	targetProject := check.Project
 	targetType := GetBackend(targetProject.Backend).Type()
 	switch targetType {
 	case BackendOpenCode, BackendCopilot, BackendACP:
@@ -246,7 +270,16 @@ func (m *Manager) CheckSwitchTarget(ctx context.Context, targetProject *database
 		}
 	}
 
-	return m.resolveRuntimeSettings(ctx, string(targetType), targetProject.BackendConfig, model, effort)
+	settings, err := m.resolveRuntimeSettings(ctx, string(targetType), targetProject.BackendConfig, check.Model, check.Effort)
+	if err != nil {
+		return SwitchTargetSettings{}, err
+	}
+	if m.launchPolicyCheck != nil {
+		if err := m.launchPolicyCheck(ctx, check); err != nil {
+			return SwitchTargetSettings{}, fmt.Errorf("%w: %w", ErrLaunchRefused, err)
+		}
+	}
+	return settings, nil
 }
 
 // interruptStopWait bounds how long InterruptForSwitch waits for the outgoing
@@ -342,8 +375,11 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 	targetBackend := GetBackend(targetProject.Backend)
 	targetType := targetBackend.Type()
 
-	// Resolve and validate target model & effort BEFORE touching any live state.
-	settings, err := m.CheckSwitchTarget(ctx, targetProject, req.TargetModel, req.TargetEffort)
+	// Validate the target and the launch policy BEFORE touching any live state.
+	settings, err := m.CheckSwitchTarget(ctx, SwitchTargetCheck{
+		Project: targetProject, Model: req.TargetModel, Effort: req.TargetEffort,
+		EnvVars: req.EnvVars, DecryptFunc: req.DecryptFunc,
+	})
 	if err != nil {
 		return nil, err
 	}

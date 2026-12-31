@@ -20,9 +20,9 @@ import (
 type SessionHarnessSwitcher interface {
 	SwitchSessionHarness(context.Context, runtime.SwitchHarnessManagerRequest) (*runtime.SwitchHarnessManagerResult, error)
 	IsSessionBusy(string) bool
-	// CheckSwitchTarget validates harness, model and effort without touching
-	// the session.
-	CheckSwitchTarget(ctx context.Context, targetProject *database.Project, model, effort string) (runtime.SwitchTargetSettings, error)
+	// CheckSwitchTarget validates harness, model, effort and launch policy
+	// without touching the session.
+	CheckSwitchTarget(ctx context.Context, check runtime.SwitchTargetCheck) (runtime.SwitchTargetSettings, error)
 	// InterruptForSwitch stops the live agent of a forced switch before its
 	// history is read; AbandonSwitch closes the session when that switch then
 	// fails.
@@ -382,7 +382,9 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 			environment[k] = v
 		}
 	}
-	if _, err := s.harnessSwitcher.CheckSwitchTarget(ctx, targetProject, model, effort); err != nil {
+	if _, err := s.harnessSwitcher.CheckSwitchTarget(ctx, runtime.SwitchTargetCheck{
+		Project: targetProject, Model: model, Effort: effort, EnvVars: environment, DecryptFunc: s.decrypt,
+	}); err != nil {
 		releaseLaneOnError()
 		return nil, switchTargetError(err)
 	}
@@ -603,6 +605,8 @@ func switchTargetError(err error) error {
 		return validationError("runtime_settings_unconfigured", err.Error())
 	case errors.Is(err, runtime.ErrInvalidSessionSetting):
 		return validationError("runtime_setting_invalid", err.Error())
+	case errors.Is(err, runtime.ErrLaunchRefused):
+		return validationError("launch_refused", "Cannot switch harness: "+err.Error()+". Nothing was switched")
 	}
 	return validationError("unsupported_target", err.Error())
 }

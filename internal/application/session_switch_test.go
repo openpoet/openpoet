@@ -113,7 +113,7 @@ func (m *fakeSwitchMgr) IsSessionRunning(id string) bool               { return 
 func (m *fakeSwitchMgr) WriteToSession(_ string, _ []byte) error       { return nil }
 func (m *fakeSwitchMgr) GetSessionOutput(_ string) ([]byte, error)     { return nil, nil }
 func (m *fakeSwitchMgr) IsSessionBusy(_ string) bool                   { return m.busy }
-func (m *fakeSwitchMgr) CheckSwitchTarget(_ context.Context, _ *database.Project, _, _ string) (runtime.SwitchTargetSettings, error) {
+func (m *fakeSwitchMgr) CheckSwitchTarget(_ context.Context, _ runtime.SwitchTargetCheck) (runtime.SwitchTargetSettings, error) {
 	return runtime.SwitchTargetSettings{}, nil
 }
 func (m *fakeSwitchMgr) InterruptForSwitch(_ context.Context, _ string) error {
