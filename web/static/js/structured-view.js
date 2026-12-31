@@ -34,13 +34,17 @@ class StructuredViewManager {
                 <span class="sv-mode-label">default</span>
                 <span class="sv-mode-hint">shift+tab</span>
             </button>
-            <div class="sv-session-model" hidden title="Current Codex model and reasoning effort">
+            <div class="sv-session-model" hidden title="Current model and reasoning effort (click to switch harness)">
                 <span class="sv-session-meta-label">model</span>
                 <span class="sv-session-meta-value" data-codex-model>default</span>
                 <span class="sv-session-meta-separator"></span>
                 <span class="sv-session-meta-label">reasoning</span>
                 <span class="sv-session-meta-value" data-codex-reasoning>default</span>
             </div>
+            <button class="sv-switch-chip" data-sessionid="${sessionId}" title="Switch harness or model">
+                <span>⇄</span>
+                <span class="sv-switch-chip-label">Switch</span>
+            </button>
             <div class="sv-token-group">
                 <span><span class="sv-token-label">in</span><span class="sv-token-value" data-token="input">0</span></span>
                 <span><span class="sv-token-label">out</span><span class="sv-token-value" data-token="output">0</span></span>
@@ -53,11 +57,18 @@ class StructuredViewManager {
         // Wire mode pill: click cycles via Shift+Tab to the PTY
         const modePill = tokenBar.querySelector('.sv-mode-pill');
         const modelInfoEl = tokenBar.querySelector('.sv-session-model');
+        const switchChip = tokenBar.querySelector('.sv-switch-chip');
         modePill?.addEventListener('click', () => {
             window.terminalManager?.sendShiftTab?.(sessionId);
             // Schedule a re-read after the TUI repaints
             setTimeout(() => this._refreshMode(sessionId), 80);
             setTimeout(() => this._refreshMode(sessionId), 250);
+        });
+        switchChip?.addEventListener('click', () => {
+            window.harnessSwitch?.open?.(sessionId);
+        });
+        modelInfoEl?.addEventListener('click', () => {
+            window.harnessSwitch?.open?.(sessionId);
         });
 
         // Messages area
@@ -128,15 +139,15 @@ class StructuredViewManager {
 
                 flog('SV-SEND', `sendToTerminal: sessionId=${sessionId}, text="${text}" (len=${text.length})`);
                 // Send button: text and Enter must be separate writes for Claude Code
-                if (text) {
-                    tm.submitTerminalLine(sessionId, text);
-                } else {
-                    tm.sendInputToSession(sessionId, '\r');
-                }
+                const sent = text
+                    ? tm.submitTerminalLine(sessionId, text)
+                    : tm.sendInputToSession(sessionId, '\r');
+                if (!sent) return false; // the text stays in the field
 
                 textarea.value = '';
                 textarea.style.height = 'auto';
                 flog('SV-SEND', `sendToTerminal: textarea cleared`);
+                return true;
             };
 
             // Auto-resize textarea
@@ -232,6 +243,7 @@ class StructuredViewManager {
             codexMode: false,
             codexState: null,
             codexTranscript: { order: [], items: new Map() },
+            priorSegmentEvents: [],
             statusLabel: null,
             userScrolled: false,
             modeRefreshTimer: null,
@@ -428,6 +440,13 @@ class StructuredViewManager {
         if (view.messagesEl.lastElementChild !== sp.cardEl) {
             view.messagesEl.appendChild(sp.cardEl);
         }
+    }
+
+    // Removes the card of a message the agent did not receive.
+    removeOptimisticUserMessage(sessionId, text) {
+        const cards = this.views.get(sessionId)?.messagesEl.querySelectorAll('.sv-optimistic') || [];
+        const card = Array.from(cards).reverse().find((el) => el.dataset.optimisticText === (text || '').trim());
+        card?.remove();
     }
 
     /**
@@ -795,6 +814,44 @@ class StructuredViewManager {
         })[value] || value.replace(/[_-]+/g, ' ');
     }
 
+    async loadPriorSegments(sessionId) {
+        const view = this.views.get(sessionId) || this.createView(sessionId);
+        if (!view) return [];
+        try {
+            const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/events`);
+            const data = resp.ok ? await resp.json() : { reason: 'read_failed' };
+            if (data?.reason === 'read_failed') throw new Error(`events unavailable (${resp.status})`);
+            const events = Array.isArray(data) ? data : (Array.isArray(data?.events) ? data.events : []);
+            let lastSwitchIdx = -1;
+            for (let i = events.length - 1; i >= 0; i--) {
+                if (events[i]?.type === 'harness_switch') {
+                    lastSwitchIdx = i;
+                    break;
+                }
+            }
+            view.priorSegmentEvents = lastSwitchIdx >= 0 ? events.slice(0, lastSwitchIdx + 1) : [];
+            return view.priorSegmentEvents;
+        } catch (err) {
+            console.warn('[StructuredView] Failed to load prior segments:', err);
+            if (!view.priorSegmentEvents?.length) {
+                view.priorSegmentEvents = [{
+                    type: 'notice', level: 'error', uuid: 'history-unreadable', timestamp: new Date().toISOString(),
+                    title: 'History unavailable', text: this._reasonMessage('read_failed'),
+                }];
+            }
+            return view.priorSegmentEvents;
+        }
+    }
+
+    _renderPriorSegmentEvents(view) {
+        if (!view?.priorSegmentEvents?.length) return false;
+        view.messagesEl.innerHTML = '';
+        for (const ev of view.priorSegmentEvents) {
+            this._appendEventToDOM(view, ev, { updateStatus: false });
+        }
+        return true;
+    }
+
     resetCodexTranscript(sessionId) {
         const view = this.views.get(sessionId) || this.createView(sessionId);
         if (!view) return;
@@ -817,7 +874,9 @@ class StructuredViewManager {
         };
         view.codexTranscript = { order: [], items: new Map() };
         view.currentProgressWidget = null;
-        view.messagesEl.innerHTML = `<div class="sv-empty">Waiting for ${this._structuredAgentName(view)} activity</div>`;
+        if (!this._renderPriorSegmentEvents(view)) {
+            view.messagesEl.innerHTML = `<div class="sv-empty">Waiting for ${this._structuredAgentName(view)} activity</div>`;
+        }
         this._updateTokenBar(view);
     }
 
@@ -841,9 +900,14 @@ class StructuredViewManager {
         for (const event of events) {
             if (event && event.id) this._upsertCodexTranscriptItem(view, event);
         }
-        if (!view.codexTranscript.order.length) return true;
+        if (!view.codexTranscript.order.length) {
+            if (view.priorSegmentEvents?.length) this._scrollToBottom(view);
+            return true;
+        }
 
-        view.messagesEl.innerHTML = '';
+        if (!view.priorSegmentEvents?.length) {
+            view.messagesEl.innerHTML = '';
+        }
         if (transcript.truncated) {
             const notice = document.createElement('div');
             notice.className = 'sv-transcript-notice';
@@ -1273,9 +1337,46 @@ class StructuredViewManager {
                 return this._renderAssistantMessage(view, event);
             case 'notice':
                 return this._renderNotice(view, event);
+            case 'harness_switch':
+                return this._renderHarnessSwitchDivider(event);
             default:
                 return null;
         }
+    }
+
+    _formatHarnessDisplay(backend, model, effort) {
+        const label = ({
+            claude_code: 'Claude Code',
+            antigravity: 'Antigravity',
+            codex: 'Codex',
+            opencode: 'OpenCode',
+            copilot: 'Copilot',
+            acp: 'ACP',
+        })[backend] || backend || 'Harness';
+        const parts = [];
+        if (model && model !== 'unknown') parts.push(this._shortModel(model));
+        if (effort) parts.push(effort);
+        return parts.length ? `${label} (${parts.join(' · ')})` : label;
+    }
+
+    _renderHarnessSwitchDivider(event) {
+        const sw = event.harness_switch || {};
+        const fromText = this._formatHarnessDisplay(sw.from_backend, sw.from_model, sw.from_effort);
+        const toText = this._formatHarnessDisplay(sw.to_backend, sw.to_model, sw.to_effort);
+        const timeText = this._formatTime(sw.switched_at || event.timestamp);
+        const meta = [];
+        if (timeText) meta.push(timeText);
+        if (sw.handoff_messages > 0) meta.push(`${sw.handoff_messages} msgs carried`);
+        if (sw.handoff_truncated) meta.push('bounded');
+
+        const div = document.createElement('div');
+        div.className = 'sv-harness-switch-divider';
+        div.setAttribute('role', 'separator');
+        if (sw.reason) {
+            div.title = `Reason: ${sw.reason}`;
+        }
+        div.innerHTML = `<span class="sv-harness-switch-pill">⇄ ${this._escapeHtml(fromText)} → ${this._escapeHtml(toText)}${meta.length ? ' · ' + this._escapeHtml(meta.join(' · ')) : ''}</span>`;
+        return div;
     }
 
     /**
@@ -2301,6 +2402,8 @@ class StructuredViewManager {
         switch (reason) {
             case 'unsupported_backend':
                 return 'Structured view is only available for Claude Code sessions';
+            case 'read_failed':
+                return 'The history of this session could not be read. Reload to try again.';
             default:
                 return 'Structured view is not available for this session';
         }

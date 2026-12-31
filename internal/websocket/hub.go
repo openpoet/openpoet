@@ -58,6 +58,13 @@ const (
 	// Structured view (JSONL event stream)
 	MsgTypeSessionEvent                MessageType = "session_event"
 	MsgTypeStructuredViewSourceChanged MessageType = "structured_view_source_changed"
+	MsgTypeSessionHarnessSwitched      MessageType = "session_harness_switched"
+	// MsgTypeSessionSwitching says whether a harness switch is in progress: the
+	// session takes no input meanwhile.
+	MsgTypeSessionSwitching MessageType = "session_switching"
+	// MsgTypeInputRejected answers the client whose input did not reach the
+	// agent.
+	MsgTypeInputRejected MessageType = "input_rejected"
 )
 
 type Message struct {
@@ -79,9 +86,6 @@ type Hub struct {
 	// broadcast channel for sending messages to all clients
 	broadcast chan *Message
 
-	// register channel for new clients
-	register chan *Client
-
 	// unregister channel for disconnecting clients
 	unregister chan *Client
 
@@ -95,7 +99,6 @@ func NewHub() *Hub {
 		clients:    make(map[string]*Client),
 		channels:   make(map[string]map[string]bool),
 		broadcast:  make(chan *Message, 256),
-		register:   make(chan *Client),
 		unregister: make(chan *Client),
 		ctx:        ctx,
 		cancel:     cancel,
@@ -111,12 +114,6 @@ func (h *Hub) Run() {
 		select {
 		case <-h.ctx.Done():
 			return
-
-		case client := <-h.register:
-			h.mu.Lock()
-			h.clients[client.ID] = client
-			h.mu.Unlock()
-			log.Printf("Client registered: %s", client.ID)
 
 		case client := <-h.unregister:
 			h.mu.Lock()
@@ -179,8 +176,13 @@ func (h *Hub) Stop() {
 	h.cancel()
 }
 
+// Register adds the client before returning, so what is sent to it right after
+// is not dropped.
 func (h *Hub) Register(client *Client) {
-	h.register <- client
+	h.mu.Lock()
+	h.clients[client.ID] = client
+	h.mu.Unlock()
+	log.Printf("Client registered: %s", client.ID)
 }
 
 func (h *Hub) Unregister(client *Client) {

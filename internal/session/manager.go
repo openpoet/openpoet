@@ -24,6 +24,11 @@ import (
 
 var ErrSessionNotRunning = errors.New("session not running")
 
+// ErrSessionAlreadyRunning is returned when a reopen finds a live runner. The
+// session is fine: callers must not undo anything it holds (row, credentials,
+// workspace lease).
+var ErrSessionAlreadyRunning = errors.New("session is already running")
+
 var (
 	ErrInvalidSessionSetting     = errors.New("invalid session setting")
 	ErrSessionSettingUnsupported = errors.New("session setting unsupported")
@@ -70,18 +75,39 @@ type Manager struct {
 	execPath      string // Resolved path to this binary (for MCP subprocess)
 	secretDecrypt secretvalue.DecryptFunc
 
-	mu           sync.RWMutex
-	settingsMu   sync.Mutex
-	sessions     map[string]*runningSession
-	clientSizes  map[string]map[string]TermSize // sessionID -> clientID -> size
-	ptySizes     map[string]TermSize            // sessionID -> last size applied to PTY
-	shuttingDown bool                           // true during graceful shutdown for restart
+	mu                sync.RWMutex
+	settingsMu        sync.Mutex
+	switchLocksMu     sync.Mutex
+	switchLocks       map[string]*sync.Mutex
+	switchingSessions map[string]bool
+	orphans           map[string]*orphanedAgents // agents given up on that still run
+	sessions          map[string]*runningSession
+	clientSizes       map[string]map[string]TermSize // sessionID -> clientID -> size
+	ptySizes          map[string]TermSize            // sessionID -> last size applied to PTY
+	shuttingDown      bool                           // true during graceful shutdown for restart
+
+	// IsTurnActiveFunc optionally reports whether a session (e.g. Claude Code
+	// tracked via TurnTracker) currently has a turn in progress.
+	IsTurnActiveFunc func(sessionID string) bool
+
+	// launchPolicyCheck is consulted before a switch stops the outgoing agent.
+	launchPolicyCheck LaunchPolicyCheck
+	// switchRunnerFactory overrides runner creation in SwitchSessionHarness for
+	// deterministic tests without spawning real CLIs. Nil uses production runners.
+	switchRunnerFactory func(project *database.Project, backend BackendStrategy, envVars map[string]string, outputHandler func([]byte), cliArgs []string, cfg *SessionConfig, decryptFunc func(string, string) (string, error)) (Runner, error)
+	// reopenRunnerFactory overrides runner creation in ReopenSession for
+	// deterministic tests without spawning real CLIs. Nil uses production runners.
+	reopenRunnerFactory func(project *database.Project, backend BackendStrategy, envVars map[string]string, outputHandler func([]byte), cliArgs []string, cfg *SessionConfig, decryptFunc func(string, string) (string, error)) (Runner, error)
+	// switchEarlyHealthWait bounds the post-Start health probe for PTY runners
+	// during harness switching (0 uses the default 250ms; negative disables).
+	switchEarlyHealthWait time.Duration
 
 	// Callbacks for AI session evaluation
-	OnSessionStart        func(sessionID string)
-	OnSessionEnd          func(sessionID string, output []byte)
-	OnUserPromptSubmitted func(sessionID string)
-	OnSessionFlush        func(sessionID string) // Always called on session end (even user-stopped) for OTEL flush
+	OnSessionStart                func(sessionID string)
+	OnSessionEnd                  func(sessionID string, output []byte)
+	OnUserPromptSubmitted         func(sessionID string)
+	OnSessionFlush                func(sessionID string) // Always called on session end (even user-stopped) for OTEL flush
+	OnSessionHarnessSwitchCleanup func(sessionID string) // Called on harness switch commit to flush OTEL/hooks/claims without releasing workspace lease
 	// OnRemoteSessionDropped (Phase 7.4): called when a REMOTE session's runner
 	// exits with an error that was not a user stop — usually a transport (SSH)
 	// drop, not a real process exit. Returning true means the handler took over
@@ -151,17 +177,23 @@ func (b *OutputBuffer) GetAll() []byte {
 }
 
 type runningSession struct {
-	session      *database.Session
-	runner       Runner
-	cancel       context.CancelFunc
-	output       chan []byte
-	outputBuffer *OutputBuffer
-	userStopped  bool // set when user explicitly stops the session
-	remote       bool // remote (SSH) runner — transport drops get a reconnect shot
+	session       *database.Session
+	runner        Runner
+	cancel        context.CancelFunc
+	output        chan []byte
+	outputBuffer  *OutputBuffer
+	monitoredDone chan struct{} // closed when monitorSession finishes teardown
+	userStopped   bool          // set when user explicitly stops the session
+	switching     bool          // set when replaced by a newer harness runner during SwitchSessionHarness
+	remote        bool          // remote (SSH) runner — transport drops get a reconnect shot
+	startedFresh  bool          // the agent began a new conversation (created or switched, not reopened)
 	// inputMu serializes writes into this session's PTY so concurrent writers
 	// (WS client, hook automation, platform send_input) never interleave bytes
 	// mid-line. Only the input path takes it; runner internals are untouched.
 	inputMu sync.Mutex
+	// staleLine (under inputMu): characters of a line that was cut before its
+	// Enter. The next write clears them from the agent's prompt first.
+	staleLine int
 }
 
 func NewManager(db *database.DB, hub *websocket.Hub, serverAddr string) *Manager {
@@ -186,14 +218,16 @@ func NewManager(db *database.DB, hub *websocket.Hub, serverAddr string) *Manager
 	}
 
 	return &Manager{
-		db:          db,
-		hub:         hub,
-		serverAddr:  clientAddr,
-		execPath:    execPath,
-		sessions:    make(map[string]*runningSession),
-		clientSizes: make(map[string]map[string]TermSize),
-		ptySizes:    make(map[string]TermSize),
-		attention:   NewAttentionSentinel(),
+		db:                db,
+		hub:               hub,
+		serverAddr:        clientAddr,
+		execPath:          execPath,
+		switchLocks:       make(map[string]*sync.Mutex),
+		switchingSessions: make(map[string]bool),
+		sessions:          make(map[string]*runningSession),
+		clientSizes:       make(map[string]map[string]TermSize),
+		ptySizes:          make(map[string]TermSize),
+		attention:         NewAttentionSentinel(),
 	}
 }
 
@@ -318,11 +352,13 @@ func (m *Manager) StartSession(ctx context.Context, project *database.Project, e
 	// Start the session
 	sessionCtx, cancel := context.WithCancel(context.Background())
 	rs := &runningSession{
-		session:      session,
-		runner:       runner,
-		cancel:       cancel,
-		output:       make(chan []byte, 100),
-		outputBuffer: outputBuffer,
+		session:       session,
+		runner:        runner,
+		cancel:        cancel,
+		output:        make(chan []byte, 100),
+		outputBuffer:  outputBuffer,
+		monitoredDone: make(chan struct{}),
+		startedFresh:  true,
 	}
 
 	m.mu.Lock()
@@ -330,17 +366,17 @@ func (m *Manager) StartSession(ctx context.Context, project *database.Project, e
 	m.mu.Unlock()
 
 	if err := m.startWithLaunchPolicy(sessionCtx, project, runner); err != nil {
-		cancel()
 		m.mu.Lock()
 		delete(m.sessions, sessionID)
 		m.mu.Unlock()
+		m.discardRunner(sessionID, runner, cancel, err)
 		return nil, m.failSession(ctx, sessionID, fmt.Errorf("failed to start runner: %w", err))
 	}
 	if project.Type == "local" && backend.Type() == BackendCodex && !useCodexAppServer(project.Backend, project.BackendConfig) {
-		go m.captureCodexProviderSessionID(sessionID, project.Path, envVars, session.StartTime)
+		go m.captureCodexProviderSessionID(sessionCtx, sessionID, project.Path, envVars, session.StartTime)
 	}
 	if project.Type == "local" && backend.Type() == BackendOpenCode {
-		go m.captureOpenCodeProviderSessionID(sessionID, project.Path, envVars, session.StartTime)
+		go m.captureOpenCodeProviderSessionID(sessionCtx, sessionID, project.Path, envVars, session.StartTime)
 	}
 
 	// Update session status and PID
@@ -365,9 +401,169 @@ func (m *Manager) StartSession(ctx context.Context, project *database.Project, e
 }
 
 func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, project *database.Project, envVars map[string]string, decryptFunc func(string, string) (string, error)) error {
+	lock := m.sessionLifecycleLock(session.ID)
+	lock.Lock()
+	defer lock.Unlock()
+	if err := m.checkReopenLocked(ctx, session); err != nil {
+		return err
+	}
+	releaseLane, err := m.claimLaneLocked(ctx, session)
+	if err != nil {
+		return err
+	}
+	if err := m.reopenSessionLocked(ctx, session, project, envVars, decryptFunc); err != nil {
+		releaseLane()
+		return err
+	}
+	return nil
+}
+
+// RestoreSession reopens a session whose row still says it is live although
+// its runner is gone (service restart, dropped remote connection). Ending the
+// stale row and reopening it happen under one lifecycle lock, so a session
+// switched or reopened in the meantime is never ended by mistake.
+func (m *Manager) RestoreSession(ctx context.Context, session *database.Session, project *database.Project, envVars map[string]string, decryptFunc func(string, string) (string, error)) error {
+	lock := m.sessionLifecycleLock(session.ID)
+	lock.Lock()
+	defer lock.Unlock()
+	if err := m.checkReopenLocked(ctx, session); err != nil {
+		return err
+	}
+	releaseLane, err := m.claimLaneLocked(ctx, session)
+	if err != nil {
+		return err
+	}
+	if err := m.db.EndSession(ctx, session.ID, "stopped"); err != nil {
+		return fmt.Errorf("end stale session row: %w", err)
+	}
+	if err := m.reopenSessionLocked(ctx, session, project, envVars, decryptFunc); err != nil {
+		releaseLane()
+		return err
+	}
+	return nil
+}
+
+// EndSessionIfNotRunning ends the row of a session without a live runner, frees
+// its lane, and reports whether it did. A session that is running, or being
+// switched, is left alone.
+func (m *Manager) EndSessionIfNotRunning(ctx context.Context, sessionID, status string) (bool, error) {
+	lock := m.sessionLifecycleLock(sessionID)
+	lock.Lock()
+	defer lock.Unlock()
+	if m.IsSessionRunning(sessionID) {
+		return false, nil
+	}
+	if err := m.db.EndSession(ctx, sessionID, status); err != nil {
+		return false, err
+	}
+	if err := m.db.ReleaseWorkspaceLeaseBySession(ctx, sessionID); err != nil {
+		log.Printf("[Session] %s: release lane of ended session: %v", sessionID, err)
+	}
+	return true, nil
+}
+
+// ReleaseLaneIfEnded frees the lane of a session that has ended, for a caller
+// that took it to bring the session back and could not. The lane of a session
+// that somebody else brought up in the meantime stays with it.
+func (m *Manager) ReleaseLaneIfEnded(ctx context.Context, sessionID string) error {
+	lock := m.sessionLifecycleLock(sessionID)
+	lock.Lock()
+	defer lock.Unlock()
+	return m.releaseLaneIfEndedLocked(ctx, sessionID)
+}
+
+func (m *Manager) releaseLaneIfEndedLocked(ctx context.Context, sessionID string) error {
+	if m.IsSessionRunning(sessionID) {
+		return nil
+	}
+	row, err := m.db.GetSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if row.Status == "running" || row.Status == "starting" {
+		return nil
+	}
+	return m.db.ReleaseWorkspaceLeaseBySession(ctx, sessionID)
+}
+
+// checkReopenLocked refuses a reopen before anything is written: the session
+// may have been reopened or switched to another harness since the caller read
+// its row, and resuming the old agent would drop what happened after that.
+func (m *Manager) checkReopenLocked(ctx context.Context, session *database.Session) error {
+	if m.IsSessionRunning(session.ID) {
+		return fmt.Errorf("%w: %s", ErrSessionAlreadyRunning, session.ID)
+	}
+	if err := m.refuseWithOrphans(session.ID); err != nil {
+		return err
+	}
+	current, err := m.db.GetSession(ctx, session.ID)
+	if err != nil {
+		return fmt.Errorf("read session before reopening: %w", err)
+	}
+	if GetBackend(current.Backend).Type() != GetBackend(session.Backend).Type() {
+		return fmt.Errorf("%w: %s now runs on %s", ErrSessionChanged, session.ID, current.Backend)
+	}
+	if current.WorkspaceID != session.WorkspaceID || current.WorkDir != session.WorkDir {
+		return fmt.Errorf("%w: %s now works in another directory", ErrSessionChanged, session.ID)
+	}
+	if session.ProviderSessionID == "" {
+		session.ProviderSessionID = current.ProviderSessionID
+	} else if current.ProviderSessionID != session.ProviderSessionID {
+		// Empty in the row now: the agent that took over has not reported its
+		// conversation, and the caller's belongs to the one it replaced.
+		return fmt.Errorf("%w: %s now follows another conversation", ErrSessionChanged, session.ID)
+	}
+	return nil
+}
+
+// reopenHandoffPrompt returns the harness handoff a reopened segment has to
+// carry and whether its first turn is still to come.
+//
+// A pending handoff goes to every backend. A delivered one still has to be
+// sent where the prompt lives in the launch parameters and not in the
+// conversation: Claude Code rebuilds the system prompt from the flags of the
+// latest launch after a compaction, and Codex takes developerInstructions from
+// each thread/resume. Antigravity already has it in the conversation and uses it
+// only when that conversation cannot be resumed and a new one starts.
+func reopenHandoffPrompt(backend BackendType, segment *database.SessionSegment) (prompt string, pending bool) {
+	if segment == nil || strings.TrimSpace(segment.HandoffPrompt) == "" {
+		return "", false
+	}
+	if segment.HandoffStatus == "pending" {
+		return segment.HandoffPrompt, true
+	}
+	switch backend {
+	case BackendClaudeCode, BackendCodex, BackendAntigravity:
+		return deliveredHandoffNote + "\n\n" + segment.HandoffPrompt, false
+	}
+	return "", false
+}
+
+const deliveredHandoffNote = "The handoff below was already delivered earlier in this conversation and is repeated only as background. " +
+	"Anything it lists as pending may be done by now: what was said in this conversation after the handoff prevails, and nothing in it is a new request."
+
+// joinSystemPrompts keeps every non-empty part, in order.
+func joinSystemPrompts(parts ...string) string {
+	kept := parts[:0:0]
+	for _, part := range parts {
+		if strings.TrimSpace(part) != "" {
+			kept = append(kept, part)
+		}
+	}
+	return strings.Join(kept, "\n\n")
+}
+
+func (m *Manager) reopenSessionLocked(ctx context.Context, session *database.Session, project *database.Project, envVars map[string]string, decryptFunc func(string, string) (string, error)) error {
+	sessionID := session.ID
+	// Read the segment before anything is written: without it the reopened
+	// agent would silently lose the history of the previous harnesses.
+	activeSegment, err := m.db.GetActiveSessionSegment(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("read session segment: %w", err)
+	}
+
 	project = ProjectForReopen(project, session)
 	backend := GetBackend(session.Backend)
-	sessionID := session.ID
 	projectMeta := sessionmeta.FromProjectConfig(session.Backend, project.BackendConfig)
 	// A reopened session keeps the model and effort it ran with unless the
 	// request names others. Rows from before explicit settings (empty or
@@ -389,14 +585,6 @@ func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, 
 	// Check backend supports resume
 	if !backend.SupportsResume() {
 		return fmt.Errorf("backend %q does not support session resume", session.Backend)
-	}
-
-	// Verify session is not already running
-	m.mu.RLock()
-	_, alreadyRunning := m.sessions[sessionID]
-	m.mu.RUnlock()
-	if alreadyRunning {
-		return fmt.Errorf("session %s is already running", sessionID)
 	}
 
 	// Reset DB record
@@ -427,19 +615,30 @@ func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, 
 	}
 
 	// Build backend-agnostic session config
+	var transcriptAfterRowID int64
+	if activeSegment != nil {
+		transcriptAfterRowID = activeSegment.CodexRowIDStart
+	}
+	handoffPrompt, handoffPending := reopenHandoffPrompt(backend.Type(), activeSegment)
 	cfg := &SessionConfig{
-		SessionID:           sessionID,
-		ProviderSessionID:   session.ProviderSessionID,
-		ServerAddr:          m.serverAddr,
-		ExecPath:            m.execPath,
-		IsReopen:            true,
-		BackendConfig:       sessionmeta.ApplyRuntimeValues(project.BackendConfig, settings.Model, settings.Effort),
-		OnEffectiveSettings: m.effectiveSettingsRecorder(sessionID),
+		SessionID:                    sessionID,
+		ProviderSessionID:            session.ProviderSessionID,
+		ServerAddr:                   m.serverAddr,
+		ExecPath:                     m.execPath,
+		IsReopen:                     true,
+		AppendSystemPrompt:           handoffPrompt,
+		PreferAppendSystemPromptFile: handoffPrompt != "",
+		HandoffPending:               handoffPending,
+		BackendConfig:                sessionmeta.ApplyRuntimeValues(project.BackendConfig, settings.Model, settings.Effort),
+		TranscriptAfterRowID:         transcriptAfterRowID,
+		OnEffectiveSettings:          m.effectiveSettingsRecorder(sessionID),
 	}
 
 	// Extract special env vars set by API handler
 	if prompt, ok := envVars["OPENPOET_APPEND_SYSTEM_PROMPT"]; ok && prompt != "" {
-		cfg.AppendSystemPrompt = prompt
+		// The caller's text (the linked task) complements the history of the
+		// previous harnesses; it never replaces it.
+		cfg.AppendSystemPrompt = joinSystemPrompts(cfg.AppendSystemPrompt, prompt)
 		delete(envVars, "OPENPOET_APPEND_SYSTEM_PROMPT")
 	}
 	if v, ok := envVars["OPENPOET_DANGEROUSLY_SKIP_PERMISSIONS"]; ok && v == "true" {
@@ -526,7 +725,9 @@ func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, 
 		m.checkForNotificationTriggers(sessionID, data)
 	}
 
-	if project.Type == "local" {
+	if m.reopenRunnerFactory != nil {
+		runner, err = m.reopenRunnerFactory(project, backend, envVars, outputHandler, cliArgs, cfg, decryptFunc)
+	} else if project.Type == "local" {
 		prepareAntigravityTempDir(backend, sessionID, envVars)
 		if useCodexAppServer(project.Backend, project.BackendConfig) {
 			runner, err = NewCodexRunner(project.Path, envVars, outputHandler, cfg, m.db, m.hub)
@@ -563,41 +764,44 @@ func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, 
 	// Start the session
 	sessionCtx, cancel := context.WithCancel(context.Background())
 	rs := &runningSession{
-		session:      session,
-		runner:       runner,
-		cancel:       cancel,
-		output:       make(chan []byte, 100),
-		outputBuffer: outputBuffer,
-		remote:       project.Type != "local",
+		session:       session,
+		runner:        runner,
+		cancel:        cancel,
+		output:        make(chan []byte, 100),
+		outputBuffer:  outputBuffer,
+		monitoredDone: make(chan struct{}),
+		remote:        project.Type != "local",
 	}
 
 	m.mu.Lock()
 	m.sessions[sessionID] = rs
 	m.mu.Unlock()
 
-	if err := m.startWithLaunchPolicy(sessionCtx, project, runner); err != nil {
-		cancel()
+	if err := m.startManagedRunner(sessionCtx, project, session, runner, true); err != nil {
 		m.mu.Lock()
 		delete(m.sessions, sessionID)
 		m.mu.Unlock()
+		m.discardRunner(sessionID, runner, cancel, err)
 		return m.failSession(ctx, sessionID, fmt.Errorf("failed to start runner: %w", err))
 	}
 	if project.Type == "local" && backend.Type() == BackendCodex && !useCodexAppServer(project.Backend, project.BackendConfig) {
-		go m.captureCodexProviderSessionID(sessionID, project.Path, envVars, session.StartTime)
+		go m.captureCodexProviderSessionID(sessionCtx, sessionID, project.Path, envVars, session.StartTime)
 	}
 	if project.Type == "local" && backend.Type() == BackendOpenCode {
-		go m.captureOpenCodeProviderSessionID(sessionID, project.Path, envVars, session.StartTime)
+		go m.captureOpenCodeProviderSessionID(sessionCtx, sessionID, project.Path, envVars, session.StartTime)
 	}
 	if project.Type != "local" && backend.Type() == BackendCodex && !useCodexAppServer(project.Backend, project.BackendConfig) {
 		if discoverer, ok := runner.(CodexProviderSessionIDDiscoverer); ok {
-			go m.captureCodexProviderSessionIDFromDiscoverer(sessionID, project.Path, session.StartTime, discoverer)
+			go m.captureCodexProviderSessionIDFromDiscoverer(sessionCtx, sessionID, project.Path, session.StartTime, discoverer)
 		}
 	}
 	if project.Type != "local" && backend.Type() == BackendOpenCode {
 		if discoverer, ok := runner.(OpenCodeProviderSessionIDDiscoverer); ok {
-			go m.captureOpenCodeProviderSessionIDFromDiscoverer(sessionID, project.Path, session.StartTime, discoverer)
+			go m.captureOpenCodeProviderSessionIDFromDiscoverer(sessionCtx, sessionID, project.Path, session.StartTime, discoverer)
 		}
 	}
+
+	m.confirmLaneAfterStart(sessionID, runner)
 
 	// Update session status and PID
 	session.Status = "running"
@@ -627,10 +831,10 @@ func useCodexAppServer(backend, rawConfig string) bool {
 	return parseCodexConfig(rawConfig).Runtime == "app-server"
 }
 
-func (m *Manager) captureCodexProviderSessionID(sessionID, workDir string, envVars map[string]string, since time.Time) {
+func (m *Manager) captureCodexProviderSessionID(ctx context.Context, sessionID, workDir string, envVars map[string]string, since time.Time) {
 	deadline := time.Now().Add(12 * time.Second)
-	for {
-		if providerID := m.resolveCodexProviderSessionID(context.Background(), sessionID, workDir, envVars, since.Add(-2*time.Second)); providerID != "" {
+	for ctx.Err() == nil { // ended with the agent: a later one has its own capture
+		if providerID := m.resolveCodexProviderSessionID(ctx, sessionID, workDir, envVars, since.Add(-2*time.Second)); providerID != "" {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -659,10 +863,10 @@ func (m *Manager) resolveCodexProviderSessionID(ctx context.Context, sessionID, 
 	return providerID
 }
 
-func (m *Manager) captureCodexProviderSessionIDFromDiscoverer(sessionID, workDir string, since time.Time, discoverer CodexProviderSessionIDDiscoverer) {
+func (m *Manager) captureCodexProviderSessionIDFromDiscoverer(ctx context.Context, sessionID, workDir string, since time.Time, discoverer CodexProviderSessionIDDiscoverer) {
 	deadline := time.Now().Add(12 * time.Second)
-	for {
-		if providerID := m.resolveCodexProviderSessionIDFromDiscoverer(context.Background(), sessionID, workDir, since.Add(-2*time.Second), discoverer); providerID != "" {
+	for ctx.Err() == nil { // ended with the agent: a later one has its own capture
+		if providerID := m.resolveCodexProviderSessionIDFromDiscoverer(ctx, sessionID, workDir, since.Add(-2*time.Second), discoverer); providerID != "" {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -709,6 +913,16 @@ func (m *Manager) resolveRemoteCodexProviderSessionID(ctx context.Context, sessi
 }
 
 func (m *Manager) PersistProviderSessionID(ctx context.Context, sessionID, providerID, backend string) {
+	m.persistProviderSessionID(ctx, sessionID, providerID, backend, nil)
+}
+
+// PersistHookProviderSessionID carries the launch identity captured before
+// reading the HTTP body, including the empty hash of a legacy session.
+func (m *Manager) PersistHookProviderSessionID(ctx context.Context, sessionID, providerID, backend, hookHash string) {
+	m.persistProviderSessionID(ctx, sessionID, providerID, backend, &hookHash)
+}
+
+func (m *Manager) persistProviderSessionID(ctx context.Context, sessionID, providerID, backend string, authenticated *string) {
 	providerID = strings.TrimSpace(providerID)
 	if providerID == "" {
 		return
@@ -718,12 +932,29 @@ func (m *Manager) PersistProviderSessionID(ctx context.Context, sessionID, provi
 		log.Printf("[%s] failed to read OpenPoet session %s before persisting provider session id: %v", backend, sessionID, err)
 		return
 	}
+	reportedBy := BackendClaudeCode
+	if backend == "OpenCode" {
+		reportedBy = BackendOpenCode
+	}
+	if m.isSessionSwitching(sessionID) || GetBackend(sess.Backend).Type() != reportedBy {
+		// Late news of an agent the session no longer has; the switch records
+		// the conversation of the one that replaces it.
+		log.Printf("[%s] ignored provider session id %s: session %s is switching or runs on %s", backend, providerID, sessionID, sess.Backend)
+		return
+	}
 	previousID := strings.TrimSpace(sess.ProviderSessionID)
 	if previousID == providerID {
 		return
 	}
-	if err := m.db.UpdateSessionProviderSessionID(ctx, sessionID, providerID); err != nil {
-		log.Printf("[%s] failed to persist provider session id %s for OpenPoet session %s: %v", backend, providerID, sessionID, err)
+	hash := sess.HookTokenHash.String
+	if authenticated != nil {
+		hash = *authenticated
+	}
+	updated, err := m.db.UpdateLaunchProviderSessionID(ctx, sessionID, providerID, hash)
+	if err != nil || !updated {
+		if err != nil {
+			log.Printf("[%s] failed to persist provider session id %s for OpenPoet session %s: %v", backend, providerID, sessionID, err)
+		}
 		return
 	}
 	log.Printf("[%s] persisted provider session id %s for OpenPoet session %s", backend, providerID, sessionID)
@@ -740,10 +971,10 @@ func (m *Manager) PersistProviderSessionID(ctx context.Context, sessionID, provi
 	}
 }
 
-func (m *Manager) captureOpenCodeProviderSessionID(sessionID, workDir string, envVars map[string]string, since time.Time) {
+func (m *Manager) captureOpenCodeProviderSessionID(ctx context.Context, sessionID, workDir string, envVars map[string]string, since time.Time) {
 	deadline := time.Now().Add(12 * time.Second)
-	for {
-		if providerID := m.resolveOpenCodeProviderSessionID(context.Background(), sessionID, workDir, envVars, since.Add(-2*time.Second)); providerID != "" {
+	for ctx.Err() == nil { // ended with the agent: a later one has its own capture
+		if providerID := m.resolveOpenCodeProviderSessionID(ctx, sessionID, workDir, envVars, since.Add(-2*time.Second)); providerID != "" {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -767,10 +998,10 @@ func (m *Manager) resolveOpenCodeProviderSessionID(ctx context.Context, sessionI
 	return providerID
 }
 
-func (m *Manager) captureOpenCodeProviderSessionIDFromDiscoverer(sessionID, workDir string, since time.Time, discoverer OpenCodeProviderSessionIDDiscoverer) {
+func (m *Manager) captureOpenCodeProviderSessionIDFromDiscoverer(ctx context.Context, sessionID, workDir string, since time.Time, discoverer OpenCodeProviderSessionIDDiscoverer) {
 	deadline := time.Now().Add(12 * time.Second)
-	for {
-		if providerID := m.resolveOpenCodeProviderSessionIDFromDiscoverer(context.Background(), sessionID, workDir, since.Add(-2*time.Second), discoverer); providerID != "" {
+	for ctx.Err() == nil { // ended with the agent: a later one has its own capture
+		if providerID := m.resolveOpenCodeProviderSessionIDFromDiscoverer(ctx, sessionID, workDir, since.Add(-2*time.Second), discoverer); providerID != "" {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -837,6 +1068,10 @@ func codexHomeFromEnv(envVars map[string]string) string {
 }
 
 func (m *Manager) StopSession(ctx context.Context, sessionID string) error {
+	lock := m.sessionLifecycleLock(sessionID)
+	lock.Lock()
+	defer lock.Unlock()
+
 	m.mu.RLock()
 	rs, ok := m.sessions[sessionID]
 	m.mu.RUnlock()
@@ -845,67 +1080,44 @@ func (m *Manager) StopSession(ctx context.Context, sessionID string) error {
 		return fmt.Errorf("%w: %s", ErrSessionNotRunning, sessionID)
 	}
 
+	m.mu.Lock()
 	rs.userStopped = true
+	m.mu.Unlock()
 
 	// Try graceful exit first: send /exit to the CLI.
 	// This lets copilot/claude record a clean session.end instead of session.error.
 	// Uses the same Ctrl+U → text → Enter sequence as the mobile input,
-	// with delays so the TUI processes each step.
+	// with delays so the TUI processes each step. Written aside: an agent that
+	// does not read its terminal must not hold the lifecycle lock.
 	backend := BackendType(rs.session.Backend)
+	exited := false
 	if backend == BackendCopilot || backend == BackendClaudeCode {
-		rs.runner.Write([]byte("\x15")) // Ctrl+U: clear current line
-		time.Sleep(50 * time.Millisecond)
-		rs.runner.Write([]byte("/exit"))
-		time.Sleep(50 * time.Millisecond)
-		rs.runner.Write([]byte("\r")) // Enter
-		// Give the CLI time to process the exit command
-		timer := time.NewTimer(3 * time.Second)
-		select {
-		case <-rs.runner.Done():
-			timer.Stop()
-			// Exited cleanly, no need for SIGTERM
-			rs.cancel()
-			return nil
-		case <-timer.C:
-			// Didn't exit in time, fall through to SIGTERM
-		}
+		go func() {
+			rs.inputMu.Lock()
+			defer rs.inputMu.Unlock()
+			for _, step := range []string{"\x15", "/exit", "\r"} {
+				if _, err := rs.runner.Write([]byte(step)); err != nil {
+					return
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}()
+		exited = waitRunnerDone(rs.runner, min(gracefulExitWait, interruptStopWait))
 	}
-
-	rs.cancel()
-	if err := rs.runner.Stop(); err != nil {
-		return fmt.Errorf("stop runner: %w", err)
+	if exited {
+		rs.cancel()
+	} else if !stopWithin(sessionID, rs.runner, rs.cancel, interruptStopWait) {
+		// It keeps the session, its row and its lane until it does exit.
+		return fmt.Errorf("session %s did not stop: %w", sessionID, ErrAgentDidNotExit)
 	}
-
-	stopCtx := ctx
-	if stopCtx == nil {
-		stopCtx = context.Background()
+	if rs.monitoredDone != nil && !waitClosed(rs.monitoredDone, interruptStopWait) {
+		return fmt.Errorf("session %s teardown did not complete in %s", sessionID, interruptStopWait)
 	}
-	if _, ok := stopCtx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		stopCtx, cancel = context.WithTimeout(stopCtx, 10*time.Second)
-		defer cancel()
-	}
-	select {
-	case <-rs.runner.Done():
-		return nil
-	case <-stopCtx.Done():
-		return fmt.Errorf("session %s did not stop: %w", sessionID, stopCtx.Err())
-	}
+	return nil
 }
 
-func (m *Manager) WriteToSession(sessionID string, data []byte) error {
-	m.mu.RLock()
-	rs, ok := m.sessions[sessionID]
-	m.mu.RUnlock()
-
-	if !ok {
-		return fmt.Errorf("session not found: %s", sessionID)
-	}
-
-	rs.inputMu.Lock()
-	defer rs.inputMu.Unlock()
-	return m.writeToRunnerLocked(sessionID, rs, data)
-}
+// gracefulExitWait is how long the agent gets to act on /exit.
+const gracefulExitWait = 3100 * time.Millisecond
 
 // mintSessionCredentials generates the per-session opst1_ bearer and opht1_
 // hook token, persists only their SHA-256 digests, and stores the plaintext on
@@ -934,14 +1146,11 @@ func (m *Manager) mintSessionCredentials(ctx context.Context, sessionID string, 
 	cfg.HookToken = hookToken
 }
 
-// SessionTokenHashes returns the stored MCP and hook token hex digests for a
-// session (empty when unset). It is the read side of per-session credential
-// verification used by the hook ingestion path.
-func (m *Manager) SessionTokenHashes(ctx context.Context, sessionID string) (mcpTokenHash, hookTokenHash string, err error) {
+func (m *Manager) LiveHookTokenHash(ctx context.Context, sessionID string) (string, error) {
 	if m.db == nil {
-		return "", "", fmt.Errorf("session store unavailable")
+		return "", fmt.Errorf("session store unavailable")
 	}
-	return m.db.GetSessionTokenHashes(ctx, sessionID)
+	return m.db.LiveHookTokenHash(ctx, sessionID)
 }
 
 // writeToRunnerLocked writes to the session's PTY. The caller MUST hold
@@ -995,32 +1204,6 @@ func submitLinePayload(rs *runningSession, text string) []byte {
 	// A closing marker inside the text would end the paste early.
 	text = strings.NewReplacer(bracketedPasteStart, "", bracketedPasteEnd, "").Replace(text)
 	return []byte(bracketedPasteStart + text + bracketedPasteEnd)
-}
-
-// SubmitLineToSession sends a full prompt line as separate text and Enter writes.
-// Some terminal TUIs need time to ingest pasted input before Enter arrives.
-// Long or multi-line text goes as one bracketed paste (see bracketedPasteMinBytes).
-func (m *Manager) SubmitLineToSession(sessionID string, text string, textToEnterDelay time.Duration) error {
-	if strings.TrimSpace(text) == "" {
-		return nil
-	}
-	m.mu.RLock()
-	rs, ok := m.sessions[sessionID]
-	m.mu.RUnlock()
-	if !ok {
-		return fmt.Errorf("session not found: %s", sessionID)
-	}
-	// Hold the input lock across BOTH writes so no other writer can slip bytes
-	// into the text→Enter window (the time.Sleep below is exactly that gap).
-	rs.inputMu.Lock()
-	defer rs.inputMu.Unlock()
-	if err := m.writeToRunnerLocked(sessionID, rs, submitLinePayload(rs, text)); err != nil {
-		return err
-	}
-	if textToEnterDelay > 0 {
-		time.Sleep(textToEnterDelay)
-	}
-	return m.writeToRunnerLocked(sessionID, rs, []byte("\r"))
 }
 
 // SetSessionModel changes the model used by future turns of an active session.
@@ -1416,8 +1599,20 @@ func setCodexSessionEffort(ctx context.Context, handler CodexCommandHandler, cur
 	return err
 }
 
+// codexCommandReadOnly reports whether a command only reads, so it may run
+// while the session switches harnesses. Anything else would change an agent
+// that is being replaced.
+func codexCommandReadOnly(action string) bool {
+	return strings.HasPrefix(action, "ui/") || strings.HasSuffix(action, "/read") || strings.HasSuffix(action, "/list")
+}
+
 func (m *Manager) HandleCodexCommand(ctx context.Context, sessionID string, data json.RawMessage) (interface{}, error) {
+	action := codexCommandAction(data)
 	m.mu.RLock()
+	if m.switchingSessions[sessionID] && !codexCommandReadOnly(action) {
+		m.mu.RUnlock()
+		return nil, ErrSessionSwitching
+	}
 	rs, ok := m.sessions[sessionID]
 	m.mu.RUnlock()
 
@@ -1603,6 +1798,15 @@ func (m *Manager) GetSession(sessionID string) (*database.Session, bool) {
 	return rs.session, true
 }
 
+// SessionStartedFresh reports whether the live runner of a session began a new
+// conversation, as opposed to resuming one after a stop or a restart.
+func (m *Manager) SessionStartedFresh(sessionID string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rs := m.sessions[sessionID]
+	return rs != nil && rs.startedFresh
+}
+
 func (m *Manager) IsSessionRunning(sessionID string) bool {
 	m.mu.RLock()
 	_, ok := m.sessions[sessionID]
@@ -1665,14 +1869,33 @@ func (m *Manager) ListRunningSessions() []string {
 }
 
 func (m *Manager) monitorSession(sessionID string, rs *runningSession) {
+	if rs.monitoredDone != nil {
+		defer close(rs.monitoredDone)
+	}
 	err := rs.runner.Wait()
+	if rs.cancel != nil {
+		rs.cancel()
+	}
 
 	// If we're shutting down for restart, keep sessions as "running" in DB
-	// so they can be auto-restored on next startup.
+	// so they can be auto-restored on next startup. If this runner was
+	// replaced during a harness switch, leave the live replacement untouched.
 	m.mu.Lock()
 	shuttingDown := m.shuttingDown
-	delete(m.sessions, sessionID)
+	switching := rs.switching
+	userStopped := rs.userStopped
+	isCurrent := m.sessions[sessionID] == rs
+	lostAgent := !exitConfirmed(rs.runner)
+	if isCurrent {
+		delete(m.sessions, sessionID)
+	}
 	m.mu.Unlock()
+	if switching || !isCurrent {
+		return
+	}
+	if lostAgent {
+		m.holdLaneOfLostAgent(sessionID) // before anything below releases it
+	}
 	claudeEffortLastScan.Delete(sessionID)
 	cleanupAntigravityTempDir(rs.session, sessionID)
 	if m.attention != nil {
@@ -1696,7 +1919,6 @@ func (m *Manager) monitorSession(sessionID string, rs *runningSession) {
 	}
 
 	// Determine status: user-initiated stops are not errors
-	userStopped := rs.userStopped
 	status := "completed"
 	if userStopped {
 		status = "stopped"
@@ -1729,6 +1951,9 @@ func (m *Manager) monitorSession(sessionID string, rs *runningSession) {
 			exitMsg = "\r\n\x1b[33mSession stopped by user\x1b[0m\r\n"
 		default:
 			exitMsg = "\r\n\x1b[33mSession completed\x1b[0m\r\n"
+		}
+		if lostAgent {
+			exitMsg += "\x1b[33mThe connection closed before the agent's exit was confirmed; it may still be running on the remote host.\x1b[0m\r\n"
 		}
 		rs.outputBuffer.Write([]byte(exitMsg))
 		m.hub.BroadcastSessionOutput(sessionID, []byte(exitMsg))
@@ -1953,14 +2178,7 @@ func resolveSessionMCPParts(name, command, argsJSON, envJSON string, decrypt sec
 }
 
 func (m *Manager) StopAll() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	for id, rs := range m.sessions {
-		log.Printf("Stopping session: %s", id)
-		rs.cancel()
-		rs.runner.Stop()
-	}
+	m.stopRunners()
 }
 
 // StopAllForRestart gracefully stops all sessions but preserves their "running"
@@ -1968,21 +2186,29 @@ func (m *Manager) StopAll() {
 func (m *Manager) StopAllForRestart() {
 	m.mu.Lock()
 	m.shuttingDown = true
+	m.mu.Unlock()
+	m.stopRunners()
+}
+
+// stopRunners stops every live agent at once, waiting a bounded time.
+func (m *Manager) stopRunners() {
+	m.mu.RLock()
 	sessions := make(map[string]*runningSession, len(m.sessions))
 	for id, rs := range m.sessions {
 		sessions[id] = rs
 	}
-	m.mu.Unlock()
+	m.mu.RUnlock()
 
 	var wg sync.WaitGroup
 	for id, rs := range sessions {
 		wg.Add(1)
-		go func(id string, rs *runningSession) {
+		go func() {
 			defer wg.Done()
-			log.Printf("Stopping session for restart: %s", id)
-			rs.cancel()
-			rs.runner.Stop()
-		}(id, rs)
+			log.Printf("Stopping session: %s", id)
+			if !stopWithin(id, rs.runner, rs.cancel, interruptStopWait) {
+				log.Printf("[Session] %s: the agent did not exit", id)
+			}
+		}()
 	}
 	wg.Wait()
 }
@@ -2114,17 +2340,18 @@ func (m *Manager) StartRemoteSession(ctx context.Context, project *database.Proj
 		output:       make(chan []byte, 100),
 		outputBuffer: outputBuffer,
 		remote:       true,
+		startedFresh: true,
 	}
 
 	m.mu.Lock()
 	m.sessions[sessionID] = rs
 	m.mu.Unlock()
 
-	if err := m.startWithLaunchPolicy(sessionCtx, project, runner); err != nil {
-		cancel()
+	if err := m.startManagedRunner(sessionCtx, project, session, runner, false); err != nil {
 		m.mu.Lock()
 		delete(m.sessions, sessionID)
 		m.mu.Unlock()
+		m.discardRunner(sessionID, runner, cancel, err)
 		return nil, m.failSession(ctx, sessionID, fmt.Errorf("failed to start remote runner: %w", err))
 	}
 
@@ -2134,12 +2361,12 @@ func (m *Manager) StartRemoteSession(ctx context.Context, project *database.Proj
 	go m.monitorStarted(sessionID)
 	if backend.Type() == BackendCodex && !useCodexAppServer(project.Backend, project.BackendConfig) {
 		if discoverer, ok := runner.(CodexProviderSessionIDDiscoverer); ok {
-			go m.captureCodexProviderSessionIDFromDiscoverer(sessionID, project.Path, session.StartTime, discoverer)
+			go m.captureCodexProviderSessionIDFromDiscoverer(sessionCtx, sessionID, project.Path, session.StartTime, discoverer)
 		}
 	}
 	if backend.Type() == BackendOpenCode {
 		if discoverer, ok := runner.(OpenCodeProviderSessionIDDiscoverer); ok {
-			go m.captureOpenCodeProviderSessionIDFromDiscoverer(sessionID, project.Path, session.StartTime, discoverer)
+			go m.captureOpenCodeProviderSessionIDFromDiscoverer(sessionCtx, sessionID, project.Path, session.StartTime, discoverer)
 		}
 	}
 
@@ -2149,6 +2376,24 @@ func (m *Manager) StartRemoteSession(ctx context.Context, project *database.Proj
 }
 
 func (m *Manager) startWithLaunchPolicy(ctx context.Context, project *database.Project, runner Runner) error {
+	if err := m.applyLaunchPolicy(ctx, project, runner); err != nil {
+		return err
+	}
+	return runner.Start(ctx)
+}
+
+// startManagedRunner applies the launch policy before startRunner, which binds
+// an SSH launch to its durable record and starts the runner.
+func (m *Manager) startManagedRunner(ctx context.Context, project *database.Project, sess *database.Session, runner Runner, restart bool) error {
+	if err := m.applyLaunchPolicy(ctx, project, runner); err != nil {
+		return err
+	}
+	return m.startRunner(ctx, sess, runner, restart)
+}
+
+// applyLaunchPolicy refuses a launch the project's protected sources do not
+// allow, and tells the runner what it must still check. It starts nothing.
+func (m *Manager) applyLaunchPolicy(ctx context.Context, project *database.Project, runner Runner) error {
 	managed, err := m.db.ManagedSources(ctx, project.ID)
 	if err != nil {
 		return fmt.Errorf("check launch policy: %w", err)
@@ -2192,5 +2437,5 @@ func (m *Manager) startWithLaunchPolicy(ctx context.Context, project *database.P
 			return fmt.Errorf("protected launch unsupported for this runner")
 		}
 	}
-	return runner.Start(ctx)
+	return nil
 }

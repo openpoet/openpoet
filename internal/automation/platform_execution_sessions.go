@@ -20,6 +20,12 @@ type SessionOperationalReadPort interface {
 	GetSession(context.Context, string) (*database.Session, error)
 }
 
+// SessionSegmentCountReadPort is optionally implemented by SessionOperationalReadPort
+// to expose how many harness segments a session has spanned.
+type SessionSegmentCountReadPort interface {
+	CountSessionSegments(context.Context, string) (int, error)
+}
+
 type SessionRuntimeReadPort interface {
 	IsSessionRunning(string) bool
 	GetSessionOutput(string) ([]byte, error)
@@ -108,6 +114,9 @@ type SessionAutomationView struct {
 	// automation or unknown). Omitted when none was seen since the server
 	// started.
 	LastInput *sessioninput.LastInput `json:"last_input,omitempty"`
+	// SegmentCount reports how many harness segments this session has spanned
+	// once it has switched harnesses at least once.
+	SegmentCount int `json:"segment_count,omitempty"`
 }
 
 // SessionTurnView is the automation shape of application.SessionTurnState,
@@ -256,6 +265,11 @@ func (e *sessionPlatformExecutor) view(ctx context.Context, session database.Ses
 	view := sessionAutomationView(session, e.runtime)
 	view.Link = application.SessionLinkPath(session.ID)
 	view.URL = publicURL(ctx, e.links, view.Link)
+	if counter, ok := e.queries.(SessionSegmentCountReadPort); ok {
+		if n, err := counter.CountSessionSegments(ctx, session.ID); err == nil && n > 1 {
+			view.SegmentCount = n
+		}
+	}
 	if e.service != nil {
 		if last, known := e.service.LastInput(session.ID); known {
 			view.LastInput = &last
@@ -321,6 +335,8 @@ func sessionPlatformDefinitions() []PlatformCapabilityDefinition {
 		// conversation (a runner cannot change working directory in place).
 		withPayloadSchema(executionDestructiveCapability("sessions.isolate", "sessions", "sessions:write"), session, sessionIsolatePayload{}, "", ""),
 		withPayloadSchema(executionWriteCapability("sessions.reopen", "sessions", "sessions:write"), session, sessionReopenPayload{}, "", sessionReopenNotes),
+		withPayloadSchema(executionPayloadLimit(executionWriteCapability("sessions.switch_harness", "sessions", "sessions:write"), 24<<10), session, sessionSwitchHarnessPayload{},
+			`{"backend":"antigravity","model":"gemini-4-neon","effort":"high"}`, sessionSwitchHarnessNotes),
 		withPayloadSchema(executionPayloadLimit(executionWriteCapability("sessions.send_input", "sessions", "sessions:write"), 20<<10), session, sessionInputPayload{}, "", sessionSendInputNotes),
 		withPayloadSchema(executionReadCapability("sessions.turn_preflight", "sessions", "sessions:read"), session, nil, "", sessionTurnPreflightNotes),
 		withPayloadSchema(executionWriteCapability("sessions.reconcile_turn", "sessions", "sessions:write"), session, sessionReconcileTurnPayload{},
@@ -384,6 +400,22 @@ type sessionReopenPayload struct {
 	Model                      string `json:"model,omitempty" doc:"model to resume with (default: the one the session ran with)"`
 	Effort                     string `json:"effort,omitempty" doc:"reasoning effort to resume with (default: the one the session ran with)"`
 }
+
+type sessionSwitchHarnessPayload struct {
+	Backend                    string `json:"backend" doc:"target harness backend: claude_code, antigravity, or codex (opencode, copilot, and acp are disabled as switch targets in this version)"`
+	Model                      string `json:"model,omitempty" doc:"target model (default: target backend's project/global default)"`
+	Effort                     string `json:"effort,omitempty" doc:"target reasoning effort (default: target backend's project/global default)"`
+	Prompt                     string `json:"prompt,omitempty" doc:"optional first prompt to send after switching; when omitted the new harness starts idle with the handoff context"`
+	Reason                     string `json:"reason,omitempty" doc:"audit reason for switching harnesses (e.g. quota exhausted)"`
+	Force                      bool   `json:"force,omitempty" doc:"stop the agent and switch even when a turn or approval is active (default false: refuses with session_busy / 409). If the switch then fails the session stays stopped, with its history kept"`
+	AllowMissingHistory        bool   `json:"allow_missing_history,omitempty" doc:"switch although the conversation of the current agent was not found (default false: refuses with history_not_found / 409)"`
+	DangerouslySkipPermissions *bool  `json:"dangerously_skip_permissions,omitempty" doc:"override bypass-permissions mode when allowed by project policy"`
+}
+
+const sessionSwitchHarnessNotes = "Switches an existing live or ended session to another harness backend (claude_code, antigravity, or codex) while keeping the same session ID, title, project, linked task, worktree lane, plan, and continuous transcript history. " +
+	"Carries prior conversation deterministically without calling any LLM or depending on the outgoing harness (works when quota is exhausted). " +
+	"Targets opencode, copilot, and acp are disabled in this version because they either expose handoff context on the command line or do not accept an injected handoff system prompt. " +
+	"Refuses with session_busy (409) if a turn or approval is active unless force=true. Starts the new harness ready and idle unless an explicit prompt is supplied."
 
 // sessionIsolatePayload carries the two things the moved session cannot know on
 // its own: why it was moved, and what it was doing (its transcript does not
@@ -895,6 +927,78 @@ func (e *sessionPlatformExecutor) Validate(_ context.Context, input PlatformExec
 			}
 			return e.view(ctx, *item), nil
 		}}, nil
+	case "sessions.switch_harness":
+		sessionID, err := executionStringID(target, "session id")
+		if err != nil {
+			return nil, err
+		}
+		var payload sessionSwitchHarnessPayload
+		if err := decodeExecutionPayload(input.Payload, &payload); err != nil {
+			return nil, err
+		}
+		payload.Backend = strings.ToLower(strings.TrimSpace(payload.Backend))
+		switch payload.Backend {
+		case "claude_code", "antigravity", "codex":
+		case "opencode":
+			return nil, platformFailure("unsupported_switch_target", "switching to opencode is disabled in this version: it only accepts handoff context as a command-line prompt argument (visible in process listings and auto-executed instead of waiting idle). Supported targets: claude_code, antigravity, codex", false)
+		case "acp":
+			return nil, platformFailure("unsupported_switch_target", "switching to acp is disabled in this version: it only accepts handoff context on the command line (visible in process listings). Supported targets: claude_code, antigravity, codex", false)
+		case "copilot":
+			return nil, platformFailure("unsupported_switch_target", "switching to copilot is disabled in this version: Copilot CLI does not support injecting a handoff system prompt. Supported targets: claude_code, antigravity, codex", false)
+		default:
+			return nil, missingPayloadField("backend", "one of claude_code, antigravity, or codex")
+		}
+		payload.Model = strings.TrimSpace(payload.Model)
+		payload.Effort = strings.TrimSpace(payload.Effort)
+		payload.Prompt = strings.TrimSpace(payload.Prompt)
+		payload.Reason = strings.TrimSpace(payload.Reason)
+		if utf8.RuneCountInString(payload.Model) > 200 || utf8.RuneCountInString(payload.Effort) > 50 {
+			return nil, platformFailure("platform_payload_invalid", "session model must not exceed 200 characters and effort 50", false)
+		}
+		if len([]byte(payload.Prompt)) > 16<<10 {
+			return nil, platformFailure("platform_payload_invalid", "optional prompt must not exceed 16 KiB", false)
+		}
+		if utf8.RuneCountInString(payload.Reason) > 500 {
+			return nil, platformFailure("platform_payload_invalid", "reason must not exceed 500 characters", false)
+		}
+		return &executionValidatedCommand{
+			preview: executionPreview(input.Handler, map[string]any{
+				"session_id": sessionID, "backend": payload.Backend, "model": payload.Model,
+				"effort": payload.Effort, "force": payload.Force, "allow_missing_history": payload.AllowMissingHistory,
+			}),
+			execute: func(ctx context.Context, authorization application.ActionAuthorization) (any, error) {
+				if _, err := e.scopedSession(ctx, input, sessionID); err != nil {
+					return nil, err
+				}
+				if payload.DangerouslySkipPermissions != nil && *payload.DangerouslySkipPermissions {
+					authorization.AllowUnsafePermissions = true
+				}
+				res, err := e.service.SwitchHarness(ctx, application.SwitchHarnessCommand{
+					SessionID:                  sessionID,
+					Backend:                    payload.Backend,
+					Model:                      payload.Model,
+					Effort:                     payload.Effort,
+					Prompt:                     payload.Prompt,
+					Reason:                     payload.Reason,
+					Force:                      payload.Force,
+					AllowMissingHistory:        payload.AllowMissingHistory,
+					DangerouslySkipPermissions: payload.DangerouslySkipPermissions,
+					Authorization:              authorization,
+				})
+				if err != nil {
+					return nil, err
+				}
+				out := map[string]any{
+					"session": e.view(ctx, *res.Session),
+					"from":    res.From,
+					"to":      res.To,
+					"handoff": res.Handoff,
+				}
+				if len(res.Warnings) > 0 {
+					out["warnings"] = res.Warnings
+				}
+				return out, nil
+			}}, nil
 	case "sessions.send_input":
 		sessionID, err := executionStringID(target, "session id")
 		if err != nil {

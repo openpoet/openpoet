@@ -7567,3 +7567,198 @@ body {
 .session-card-stat-warn {
     color: var(--color-warning, #d29922);
 }
+
+/* ============ Harness Switch Modal ============ */
+
+.harness-switch-overlay {
+    padding: 12px;
+    box-sizing: border-box;
+}
+
+.harness-switch-modal {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    width: min(520px, calc(100vw - 24px));
+    max-width: 520px;
+    max-height: min(92dvh, calc(100vh - 24px));
+    overflow: hidden;
+    text-align: left;
+}
+
+.harness-switch-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+    flex-shrink: 0;
+}
+
+.harness-switch-current {
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--color-text-secondary);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+}
+
+.hs-seg-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(var(--color-primary-rgb), 0.14);
+    color: var(--color-primary);
+    font-size: 11px;
+    font-weight: 500;
+}
+
+.harness-switch-form {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.harness-switch-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 2px;
+}
+
+.harness-switch-form .form-group {
+    margin-bottom: 0;
+}
+
+.hs-backend-hint {
+    margin-top: 5px;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--color-text-muted);
+}
+
+.hs-model-effort-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    gap: 10px;
+}
+
+.hs-model-effort-grid:empty {
+    display: none;
+}
+
+.hs-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+}
+
+.hs-label-row label {
+    margin-bottom: 0;
+}
+
+.hs-quick-chip {
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg-tertiary);
+    color: var(--color-text-secondary);
+    font-size: 11px;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.hs-quick-chip:hover {
+    background: var(--color-surface);
+    border-color: var(--color-primary);
+    color: var(--color-text);
+}
+
+.hs-prompt-input {
+    resize: vertical;
+    min-height: 52px;
+    font-family: inherit;
+}
+
+.hs-alert {
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.hs-alert[hidden] {
+    display: none;
+}
+
+.hs-alert-warn {
+    background: rgba(var(--color-warning-rgb), 0.12);
+    border: 1px solid rgba(var(--color-warning-rgb), 0.45);
+    color: var(--color-text);
+}
+
+.hs-alert-danger {
+    background: rgba(var(--color-danger-rgb), 0.12);
+    border: 1px solid rgba(var(--color-danger-rgb), 0.45);
+    color: var(--color-danger);
+}
+
+.hs-force-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--color-warning);
+    cursor: pointer;
+}
+
+.hs-force-row[hidden] {
+    display: none;
+}
+
+.harness-switch-actions {
+    flex-shrink: 0;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--color-border);
+    background: var(--color-bg-secondary);
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+@media (max-width: 540px) {
+    .harness-switch-modal {
+        width: calc(100vw - 16px);
+        max-height: min(94dvh, calc(100vh - 16px));
+        padding: 16px;
+    }
+
+    .hs-model-effort-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .harness-switch-actions {
+        flex-direction: row;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .harness-switch-actions button {
+        flex: 1 1 0;
+        min-width: 0;
+        white-space: nowrap;
+        padding: 8px 10px;
+    }
+}

@@ -314,3 +314,43 @@ func TestWorkspaceReservationPreventsDoubleBooking(t *testing.T) {
 		t.Fatalf("re-lease of freed lane failed: %v", err)
 	}
 }
+
+// A lane held for an agent whose exit was never confirmed is freed by an
+// explicit, approved removal, but not while its session runs, and it does not
+// come back afterwards.
+func TestWorkspaceRemoveSettlesAnUnconfirmedExit(t *testing.T) {
+	svc, _, _, local, _ := workspaceTestFixture(t)
+	ctx := context.Background()
+	ws, err := svc.Create(ctx, CreateWorkspaceCommand{ProjectID: local.ID, Name: "lane-held", Authorization: workspaceTestAuth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := &database.Session{ID: "sess-held", ProjectID: local.ID, Status: "running", Backend: "claude_code"}
+	if err := svc.db.CreateSession(ctx, sess); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.db.LeaseWorkspaceForSession(ctx, ws.ID, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := svc.db.HoldWorkspaceLease(ctx, sess.ID); !held || err != nil {
+		t.Fatalf("held = %v, %v", held, err)
+	}
+	approved := workspaceTestAuth
+	approved.Approved, approved.ApprovedBy, approved.Reason = true, "warden", "the host was checked"
+	remove := RemoveWorkspaceCommand{WorkspaceID: ws.ID, Authorization: approved}
+	if _, err := svc.Remove(ctx, remove); applicationErrorCode(err) != "workspace_leased" {
+		t.Fatalf("remove under a running session = %v", err)
+	}
+	if err := svc.db.EndSession(ctx, sess.ID, "stopped"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Remove(ctx, RemoveWorkspaceCommand{WorkspaceID: ws.ID, Authorization: workspaceTestAuth}); err == nil {
+		t.Fatal("removed without approval")
+	}
+	if removed, err := svc.Remove(ctx, remove); err != nil || removed.Status != "removed" {
+		t.Fatalf("remove = %v", err)
+	}
+	if err := svc.db.LeaseWorkspaceForSession(ctx, ws.ID, sess.ID); err == nil {
+		t.Fatal("a removed lane was leased again")
+	}
+}

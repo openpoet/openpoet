@@ -1214,6 +1214,7 @@ type ActiveSessionDetail struct {
 	Turn                 *sessionTurnJSON `json:"turn,omitempty"`
 	CodexRuntime         string           `json:"codex_runtime,omitempty"`
 	ACPUsage             *ACPUsageInfo    `json:"acp_usage,omitempty"`
+	SegmentCount         int              `json:"segment_count,omitempty"`
 }
 
 func (a *API) GetActiveSessionDetails(w http.ResponseWriter, r *http.Request) {
@@ -1228,20 +1229,26 @@ func (a *API) GetActiveSessionDetails(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Fetch projects in batch
+	// Fetch projects and segment counts in batch
 	projects := make(map[int64]*database.Project)
+	sessionIDs := make([]string, 0, len(sessions))
 	for _, s := range sessions {
+		sessionIDs = append(sessionIDs, s.ID)
 		if _, ok := projects[s.ProjectID]; !ok {
 			if p, err := a.db.ReadProject(r.Context(), s.ProjectID); err == nil {
 				projects[s.ProjectID] = p
 			}
 		}
 	}
+	segCounts, _ := a.db.CountSessionSegmentsByIDs(r.Context(), sessionIDs)
 
 	// Build enriched response
 	details := make([]ActiveSessionDetail, 0, len(sessions))
 	for _, s := range sessions {
 		d := ActiveSessionDetail{Session: s}
+		if cnt := segCounts[s.ID]; cnt > 1 {
+			d.SegmentCount = cnt
+		}
 
 		if p, ok := projects[s.ProjectID]; ok {
 			d.ProjectName = p.Name
@@ -1250,12 +1257,23 @@ func (a *API) GetActiveSessionDetails(w http.ResponseWriter, r *http.Request) {
 				d.ProjectSSHHost = p.SSHHost.String
 			}
 			if s.Backend == string(session.BackendCodex) {
-				d.CodexRuntime = "app-server"
-				var cfg struct {
-					Runtime string `json:"runtime"`
-				}
-				if err := json.Unmarshal([]byte(p.BackendConfig), &cfg); err == nil && strings.TrimSpace(cfg.Runtime) != "" {
-					d.CodexRuntime = strings.TrimSpace(cfg.Runtime)
+				switch strings.ToLower(strings.TrimSpace(s.Harness)) {
+				case "codex/tui":
+					d.CodexRuntime = "tui"
+				case "codex/app-server":
+					d.CodexRuntime = "app-server"
+				default:
+					d.CodexRuntime = "app-server"
+					if p.Backend == string(session.BackendCodex) {
+						var cfg struct {
+							Runtime string `json:"runtime"`
+						}
+						if err := json.Unmarshal([]byte(p.BackendConfig), &cfg); err == nil {
+							if rt := strings.TrimSpace(cfg.Runtime); rt == "tui" || rt == "app-server" {
+								d.CodexRuntime = rt
+							}
+						}
+					}
 				}
 			}
 		}
@@ -1955,12 +1973,23 @@ func (a *API) ReopenSession(w http.ResponseWriter, r *http.Request) {
 // Returns nil on success, or an error (session is marked "stopped" on failure).
 func (a *API) AutoRestoreSession(ctx context.Context, sess *database.Session) error {
 	sessionID := sess.ID
+	if a.sessionMgr.IsSessionRunning(sessionID) {
+		// Reopened or switched to another harness while the restore waited.
+		log.Printf("[AutoRestore] Session %s is already running, nothing to restore", sessionID)
+		return nil
+	}
+	// giveUp ends the row and frees the lane, unless the session came back by
+	// another path in the meantime: then both belong to its live runner.
+	giveUp := func() {
+		if _, endErr := a.sessionMgr.EndSessionIfNotRunning(ctx, sessionID, "stopped"); endErr != nil {
+			log.Printf("[AutoRestore] Could not end session %s: %v", sessionID, endErr)
+		}
+	}
 
 	// Get the project — skip if deleted
 	project, err := a.db.GetProject(ctx, sess.ProjectID)
 	if err != nil {
-		a.db.EndSession(ctx, sessionID, "stopped")
-		_ = a.db.ReleaseWorkspaceLeaseBySession(ctx, sessionID)
+		giveUp()
 		return fmt.Errorf("project not found (may have been deleted): %w", err)
 	}
 
@@ -1969,8 +1998,7 @@ func (a *API) AutoRestoreSession(ctx context.Context, sess *database.Session) er
 	// Check backend supports resume
 	backend := session.GetBackend(sess.Backend)
 	if !backend.SupportsResume() {
-		a.db.EndSession(ctx, sessionID, "stopped")
-		_ = a.db.ReleaseWorkspaceLeaseBySession(ctx, sessionID)
+		giveUp()
 		return fmt.Errorf("backend %q does not support resume", sess.Backend)
 	}
 
@@ -1984,14 +2012,13 @@ func (a *API) AutoRestoreSession(ctx context.Context, sess *database.Session) er
 		// path lives on the SSH host and is validated by the reopen itself.
 		if project.Type == "local" {
 			if _, statErr := os.Stat(sess.WorkDir); statErr != nil {
-				a.db.EndSession(ctx, sessionID, "stopped")
-				_ = a.db.ReleaseWorkspaceLeaseBySession(ctx, sessionID)
+				giveUp()
 				return fmt.Errorf("workspace directory gone, not restoring session %s: %w", sessionID, statErr)
 			}
 		}
 		if sess.WorkspaceID.Valid && sess.WorkspaceID.String != "" {
 			if leaseErr := a.db.LeaseWorkspaceForSession(ctx, sess.WorkspaceID.String, sessionID); leaseErr != nil {
-				a.db.EndSession(ctx, sessionID, "stopped")
+				giveUp()
 				return fmt.Errorf("workspace lease unavailable, not restoring session %s: %w", sessionID, leaseErr)
 			}
 		}
@@ -2050,15 +2077,27 @@ func (a *API) AutoRestoreSession(ctx context.Context, sess *database.Session) er
 		envVars["OPENPOET_DANGEROUSLY_SKIP_PERMISSIONS"] = "true"
 	}
 
-	// The row is still "running" from before the restart; end it first so
-	// ReopenSession SQL works (it requires an ended status)
-	a.db.EndSession(ctx, sessionID, "stopped")
-
-	// Reopen the session
-	if err := a.sessionMgr.ReopenSession(ctx, sess, project, envVars, a.encryptor.Decrypt); err != nil {
-		// The runner never came back: free any lane lease this session held
-		// so the workspace isn't stranded 'leased' by a dead session.
-		_ = a.db.ReleaseWorkspaceLeaseBySession(ctx, sessionID)
+	// The row is still "running" from before the restart: RestoreSession ends
+	// it and reopens it under the session's lifecycle lock.
+	if err := a.sessionMgr.RestoreSession(ctx, sess, project, envVars, a.encryptor.Decrypt); err != nil {
+		if errors.Is(err, session.ErrSessionAlreadyRunning) {
+			log.Printf("[AutoRestore] Session %s came back by another path, nothing to restore", sessionID)
+			return nil
+		}
+		if errors.Is(err, session.ErrLaneUnavailable) {
+			giveUp()
+			return fmt.Errorf("workspace lease unavailable, not restoring session %s: %w", sessionID, err)
+		}
+		if errors.Is(err, session.ErrSessionChanged) {
+			// Not a start failure: retrying would bring back an agent the
+			// session no longer uses, and its row belongs to the one that
+			// replaced it. Only the lane taken above may have to go back.
+			if laneErr := a.sessionMgr.ReleaseLaneIfEnded(ctx, sessionID); laneErr != nil {
+				log.Printf("[AutoRestore] Could not release the lane of session %s: %v", sessionID, laneErr)
+			}
+			return fmt.Errorf("not restoring session %s: %w", sessionID, err)
+		}
+		giveUp()
 		return &restoreReopenError{sessionID: sessionID, err: err}
 	}
 

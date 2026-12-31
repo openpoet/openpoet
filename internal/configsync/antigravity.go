@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -271,6 +272,10 @@ func (cs *ConfigSyncer) antigravityMCPEntries(ctx context.Context, project *data
 
 // syncToLocalAntigravity syncs an Antigravity project on this host.
 func (cs *ConfigSyncer) syncToLocalAntigravity(ctx context.Context, project *database.Project) error {
+	return cs.syncToLocalAntigravityMode(ctx, project, false)
+}
+
+func (cs *ConfigSyncer) syncToLocalAntigravityMode(ctx context.Context, project *database.Project, materializeOnly bool) error {
 	projectPath := project.Path
 	agentsDir := filepath.Join(projectPath, ".agents")
 	skillsDir := filepath.Join(agentsDir, "skills")
@@ -279,8 +284,10 @@ func (cs *ConfigSyncer) syncToLocalAntigravity(ctx context.Context, project *dat
 	}
 
 	cs.reportProgress(project.ID, "skills", "running", "Syncing skills to .agents/skills...")
-	cs.importSkillsFromDisk(ctx, skillsDir, project)
-	if err := cs.syncSkillsToLocal(ctx, skillsDir, project, false); err != nil {
+	if !materializeOnly {
+		cs.importSkillsFromDisk(ctx, skillsDir, project)
+	}
+	if err := cs.syncSkillsToLocal(ctx, skillsDir, project, materializeOnly); err != nil {
 		cs.reportProgress(project.ID, "skills", "error", err.Error())
 		return fmt.Errorf("failed to sync Antigravity skills: %w", err)
 	}
@@ -318,7 +325,12 @@ func (cs *ConfigSyncer) syncToLocalAntigravity(ctx context.Context, project *dat
 		names = append(names, e.Name)
 	}
 	mcpPath := filepath.Join(projectPath, antigravityMCPRelPath)
-	existingMCP, _ := os.ReadFile(mcpPath)
+	existingMCP, err := os.ReadFile(mcpPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		// Going on would rewrite the file without the user's own entries.
+		cs.reportProgress(project.ID, "mcps", "error", err.Error())
+		return fmt.Errorf("failed to read %s: %w", antigravityMCPRelPath, err)
+	}
 	existingMCP, err = cs.filterManagedMCP(ctx, project, existingMCP)
 	if err != nil {
 		return err
@@ -333,6 +345,10 @@ func (cs *ConfigSyncer) syncToLocalAntigravity(ctx context.Context, project *dat
 		return fmt.Errorf("failed to write %s: %w", antigravityMCPRelPath, err)
 	}
 	cs.reportProgress(project.ID, "mcps", "done", "Antigravity MCP config written")
+
+	if materializeOnly {
+		return cs.materializeAgentsMD(ctx, project)
+	}
 
 	cs.reportProgress(project.ID, "memory_doc", "running", "Syncing AGENTS.md...")
 	source, err := cs.syncCodexMemoryDocLocal(ctx, project)

@@ -232,6 +232,11 @@ func main() {
 		log.Printf("[Automation] %d command(s) interrupted by the restart marked indeterminate", interrupted)
 	}
 	sessionsToRestore, _ := db.ListActiveSessions(ctx)
+	if held, err := db.HoldRemoteLeasesAfterRestart(ctx); err != nil {
+		log.Printf("Warning: could not hold the workspaces of interrupted remote sessions: %v", err)
+	} else if held > 0 {
+		log.Printf("[Workspace] %d workspace(s) held: their remote agents were not seen to exit before the restart", held)
+	}
 	reportService, reportServiceErr := application.NewReportService(db)
 	if reportServiceErr != nil {
 		log.Printf("Warning: structured reports unavailable: %v", reportServiceErr)
@@ -344,8 +349,22 @@ func main() {
 	svHandler.SetEffectiveModelRecorder(sessionMgr.RecordEffectiveModel)
 	api.SetStructuredView(svHandler)
 	sessionMgr.OnProviderSessionIDChange = svHandler.HandleSessionSourceChange
+	sessionMgr.IsTurnActiveFunc = func(sessionID string) bool {
+		if hookHandler.HasPendingPermission(sessionID) {
+			return true
+		}
+		if turn, known := hookHandler.SessionTurnState(sessionID); known && turn.Open {
+			return true
+		}
+		return false
+	}
 	hookHandler.OnReconcileEffectiveModel = func(sessionID string) {
 		svHandler.ReconcileEffectiveModel(context.Background(), sessionID)
+	}
+	hookHandler.OnHandoffDelivered = func(sessionID string) {
+		if err := db.MarkActiveSegmentHandoffDelivered(context.Background(), sessionID); err != nil {
+			log.Printf("[hooks] Failed to mark segment handoff delivered for %s: %v", sessionID, err)
+		}
 	}
 
 	// Initialize other handlers
@@ -608,6 +627,13 @@ func main() {
 				log.Printf("[Reports] Failed to persist lifecycle report for session %s: %v", sessionID, err)
 			}
 		}
+	}
+	sessionMgr.OnSessionHarnessSwitchCleanup = func(sessionID string) {
+		log.Printf("[Session] >>> OnSessionHarnessSwitchCleanup callback fired for session %s", sessionID[:8])
+		otelHandler.FlushSession(sessionID)
+		coord.ForgetSession(sessionID)
+		go notifService.MarkSessionRead(context.Background(), sessionID)
+		hookHandler.ClearSession(sessionID)
 	}
 	sessionMgr.OnSessionEnd = func(sessionID string, output []byte) {
 		log.Printf("[AI-Session] >>> OnSessionEnd callback fired for session %s (outputLen=%d)", sessionID[:8], len(output))
@@ -952,6 +978,8 @@ func main() {
 		r.Get("/sessions/{id}/documents", api.ListSessionDocuments)
 		r.Delete("/sessions/{id}", api.DeleteSession)
 		r.Post("/sessions/{id}/reopen", api.ReopenSession)
+		r.Post("/sessions/{id}/switch-harness", api.SwitchSessionHarness)
+		r.Get("/sessions/{id}/segments", api.ListSessionSegments)
 
 		// Session input
 		r.Post("/sessions/{id}/input", api.SendSessionInput)

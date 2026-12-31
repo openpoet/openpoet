@@ -3,6 +3,7 @@ package websocket
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"sync"
@@ -26,7 +27,8 @@ type Client struct {
 
 	mu                sync.Mutex
 	channels          map[string]bool
-	inputHandler      func(data []byte)
+	inputHandler      func(data []byte) error
+	lineHandler       func(LineInput) (erased bool, err error)
 	codexCommand      func(ctx context.Context, data json.RawMessage) (interface{}, error)
 	resizeHandler     func(rows, cols uint16)
 	resizeRelease     func()
@@ -43,7 +45,55 @@ func NewClient(hub *Hub, conn *websocket.Conn) *Client {
 	}
 }
 
-func (c *Client) SetInputHandler(handler func(data []byte)) {
+// InputError is a refusal of terminal input the client can act on.
+type InputError struct {
+	Code    string
+	Message string
+}
+
+func (e *InputError) Error() string { return e.Message }
+
+// rejectInput tells the client that a message it sent did not reach the agent,
+// with the message's id and text so the user does not lose it. erased is what
+// the line handler reported (see SetLineHandler). It runs in the reader,
+// so it never waits: a client too far behind to take it gets only the log.
+func (c *Client) rejectInput(kind, id, text string, erased bool, err error) {
+	code := "input_failed"
+	var inputErr *InputError
+	if errors.As(err, &inputErr) {
+		code = inputErr.Code
+	}
+	select {
+	case c.send <- &Message{Type: MsgTypeInputRejected, Data: map[string]interface{}{
+		"kind": kind, "id": id, "text": text, "erased": erased, "code": code, "message": err.Error(),
+	}, Timestamp: time.Now()}:
+	default:
+		log.Printf("WebSocket client %s: buffer full, refusal of %s (%s) not delivered", c.ID[:8], kind, code)
+	}
+}
+
+// LineInput is a message that takes several writes to the terminal: a line and
+// its Enter, or an edit that erases before it types.
+type LineInput struct {
+	Kind       string // submit_line, type_line or complex_edit
+	Text       string
+	Backspaces int
+}
+
+// SetLineHandler sets what receives those messages, whole: the receiver must
+// give all of it to the same agent. When it returns an error the client is told.
+// erased reports what the failed message did to the prompt all the same: the
+// backspaces of an edit were applied, or a line was typed in part and the next
+// write clears the prompt.
+func (c *Client) SetLineHandler(handler func(LineInput) (erased bool, err error)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lineHandler = handler
+}
+
+// SetInputHandler sets what receives raw terminal input. When it returns an
+// error the client is told.
+func (c *Client) SetInputHandler(handler func(data []byte) error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.inputHandler = handler
@@ -128,6 +178,7 @@ func (c *Client) ReadPump(ctx context.Context) {
 		// Parse message
 		var msg struct {
 			Type    string          `json:"type"`
+			ID      string          `json:"id,omitempty"`
 			Channel string          `json:"channel,omitempty"`
 			Data    json.RawMessage `json:"data,omitempty"`
 		}
@@ -157,81 +208,35 @@ func (c *Client) ReadPump(ctx context.Context) {
 				if err := json.Unmarshal(msg.Data, &input); err == nil {
 					input = sanitizeTerminalClientInput(input)
 					if input != "" {
-						handler([]byte(input))
+						if err := handler([]byte(input)); err != nil {
+							c.rejectInput(msg.Type, msg.ID, input, false, err)
+						}
 					}
 				}
 			}
-		case "complex_edit":
-			// Backspaces to clear terminal input, then retype new text.
-			// Sends all backspaces as a single PTY write, waits for processing, then sends text.
+		case "complex_edit", "submit_line", "type_line":
 			c.mu.Lock()
-			handler := c.inputHandler
+			handler := c.lineHandler
 			c.mu.Unlock()
-			if handler != nil && msg.Data != nil {
+			if handler == nil || msg.Data == nil {
+				continue
+			}
+			line := LineInput{Kind: msg.Type}
+			if msg.Type == "complex_edit" {
 				var edit struct {
 					Backspaces int    `json:"backspaces"`
 					Text       string `json:"text"`
 				}
-				if err := json.Unmarshal(msg.Data, &edit); err == nil {
-					if edit.Backspaces > 0 {
-						// Send all backspaces as one write
-						bs := make([]byte, edit.Backspaces)
-						for i := range bs {
-							bs[i] = 0x7f
-						}
-						handler(bs)
-						// Wait proportional to count: base 30ms + 1ms per backspace (cap at 500ms)
-						wait := 30 + edit.Backspaces
-						if wait > 500 {
-							wait = 500
-						}
-						time.Sleep(time.Duration(wait) * time.Millisecond)
-					}
-					if len(edit.Text) > 0 {
-						if text := sanitizeTerminalClientInput(edit.Text); text != "" {
-							handler([]byte(text))
-						}
-					}
+				if err := json.Unmarshal(msg.Data, &edit); err != nil {
+					continue
 				}
+				line.Text, line.Backspaces = edit.Text, edit.Backspaces
+			} else if err := json.Unmarshal(msg.Data, &line.Text); err != nil {
+				continue
 			}
-		case "submit_line":
-			// Bulk write text to PTY, sleep, then write \r separately.
-			c.mu.Lock()
-			handler := c.inputHandler
-			c.mu.Unlock()
-			if handler != nil && msg.Data != nil {
-				var input string
-				if err := json.Unmarshal(msg.Data, &input); err == nil {
-					input = sanitizeTerminalClientInput(input)
-					if len(input) > 0 {
-						handler([]byte(input))
-						time.Sleep(150 * time.Millisecond)
-					}
-					handler([]byte("\r"))
-				}
-			}
-		case "type_line":
-			// Write text char-by-char (mimics typing to avoid readline paste
-			// detection), then write \r after a pause.
-			c.mu.Lock()
-			handler := c.inputHandler
-			c.mu.Unlock()
-			if handler != nil && msg.Data != nil {
-				var input string
-				if err := json.Unmarshal(msg.Data, &input); err == nil {
-					input = sanitizeTerminalClientInput(input)
-					if len(input) > 0 {
-						runes := []rune(input)
-						for i, r := range runes {
-							handler([]byte(string(r)))
-							if i < len(runes)-1 {
-								time.Sleep(1 * time.Millisecond)
-							}
-						}
-						time.Sleep(50 * time.Millisecond)
-					}
-					handler([]byte("\r"))
-				}
+			line.Text = sanitizeTerminalClientInput(line.Text)
+			if erased, err := handler(line); err != nil {
+				c.rejectInput(msg.Type, msg.ID, line.Text, erased, err)
 			}
 		case "codex_command":
 			c.mu.Lock()

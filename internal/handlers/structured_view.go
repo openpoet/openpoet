@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -92,9 +93,46 @@ func NewStructuredViewHandler(db *database.DB, hub *websocket.Hub, decryptFunc f
 	}
 }
 
-// GetSessionEvents returns parsed JSONL events for a session's structured view.
+// respondUnreadableEvents tells the view that the history exists but could not
+// be read; an empty list would read as "nothing was said yet".
+func respondUnreadableEvents(w http.ResponseWriter, sessionID string, err error) {
+	log.Printf("[StructuredView] Error reading events for session %s: %v", sessionID, err)
+	respondJSON(w, http.StatusOK, map[string]any{"events": []any{}, "reason": "read_failed"})
+}
+
+// GetSessionEvents returns parsed events for a session's structured view,
+// stitching prior frozen segments and harness_switch dividers for multi-segment
+// sessions.
 func (h *StructuredViewHandler) GetSessionEvents(w http.ResponseWriter, r *http.Request) {
 	sessionID := chi.URLParam(r, "id")
+
+	// Multi-segment sessions (and Codex/Antigravity sessions with segments)
+	// always read through the stitched reader so the UI sees the full timeline.
+	segs, segErr := h.db.ListSessionSegments(r.Context(), sessionID)
+	if segErr != nil {
+		respondUnreadableEvents(w, sessionID, segErr)
+		return
+	}
+	if len(segs) > 0 {
+		events, reason, err := h.readStitchedSessionTranscript(r.Context(), sessionID, false)
+		if reason != "" && len(events) == 0 {
+			respondJSON(w, http.StatusOK, map[string]any{
+				"events": []any{},
+				"reason": reason,
+			})
+			return
+		}
+		if err != nil {
+			respondUnreadableEvents(w, sessionID, err)
+			return
+		}
+		if events == nil {
+			events = []*jsonlview.SessionEvent{}
+		}
+		h.recordLatestEffectiveModel(r.Context(), sessionID, activeSegmentTailEvents(events))
+		respondJSON(w, http.StatusOK, events)
+		return
+	}
 
 	source, reason := h.resolveJSONLSource(r, sessionID)
 	if reason != "" {
@@ -115,8 +153,7 @@ func (h *StructuredViewHandler) GetSessionEvents(w http.ResponseWriter, r *http.
 	}
 
 	if err != nil {
-		log.Printf("[StructuredView] Error reading events for session %s: %v", sessionID, err)
-		respondJSON(w, http.StatusOK, []any{})
+		respondUnreadableEvents(w, sessionID, err)
 		return
 	}
 	if events == nil {
@@ -204,7 +241,14 @@ func (h *StructuredViewHandler) recordLatestEffectiveModel(ctx context.Context, 
 	}
 	for i := len(events) - 1; i >= 0; i-- {
 		event := events[i]
-		if event == nil || event.IsSidechain || event.Type != "assistant" || event.Message == nil || strings.TrimSpace(event.Message.Model) == "" {
+		if event == nil {
+			continue
+		}
+		if event.Type == "harness_switch" {
+			// Never cross backwards into a frozen segment from an earlier harness.
+			return
+		}
+		if event.IsSidechain || event.Type != "assistant" || event.Message == nil || strings.TrimSpace(event.Message.Model) == "" {
 			continue
 		}
 		if err := h.recordEffectiveModel(ctx, sessionID, event.Message.Model); err != nil {
@@ -212,6 +256,18 @@ func (h *StructuredViewHandler) recordLatestEffectiveModel(ctx context.Context, 
 		}
 		return
 	}
+}
+
+// activeSegmentTailEvents returns only the events strictly after the last
+// harness_switch boundary, so multi-segment timelines never attribute an old
+// segment's assistant model to the newly active segment.
+func activeSegmentTailEvents(events []*jsonlview.SessionEvent) []*jsonlview.SessionEvent {
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i] != nil && events[i].Type == "harness_switch" {
+			return events[i+1:]
+		}
+	}
+	return events
 }
 
 // StartWatching begins streaming new JSONL events for a session via WebSocket.
@@ -277,6 +333,16 @@ func (h *StructuredViewHandler) HandleSessionSourceChange(sessionID, providerSes
 				"replaying":           replaying,
 			},
 		})
+	}
+
+	// Item 13: for multi-segment sessions (/clear, /resume, or Claude->Claude),
+	// replaying only the active JSONL file from offset 0 would erase prior
+	// frozen segments and harness_switch dividers from the browser timeline.
+	// Ask connected clients to reload through the stitched GET /events route
+	// instead (which then re-attaches the live watcher at EOF).
+	if segs, segErr := h.db.ListSessionSegments(context.Background(), sessionID); segErr == nil && len(segs) > 0 {
+		broadcastReset(false)
+		return
 	}
 
 	if !wasWatching {
@@ -362,7 +428,13 @@ func (h *StructuredViewHandler) resolveJSONLSourceContext(ctx context.Context, s
 		}, ""
 	}
 
-	// Remote project
+	// Remote project. A lane session runs in its own directory, which keys the
+	// transcript there too.
+	if sess.WorkDir != "" && sess.WorkDir != project.Path {
+		lane := *project
+		lane.Path = sess.WorkDir
+		project = &lane
+	}
 	source := &jsonlSource{
 		isRemote:  true,
 		project:   project,
@@ -376,47 +448,11 @@ func (h *StructuredViewHandler) resolveJSONLSourceContext(ctx context.Context, s
 }
 
 // ReadSessionTranscript parses a session's complete transcript, locally or
-// over SFTP. reason is set (not_found, unsupported_backend) when the session
-// has no transcript to read; a transcript not written yet yields no events.
+// over SFTP, stitching all segments for multi-segment sessions. reason is set
+// (not_found, unsupported_backend) when the session has no transcript to read;
+// a transcript not written yet yields no events.
 func (h *StructuredViewHandler) ReadSessionTranscript(ctx context.Context, sessionID string) ([]*jsonlview.SessionEvent, string, error) {
-	source, reason := h.resolveJSONLSourceContext(ctx, sessionID)
-	if reason == "unsupported_backend" {
-		if sess, err := h.db.GetSession(ctx, sessionID); err == nil && (sess.Backend == "codex" || sess.Backend == "antigravity") {
-			return h.readCodexTranscript(ctx, sess)
-		}
-	}
-	if reason != "" {
-		return nil, reason, nil
-	}
-	if !source.isRemote {
-		events, err := jsonlview.ParseFile(source.localPath)
-		return events, "", err
-	}
-	if events, ok := h.cachedEndedTranscript(source.endedKey); ok {
-		return events, "", nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, remoteTranscriptTimeout)
-	defer cancel()
-	type read struct {
-		events []*jsonlview.SessionEvent
-		err    error
-	}
-	done := make(chan read, 1)
-	go func() {
-		events, err := h.readRemoteEvents(ctx, source)
-		done <- read{events, err}
-	}()
-	select {
-	case result := <-done:
-		if result.err == nil && result.events != nil {
-			h.cacheEndedTranscript(source.endedKey, result.events)
-		}
-		return result.events, "", result.err
-	case <-ctx.Done():
-		// The SSH dial cannot be interrupted; readRemoteEvents closes the
-		// connection as soon as it is made.
-		return nil, "", fmt.Errorf("reading the remote session transcript: %w", ctx.Err())
-	}
+	return h.readStitchedSessionTranscript(ctx, sessionID, true)
 }
 
 func (h *StructuredViewHandler) cachedEndedTranscript(key string) ([]*jsonlview.SessionEvent, bool) {
@@ -475,9 +511,12 @@ func (h *StructuredViewHandler) readRemoteEvents(ctx context.Context, source *js
 	}
 
 	file, err := sftpClient.Open(remotePath)
+	if errors.Is(err, os.ErrNotExist) {
+		log.Printf("[StructuredView] No transcript yet for session %s at %s", source.sessionID, remotePath)
+		return nil, nil
+	}
 	if err != nil {
-		log.Printf("[StructuredView] No transcript yet for session %s at %s: %v", source.sessionID, remotePath, err)
-		return nil, nil // File doesn't exist yet
+		return nil, fmt.Errorf("open remote transcript: %w", err)
 	}
 	defer file.Close()
 	info, err := file.Stat()

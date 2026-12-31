@@ -265,13 +265,13 @@ func TestRunSettledCopilotIdle(t *testing.T) {
 	h := newMilestoneHarness(t)
 	mode := func(event map[string]any) {
 		event["hook_event_name"] = "mode_changed"
-		h.hook.applyHookEvent(turnTestSession, "acp", event, 0)
+		h.hook.applyHookEvent(turnTestSession, "acp", event, 0, "")
 	}
 	mode(map[string]any{"mode": "idle"}) // startup
 	mode(map[string]any{"mode": "executing"})
-	h.hook.applyHookEvent(turnTestSession, "acp", map[string]any{"hook_event_name": "userPromptSubmitted"}, 0)
+	h.hook.applyHookEvent(turnTestSession, "acp", map[string]any{"hook_event_name": "userPromptSubmitted"}, 0, "")
 	mode(map[string]any{"mode": "idle", "turn_status": "interrupted"})
-	h.hook.applyHookEvent(turnTestSession, "acp", map[string]any{"hook_event_name": "sessionEnd"}, 0)
+	h.hook.applyHookEvent(turnTestSession, "acp", map[string]any{"hook_event_name": "sessionEnd"}, 0, "")
 	h.events.want(t, "settled interrupted agent mode_changed=idle")
 }
 

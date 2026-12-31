@@ -146,6 +146,10 @@ func (f *agyFake) handle(id json.RawMessage, method string, params json.RawMessa
 		f.reply(id, map[string]interface{}{"sessionId": "conv-1", "configOptions": f.options})
 		f.update(map[string]interface{}{"sessionUpdate": "available_commands_update", "availableCommands": []map[string]string{{"name": "review", "description": "Review the diff"}}})
 	case "session/resume":
+		if os.Getenv("AGY_FAKE_NO_CONVERSATION") == "1" {
+			f.fail(id, -32602, "conversation not found")
+			return
+		}
 		f.reply(id, map[string]interface{}{"configOptions": f.options})
 	case "session/set_config_option":
 		var p struct {

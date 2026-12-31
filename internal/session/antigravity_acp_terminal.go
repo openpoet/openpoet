@@ -311,7 +311,10 @@ func (r *AntigravityACPRunner) setPhase(phase, detail string) {
 }
 
 func (r *AntigravityACPRunner) publishState() {
-	if r.hub == nil || r.cfg == nil || r.cfg.SessionID == "" {
+	r.mu.Lock()
+	muted := r.staging || r.transcriptRetired
+	r.mu.Unlock()
+	if muted || r.hub == nil || r.cfg == nil || r.cfg.SessionID == "" {
 		return
 	}
 	r.hub.BroadcastToChannel("session:"+r.cfg.SessionID, &websocket.Message{
@@ -392,7 +395,10 @@ func (r *AntigravityACPRunner) appendTranscriptLocked(event codexTranscriptEvent
 }
 
 func (r *AntigravityACPRunner) publishTranscript(event codexTranscriptEvent) {
-	if r.hub == nil || r.cfg == nil || r.cfg.SessionID == "" {
+	r.mu.Lock()
+	staging := r.staging
+	r.mu.Unlock()
+	if staging || r.hub == nil || r.cfg == nil || r.cfg.SessionID == "" {
 		return
 	}
 	r.hub.BroadcastToChannel("session:"+r.cfg.SessionID, &websocket.Message{
@@ -402,7 +408,15 @@ func (r *AntigravityACPRunner) publishTranscript(event codexTranscriptEvent) {
 }
 
 func (r *AntigravityACPRunner) persistTranscriptEvent(event codexTranscriptEvent) {
-	if r.db == nil || r.cfg == nil || r.cfg.SessionID == "" || event.ID <= 0 {
+	r.mu.Lock()
+	if r.staging {
+		r.stagingEvents = append(r.stagingEvents, event)
+		r.mu.Unlock()
+		return
+	}
+	retired := r.transcriptRetired
+	r.mu.Unlock()
+	if retired || r.db == nil || r.cfg == nil || r.cfg.SessionID == "" || event.ID <= 0 {
 		return
 	}
 	err := r.db.InsertCodexTranscriptEvent(context.Background(), &database.CodexTranscriptEvent{
@@ -425,7 +439,15 @@ func (r *AntigravityACPRunner) loadPersistedTranscript(ctx context.Context) {
 	if r.db == nil || r.cfg == nil || r.cfg.SessionID == "" {
 		return
 	}
-	events, err := r.db.ListCodexTranscriptEvents(ctx, r.cfg.SessionID, 4000)
+	var (
+		events []database.CodexTranscriptEvent
+		err    error
+	)
+	if r.cfg.TranscriptAfterRowID > 0 {
+		events, err = r.db.ListCodexTranscriptEventsAfterRowID(ctx, r.cfg.SessionID, r.cfg.TranscriptAfterRowID, 4000)
+	} else {
+		events, err = r.db.ListCodexTranscriptEvents(ctx, r.cfg.SessionID, 4000)
+	}
 	if err != nil || len(events) == 0 {
 		if err != nil {
 			log.Printf("[antigravity] %s: load transcript: %v", r.sessionLabel(), err)

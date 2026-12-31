@@ -22,7 +22,8 @@ type LocalRunner struct {
 	cliArgs       []string
 	backend       BackendStrategy
 
-	mcpConfigPath string // 0600 MCP config file, removed when the process ends
+	mcpConfigPath    string // 0600 MCP config file, removed when the process ends
+	systemPromptPath string // 0600 --append-system-prompt-file, removed when the process ends
 
 	mu     sync.Mutex
 	cmd    *exec.Cmd
@@ -149,6 +150,10 @@ func (r *LocalRunner) Start(ctx context.Context) error {
 			_ = os.Remove(r.mcpConfigPath)
 			r.mcpConfigPath = ""
 		}
+		if r.systemPromptPath != "" {
+			_ = os.Remove(r.systemPromptPath)
+			r.systemPromptPath = ""
+		}
 		return fmt.Errorf("failed to start PTY: %w", err)
 	}
 	r.ptmx = ptmx
@@ -184,14 +189,19 @@ func (r *LocalRunner) readOutput() {
 	}
 }
 
-// removeMCPConfigFile deletes the session's MCP config file, if any.
+// removeMCPConfigFile deletes the session's temporary launch files, if any.
 func (r *LocalRunner) removeMCPConfigFile() {
 	r.mu.Lock()
 	configPath := r.mcpConfigPath
 	r.mcpConfigPath = ""
+	spPath := r.systemPromptPath
+	r.systemPromptPath = ""
 	r.mu.Unlock()
 	if configPath != "" {
 		_ = os.Remove(configPath)
+	}
+	if spPath != "" {
+		_ = os.Remove(spPath)
 	}
 }
 
@@ -237,6 +247,15 @@ func (r *LocalRunner) Stop() error {
 	}
 
 	return nil
+}
+
+// Kill ends the process without the grace period of Stop.
+func (r *LocalRunner) Kill() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cmd != nil && r.cmd.Process != nil {
+		sendKillSignal(r.cmd.Process)
+	}
 }
 
 func (r *LocalRunner) Write(data []byte) (int, error) {
@@ -306,6 +325,17 @@ func (r *LocalRunner) prepareLocalLaunch(platform string, args []string) ([]stri
 		} else {
 			args, r.mcpConfigPath = fileArgs, configPath
 		}
+		spArgs, spPath, sperr := writeLocalAppendSystemPromptFile(args)
+		if sperr != nil {
+			// Inline, the whole handed-over history would show up in the
+			// process listing, or not fit in argv at all.
+			if r.mcpConfigPath != "" {
+				_ = os.Remove(r.mcpConfigPath)
+				r.mcpConfigPath = ""
+			}
+			return nil, fmt.Errorf("prepare system prompt file: %w", sperr)
+		}
+		args, r.systemPromptPath = spArgs, spPath
 	}
 
 	return args, nil

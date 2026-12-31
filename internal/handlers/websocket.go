@@ -3,13 +3,17 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"openpoet/internal/application"
 	"openpoet/internal/notifications"
+	"openpoet/internal/session"
 	"openpoet/internal/websocket"
 )
 
@@ -31,7 +35,9 @@ func NewWebSocketHandler(hub *websocket.Hub, api *API, webpush *notifications.We
 func (h *WebSocketHandler) HandleSessionWS(w http.ResponseWriter, r *http.Request) {
 	sessionID := chi.URLParam(r, "id")
 
-	if !h.api.sessionMgr.IsSessionRunning(sessionID) {
+	// A forced switch leaves the session without a runner for a moment; a view
+	// that reconnects then must not give up on it.
+	if !h.api.sessionMgr.IsSessionRunning(sessionID) && !h.api.sessionMgr.IsSessionSwitching(sessionID) {
 		respondError(w, http.StatusConflict, "Session is not running")
 		return
 	}
@@ -47,11 +53,35 @@ func (h *WebSocketHandler) HandleSessionWS(w http.ResponseWriter, r *http.Reques
 	client.Subscribe("hooks:" + sessionID)
 
 	// Set up input handler to forward to session
-	client.SetInputHandler(func(data []byte) {
-		if err := h.api.sessionMgr.WriteToSession(sessionID, data); err != nil {
+	inputError := func(err error) error {
+		if errors.Is(err, session.ErrSessionSwitching) {
+			return &websocket.InputError{Code: "session_switching", Message: "The session is switching harnesses. Your text was not sent."}
+		}
+		if err != nil {
 			log.Printf("Failed to write to session: %v", err)
+			return &websocket.InputError{Code: "input_failed", Message: "The session did not receive your text."}
+		}
+		return nil
+	}
+	client.SetInputHandler(func(data []byte) error {
+		return inputError(h.api.sessionMgr.WriteToSession(sessionID, data))
+	})
+	// Each of these is one operation of the manager, so a harness switch never
+	// leaves the text with one agent and its Enter with the next.
+	client.SetLineHandler(func(line websocket.LineInput) (bool, error) {
+		switch {
+		case line.Kind == "complex_edit":
+			erased, err := h.api.sessionMgr.EditSessionLine(sessionID, line.Backspaces, line.Text)
+			return erased, inputError(err)
+		case line.Kind == "submit_line" && strings.TrimSpace(line.Text) != "":
+			cut, err := h.api.sessionMgr.SubmitLine(sessionID, line.Text, 150*time.Millisecond)
+			return cut, inputError(err)
+		default: // typed out; without text it is only Enter
+			cut, err := h.api.sessionMgr.TypeLine(sessionID, line.Text)
+			return cut, inputError(err)
 		}
 	})
+	h.api.sessionMgr.SendSwitchingState(sessionID, client.ID)
 
 	client.SetCodexCommandHandler(func(ctx context.Context, data json.RawMessage) (interface{}, error) {
 		return h.api.sessionMgr.HandleCodexCommand(ctx, sessionID, data)

@@ -53,14 +53,20 @@ func (b *ClaudeCodeBackend) BuildCLIArgs(cfg *SessionConfig) []string {
 		}
 		args = append(args, "--resume", resumeID)
 	} else {
-		args = append(args, "--session-id", cfg.SessionID)
+		freshID := strings.TrimSpace(cfg.ProviderSessionID)
+		if freshID == "" {
+			freshID = cfg.SessionID
+		}
+		args = append(args, "--session-id", freshID)
 	}
 
 	if cfg.MCPConfigJSON != "" {
 		args = append(args, "--mcp-config", cfg.MCPConfigJSON)
 	}
 
-	if cfg.AppendSystemPrompt != "" {
+	if cfg.AppendSystemPromptFile != "" {
+		args = append(args, "--append-system-prompt-file", cfg.AppendSystemPromptFile)
+	} else if cfg.AppendSystemPrompt != "" {
 		args = append(args, "--append-system-prompt", cfg.AppendSystemPrompt)
 	}
 

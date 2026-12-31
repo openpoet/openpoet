@@ -29,6 +29,7 @@ const GROUPS = {
   ],
   browser: [
     'tests/access-render-smoke.js',
+    'tests/harness-switch-smoke.js',
     'tests/structured-view-session-status-smoke.js',
     'tests/url-state-browser-smoke.js',
     'tests/voice-chunked-upload-smoke.js',

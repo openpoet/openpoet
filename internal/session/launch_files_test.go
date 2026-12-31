@@ -112,6 +112,7 @@ func TestBuildPOSIXLauncherScript(t *testing.T) {
 		"export A_VAR='plain'\n" +
 		"export B_VAR='it'\\''s'\n" +
 		"cd '/home/dev/project' || exit 1\n" +
+		remoteAgentRecord +
 		"exec claude '--mcp-config' '/home/dev/.openpoet/run/mcp-1.json' '--append-system-prompt' 'a b'\n"
 	if script != want {
 		t.Fatalf("script:\n%s\nwant:\n%s", script, want)

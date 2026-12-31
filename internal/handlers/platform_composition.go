@@ -53,8 +53,9 @@ const (
 	// decisions.create/update/cancel/next/open/snooze/answer/complement
 	// (mutations): +11 capabilities, +8 mutations, +3 reads.
 	// sessions.escalate_prompt (mutation): +1 capability, +1 mutation.
-	expectedPlatformCapabilities = 214
-	expectedPlatformMutations    = 143
+	// sessions.switch_harness (mutation): +1 capability, +1 mutation.
+	expectedPlatformCapabilities = 215
+	expectedPlatformMutations    = 144
 	expectedPlatformReads        = 71
 )
 
@@ -152,6 +153,11 @@ func (a *API) ConfigurePlatformServices(services PlatformServices) error {
 	sessionQuestions.SetInputRecorder(services.HookHandler)
 	sessionQuestions.SetEscalator(decisionPromptEscalator{api: a})
 	sessionService.SetTurnReconciliation(platformSessionEventReader{handler: services.StructuredView}, sessionQuestions)
+	sessionService.SetHarnessSwitchSupport(
+		services.SessionManager,
+		services.DB,
+		platformSessionSegmentTranscriptReader{handler: services.StructuredView},
+	)
 	execution := automation.ExecutionPlatformServices{
 		Sessions:           sessionService,
 		SessionQuestions:   sessionQuestions,

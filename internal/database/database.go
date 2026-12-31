@@ -454,6 +454,28 @@ func (d *DB) UpdateSessionProviderSessionID(ctx context.Context, id string, prov
 	return err
 }
 
+// A missing token is only compatible with a running legacy session.
+// Starting sessions mint a token before launching. EndSession revokes it.
+const liveHookLaunch = "(status = 'running' OR (status = 'starting' AND COALESCE(hook_token_hash, '') <> ''))"
+
+func (d *DB) LiveHookTokenHash(ctx context.Context, id string) (string, error) {
+	var hash string
+	err := d.GetContext(ctx, &hash, `SELECT COALESCE(hook_token_hash, '') FROM sessions WHERE id=? AND `+liveHookLaunch, id)
+	return hash, err
+}
+
+// UpdateLaunchProviderSessionID applies a report only to the launch whose
+// hook token was authenticated. A switch rotates that token in its transaction.
+func (d *DB) UpdateLaunchProviderSessionID(ctx context.Context, id, providerID, hookHash string) (bool, error) {
+	result, err := d.ExecContext(ctx, `UPDATE sessions SET provider_session_id=?
+		WHERE id=? AND COALESCE(hook_token_hash, '')=? AND `+liveHookLaunch, providerID, id, hookHash)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
 func (d *DB) GetSession(ctx context.Context, id string) (*Session, error) {
 	var s Session
 	err := d.GetContext(ctx, &s, "SELECT * FROM sessions WHERE id = ?", id)

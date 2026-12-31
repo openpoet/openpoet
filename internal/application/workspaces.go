@@ -486,7 +486,15 @@ func (s *WorkspaceService) Remove(ctx context.Context, command RemoveWorkspaceCo
 	if ws.Status == "removed" {
 		return ws, nil
 	}
-	if ws.LeasedBySessionID.Valid && ws.LeasedBySessionID.String != "" {
+	// A lane held for an agent whose exit was never confirmed has no session to
+	// stop: this explicit, approved removal is how a person settles it.
+	heldFor := database.UnconfirmedLeaseSession(ws.LeasedBySessionID.String)
+	if heldFor != "" {
+		if holder, err := s.db.GetSession(ctx, heldFor); err == nil && (holder.Status == "running" || holder.Status == "starting") {
+			heldFor = ""
+		}
+	}
+	if heldFor == "" && ws.LeasedBySessionID.Valid && ws.LeasedBySessionID.String != "" {
 		return nil, conflictError("workspace_leased", "Workspace is leased by a running session; stop it first")
 	}
 	project, err := s.db.GetProject(ctx, ws.ProjectID)

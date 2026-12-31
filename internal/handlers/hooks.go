@@ -108,6 +108,10 @@ type HookHandler struct {
 	// Claude turn so mid-session /model changes are reflected in session metadata.
 	OnReconcileEffectiveModel func(sessionID string)
 
+	// OnHandoffDelivered is called when a session accepts a user prompt
+	// (UserPromptSubmit), marking any pending harness-switch handoff delivered.
+	OnHandoffDelivered func(sessionID string)
+
 	// OnToolEvent taps the hook firehose for the conflict radar: fired for
 	// PreToolUse/PostToolUse/PostToolUseFailure (tool_input intact) and Stop.
 	// Implementations must only enqueue — this runs on the hook response path.
@@ -288,7 +292,7 @@ func hookBackendDisplayName(backend string) string {
 // trackClaudeProviderSessionID keeps the OpenPoet session attached to the
 // transcript Claude Code is actually writing. The two ids diverge when a user
 // starts a fresh terminal and selects an older conversation with /resume.
-func (h *HookHandler) trackClaudeProviderSessionID(openPoetSessionID string, hookEvent map[string]interface{}, backend string) {
+func (h *HookHandler) trackClaudeProviderSessionID(openPoetSessionID string, hookEvent map[string]interface{}, backend, hookHash string) {
 	if h.sessionMgr == nil {
 		return
 	}
@@ -302,7 +306,7 @@ func (h *HookHandler) trackClaudeProviderSessionID(openPoetSessionID string, hoo
 	if providerSessionID == "" {
 		return
 	}
-	h.sessionMgr.PersistProviderSessionID(context.Background(), openPoetSessionID, providerSessionID, "Claude")
+	h.sessionMgr.PersistHookProviderSessionID(context.Background(), openPoetSessionID, providerSessionID, "Claude", hookHash)
 }
 
 // setSessionMode updates the mode and broadcasts if changed. Must NOT hold h.mu.
@@ -496,7 +500,8 @@ func (h *HookHandler) HandlePermission(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "Missing X-Session-ID header")
 		return
 	}
-	if !h.hookTokenAllowed(r.Context(), sessionID, r.Header.Get("X-Hook-Token")) {
+	hookHash, allowed := h.authenticateHook(r.Context(), sessionID, r.Header.Get("X-Hook-Token"))
+	if !allowed {
 		respondError(w, http.StatusUnauthorized, "invalid or missing hook token")
 		return
 	}
@@ -509,6 +514,10 @@ func (h *HookHandler) HandlePermission(w http.ResponseWriter, r *http.Request) {
 	// Parse the hook event JSON. Windows claude.exe pipes hook input using the
 	// host's ANSI codepage; normalize to UTF-8 so JSON strings round-trip cleanly.
 	rawBody, _ := io.ReadAll(r.Body)
+	if !h.currentHookLaunch(r.Context(), sessionID, hookHash) {
+		respondError(w, http.StatusUnauthorized, "hook launch changed")
+		return
+	}
 	var hookEvent map[string]interface{}
 	if err := json.Unmarshal(normalizeUTF8Body(rawBody), &hookEvent); err != nil {
 		respondError(w, http.StatusBadRequest, "Invalid JSON")
@@ -517,7 +526,7 @@ func (h *HookHandler) HandlePermission(w http.ResponseWriter, r *http.Request) {
 	if backend != "" {
 		hookEvent["backend"] = backend
 	}
-	h.trackClaudeProviderSessionID(sessionID, hookEvent, backend)
+	h.trackClaudeProviderSessionID(sessionID, hookEvent, backend, hookHash)
 	h.recordPermissionMode(sessionID, hookEvent)
 	h.noteHookEvent(sessionID, "PermissionRequest", hookEvent)
 
@@ -770,6 +779,17 @@ func (h *HookHandler) HandlePermission(w http.ResponseWriter, r *http.Request) {
 		if isExitPlan && resp.Behavior == "allow" && resp.Message != "" {
 			decision.Behavior = "allow"
 			planChoice := resp.Message
+			// The steps below take seconds: they go only to the agent whose plan
+			// was approved, never to one that replaced it meanwhile.
+			typeStep := func(string) {}
+			if h.sessionMgr != nil {
+				write := h.sessionMgr.PinInput(sessionID)
+				typeStep = func(keys string) {
+					if err := write([]byte(keys)); err != nil {
+						log.Printf("[hooks] Plan approval step for session %s not sent: %v", sessionID, err)
+					}
+				}
+			}
 			// Option 3 (manual): just approve, nothing else (default behavior).
 			// Option 2 (auto-accept): approve, wait, Shift+Tab.
 			// Option 1 (clear context + auto-accept): approve, dismiss dialog,
@@ -786,7 +806,7 @@ func (h *HookHandler) HandlePermission(w http.ResponseWriter, r *http.Request) {
 					log.Printf("[hooks] Option 1: no plan content in hook event, falling back to option 2 (Shift+Tab only)")
 					go func() {
 						time.Sleep(3 * time.Second)
-						h.sessionMgr.WriteToSession(sessionID, []byte("\x1b[Z"))
+						typeStep("\x1b[Z")
 					}()
 				} else {
 					go func() {
@@ -797,32 +817,32 @@ func (h *HookHandler) HandlePermission(w http.ResponseWriter, r *http.Request) {
 						time.Sleep(5 * time.Second)
 
 						// Escape to interrupt Claude if generating
-						h.sessionMgr.WriteToSession(sessionID, []byte("\x1b"))
+						typeStep("\x1b")
 						time.Sleep(1 * time.Second)
 
 						// /clear command
-						h.sessionMgr.WriteToSession(sessionID, []byte("/clear"))
+						typeStep("/clear")
 						time.Sleep(50 * time.Millisecond)
-						h.sessionMgr.WriteToSession(sessionID, []byte("\r"))
+						typeStep("\r")
 						time.Sleep(3 * time.Second)
 
 						// Paste plan content (bracketed paste preserves newlines)
 						paste := "\x1b[200~" + planContent + "\x1b[201~"
-						h.sessionMgr.WriteToSession(sessionID, []byte(paste))
+						typeStep(paste)
 						time.Sleep(1 * time.Second)
 						// Submit with Enter (separate write, like voice auto-submit)
-						h.sessionMgr.WriteToSession(sessionID, []byte("\r"))
+						typeStep("\r")
 						time.Sleep(3 * time.Second)
 
 						// Shift+Tab for auto-accept mode
-						h.sessionMgr.WriteToSession(sessionID, []byte("\x1b[Z"))
+						typeStep("\x1b[Z")
 						log.Printf("[hooks] Option 1 complete: cleared context, sent plan, auto-accept for session %s", sessionID)
 					}()
 				}
 			} else if h.sessionMgr != nil && planChoice == "2" {
 				go func() {
 					time.Sleep(3 * time.Second)
-					h.sessionMgr.WriteToSession(sessionID, []byte("\x1b[Z"))
+					typeStep("\x1b[Z")
 					log.Printf("[hooks] Sent Shift+Tab for plan option 2 to session %s", sessionID)
 				}()
 			}
@@ -1278,23 +1298,33 @@ func (h *HookHandler) HandlePermissionRespond(w http.ResponseWriter, r *http.Req
 	respondJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// hookTokenAllowed verifies the X-Hook-Token against the session's stored hook
+// authenticateHook verifies the X-Hook-Token against the session's stored hook
 // token hash. Enforcement is keyed on token presence: a session with no stored
 // hash (legacy/pre-Phase-0) fails open so running sessions never go dark; an
 // unknown session id is rejected. This closes the spoofable-X-Session-ID hole
 // without a bespoke auth path.
-func (h *HookHandler) hookTokenAllowed(ctx context.Context, sessionID, token string) bool {
+func (h *HookHandler) authenticateHook(ctx context.Context, sessionID, token string) (string, bool) {
 	if h.sessionMgr == nil {
-		return true // no session store wired (isolated handler tests)
+		return "", true // no session store wired (isolated handler tests)
 	}
-	_, hookHash, err := h.sessionMgr.SessionTokenHashes(ctx, sessionID)
+	hookHash, err := h.sessionMgr.LiveHookTokenHash(ctx, sessionID)
 	if err != nil {
-		return false // unknown session id — reject spoofed identities
+		return "", false // unknown session id — reject spoofed identities
 	}
 	if hookHash == "" {
-		return true // legacy session without a minted token: fail open
+		return "", true // legacy session without a minted token: fail open
 	}
-	return sessiontoken.EqualHash(token, hookHash)
+	return hookHash, sessiontoken.EqualHash(token, hookHash)
+}
+
+// A slow request body may span a launch change. Reject the old event before
+// applying any of its effects. Provider ID writes also check in the UPDATE.
+func (h *HookHandler) currentHookLaunch(ctx context.Context, sessionID, authenticated string) bool {
+	if h.sessionMgr == nil {
+		return true
+	}
+	current, err := h.sessionMgr.LiveHookTokenHash(ctx, sessionID)
+	return err == nil && current == authenticated
 }
 
 // HandlePreToolUseGate handles POST /api/hooks/pretooluse — the SYNCHRONOUS
@@ -1311,7 +1341,7 @@ func (h *HookHandler) HandlePreToolUseGate(w http.ResponseWriter, r *http.Reques
 		respondError(w, http.StatusBadRequest, "Missing X-Session-ID header")
 		return
 	}
-	if !h.hookTokenAllowed(r.Context(), sessionID, r.Header.Get("X-Hook-Token")) {
+	if _, allowed := h.authenticateHook(r.Context(), sessionID, r.Header.Get("X-Hook-Token")); !allowed {
 		respondError(w, http.StatusUnauthorized, "invalid or missing hook token")
 		return
 	}
@@ -1367,12 +1397,17 @@ func (h *HookHandler) HandleEvent(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "Missing X-Session-ID header")
 		return
 	}
-	if !h.hookTokenAllowed(r.Context(), sessionID, r.Header.Get("X-Hook-Token")) {
+	hookHash, allowed := h.authenticateHook(r.Context(), sessionID, r.Header.Get("X-Hook-Token"))
+	if !allowed {
 		respondError(w, http.StatusUnauthorized, "invalid or missing hook token")
 		return
 	}
 
 	rawBody, _ := io.ReadAll(r.Body)
+	if !h.currentHookLaunch(r.Context(), sessionID, hookHash) {
+		respondError(w, http.StatusUnauthorized, "hook launch changed")
+		return
+	}
 	var hookEvent map[string]interface{}
 	if err := json.Unmarshal(normalizeUTF8Body(rawBody), &hookEvent); err != nil {
 		respondError(w, http.StatusBadRequest, "Invalid JSON")
@@ -1387,18 +1422,18 @@ func (h *HookHandler) HandleEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	emittedAt := hookEventEmittedAt(r)
-	h.applyHookEvent(sessionID, r.Header.Get("X-Backend"), hookEvent, emittedAt)
+	h.applyHookEvent(sessionID, r.Header.Get("X-Backend"), hookEvent, emittedAt, hookHash)
 	w.WriteHeader(http.StatusOK)
 }
 
 // applyHookEvent applies one hook event in the Claude Code shape: it is the
 // body of HandleEvent, shared with callers that translate another shape
 // first.
-func (h *HookHandler) applyHookEvent(sessionID, backend string, hookEvent map[string]interface{}, emittedAt int64) {
+func (h *HookHandler) applyHookEvent(sessionID, backend string, hookEvent map[string]interface{}, emittedAt int64, hookHash string) {
 	if backend != "" {
 		hookEvent["backend"] = backend
 	}
-	h.trackClaudeProviderSessionID(sessionID, hookEvent, backend)
+	h.trackClaudeProviderSessionID(sessionID, hookEvent, backend, hookHash)
 
 	eventName, _ := hookEvent["hook_event_name"].(string)
 	if eventName == "SessionStart" && h.sessionMgr != nil {
@@ -1455,6 +1490,9 @@ func (h *HookHandler) applyHookEvent(sessionID, backend string, hookEvent map[st
 		msgType = websocket.MsgTypeHookStop
 	case "UserPromptSubmit":
 		msgType = websocket.MsgTypeHookNotify
+		if h.OnHandoffDelivered != nil {
+			h.OnHandoffDelivered(sessionID)
+		}
 	default:
 		msgType = websocket.MsgTypeHookNotify
 	}
@@ -1510,7 +1548,7 @@ func (h *HookHandler) applyHookEvent(sessionID, backend string, hookEvent map[st
 	case "opencode_session_info":
 		if h.sessionMgr != nil {
 			if providerID, ok := hookEvent["provider_session_id"].(string); ok && strings.TrimSpace(providerID) != "" {
-				h.sessionMgr.PersistProviderSessionID(context.Background(), sessionID, providerID, "OpenCode")
+				h.sessionMgr.PersistHookProviderSessionID(context.Background(), sessionID, providerID, "OpenCode", hookHash)
 			}
 		}
 	case "opencode_plan_updated":
