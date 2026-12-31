@@ -191,6 +191,9 @@ type runningSession struct {
 	// (WS client, hook automation, platform send_input) never interleave bytes
 	// mid-line. Only the input path takes it; runner internals are untouched.
 	inputMu sync.Mutex
+	// staleLine (under inputMu): characters of a line that was cut before its
+	// Enter. The next write clears them from the agent's prompt first.
+	staleLine int
 }
 
 func NewManager(db *database.DB, hub *websocket.Hub, serverAddr string) *Manager {
@@ -1100,27 +1103,6 @@ func (m *Manager) StopSession(ctx context.Context, sessionID string) error {
 // gracefulExitWait is how long the agent gets to act on /exit.
 const gracefulExitWait = 3100 * time.Millisecond
 
-func (m *Manager) WriteToSession(sessionID string, data []byte) error {
-	m.mu.RLock()
-	if m.switchingSessions[sessionID] {
-		m.mu.RUnlock()
-		return ErrSessionSwitching
-	}
-	rs, ok := m.sessions[sessionID]
-	m.mu.RUnlock()
-
-	if !ok {
-		return fmt.Errorf("session not found: %s", sessionID)
-	}
-
-	rs.inputMu.Lock()
-	defer rs.inputMu.Unlock()
-	if m.isSessionSwitching(sessionID) {
-		return ErrSessionSwitching
-	}
-	return m.writeToRunnerLocked(sessionID, rs, data)
-}
-
 // mintSessionCredentials generates the per-session opst1_ bearer and opht1_
 // hook token, persists only their SHA-256 digests, and stores the plaintext on
 // cfg for injection into the backend. Best-effort: on failure the session runs
@@ -1209,47 +1191,6 @@ func submitLinePayload(rs *runningSession, text string) []byte {
 	// A closing marker inside the text would end the paste early.
 	text = strings.NewReplacer(bracketedPasteStart, "", bracketedPasteEnd, "").Replace(text)
 	return []byte(bracketedPasteStart + text + bracketedPasteEnd)
-}
-
-// SubmitLineToSession sends a full prompt line as separate text and Enter writes.
-// Some terminal TUIs need time to ingest pasted input before Enter arrives.
-// Long or multi-line text goes as one bracketed paste (see bracketedPasteMinBytes).
-func (m *Manager) SubmitLineToSession(sessionID string, text string, textToEnterDelay time.Duration) error {
-	if strings.TrimSpace(text) == "" {
-		return nil
-	}
-	m.mu.RLock()
-	if m.switchingSessions[sessionID] {
-		m.mu.RUnlock()
-		return ErrSessionSwitching
-	}
-	rs, ok := m.sessions[sessionID]
-	m.mu.RUnlock()
-	if !ok {
-		return fmt.Errorf("session not found: %s", sessionID)
-	}
-	// Hold the input lock across BOTH writes so no other writer can slip bytes
-	// into the text→Enter window (the time.Sleep below is exactly that gap).
-	rs.inputMu.Lock()
-	defer rs.inputMu.Unlock()
-	if m.isSessionSwitching(sessionID) {
-		return ErrSessionSwitching
-	}
-	if err := m.writeToRunnerLocked(sessionID, rs, submitLinePayload(rs, text)); err != nil {
-		return err
-	}
-	if textToEnterDelay > 0 {
-		time.Sleep(textToEnterDelay)
-	}
-	// A switch that began after the text was typed is replacing this runner:
-	// Enter here would report a line nobody will answer as delivered.
-	m.mu.RLock()
-	replaced := m.switchingSessions[sessionID] || m.sessions[sessionID] != rs
-	m.mu.RUnlock()
-	if replaced {
-		return ErrSessionSwitching
-	}
-	return m.writeToRunnerLocked(sessionID, rs, []byte("\r"))
 }
 
 // SetSessionModel changes the model used by future turns of an active session.

@@ -774,6 +774,17 @@ func (h *HookHandler) HandlePermission(w http.ResponseWriter, r *http.Request) {
 		if isExitPlan && resp.Behavior == "allow" && resp.Message != "" {
 			decision.Behavior = "allow"
 			planChoice := resp.Message
+			// The steps below take seconds: they go only to the agent whose plan
+			// was approved, never to one that replaced it meanwhile.
+			typeStep := func(string) {}
+			if h.sessionMgr != nil {
+				write := h.sessionMgr.PinInput(sessionID)
+				typeStep = func(keys string) {
+					if err := write([]byte(keys)); err != nil {
+						log.Printf("[hooks] Plan approval step for session %s not sent: %v", sessionID, err)
+					}
+				}
+			}
 			// Option 3 (manual): just approve, nothing else (default behavior).
 			// Option 2 (auto-accept): approve, wait, Shift+Tab.
 			// Option 1 (clear context + auto-accept): approve, dismiss dialog,
@@ -790,7 +801,7 @@ func (h *HookHandler) HandlePermission(w http.ResponseWriter, r *http.Request) {
 					log.Printf("[hooks] Option 1: no plan content in hook event, falling back to option 2 (Shift+Tab only)")
 					go func() {
 						time.Sleep(3 * time.Second)
-						h.sessionMgr.WriteToSession(sessionID, []byte("\x1b[Z"))
+						typeStep("\x1b[Z")
 					}()
 				} else {
 					go func() {
@@ -801,32 +812,32 @@ func (h *HookHandler) HandlePermission(w http.ResponseWriter, r *http.Request) {
 						time.Sleep(5 * time.Second)
 
 						// Escape to interrupt Claude if generating
-						h.sessionMgr.WriteToSession(sessionID, []byte("\x1b"))
+						typeStep("\x1b")
 						time.Sleep(1 * time.Second)
 
 						// /clear command
-						h.sessionMgr.WriteToSession(sessionID, []byte("/clear"))
+						typeStep("/clear")
 						time.Sleep(50 * time.Millisecond)
-						h.sessionMgr.WriteToSession(sessionID, []byte("\r"))
+						typeStep("\r")
 						time.Sleep(3 * time.Second)
 
 						// Paste plan content (bracketed paste preserves newlines)
 						paste := "\x1b[200~" + planContent + "\x1b[201~"
-						h.sessionMgr.WriteToSession(sessionID, []byte(paste))
+						typeStep(paste)
 						time.Sleep(1 * time.Second)
 						// Submit with Enter (separate write, like voice auto-submit)
-						h.sessionMgr.WriteToSession(sessionID, []byte("\r"))
+						typeStep("\r")
 						time.Sleep(3 * time.Second)
 
 						// Shift+Tab for auto-accept mode
-						h.sessionMgr.WriteToSession(sessionID, []byte("\x1b[Z"))
+						typeStep("\x1b[Z")
 						log.Printf("[hooks] Option 1 complete: cleared context, sent plan, auto-accept for session %s", sessionID)
 					}()
 				}
 			} else if h.sessionMgr != nil && planChoice == "2" {
 				go func() {
 					time.Sleep(3 * time.Second)
-					h.sessionMgr.WriteToSession(sessionID, []byte("\x1b[Z"))
+					typeStep("\x1b[Z")
 					log.Printf("[hooks] Sent Shift+Tab for plan option 2 to session %s", sessionID)
 				}()
 			}

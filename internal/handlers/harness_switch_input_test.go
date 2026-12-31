@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,5 +78,43 @@ func TestDecisionAnswerWaitsForTheSwitch(t *testing.T) {
 	err := (&decisionEffects{sessions: input}).typeIntoSession(context.Background(), application.SendSessionInputCommand{SessionID: "s"})
 	if application.ErrorCode(err) != "session_switching" {
 		t.Fatalf("a switch that never ends must be reported, got %v", err)
+	}
+}
+
+// A message takes several writes and pauses. If another agent takes the session
+// in the middle, the rest of the message goes to nobody.
+func TestTerminalMessageIsNeverSplitBetweenTwoAgents(t *testing.T) {
+	long := strings.Repeat("a long line typed by hand ", 12)
+	for kind, data := range map[string]any{
+		"submit_line":  "one line",
+		"type_line":    long,
+		"complex_edit": map[string]any{"backspaces": 400, "text": "new text"},
+	} {
+		t.Run(kind, func(t *testing.T) {
+			f := newSwitchFixture(t)
+			f.goLive(t)
+			send, next := f.dial(t)
+			send(kind, data)
+			for deadline := time.Now().Add(10 * time.Second); f.runner.text() == ""; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the message never reached the agent")
+				}
+			}
+			release := f.mgr.BeginSessionSwitch(f.sess.ID)
+			replacement := &recordingRunner{done: make(chan struct{})}
+			t.Cleanup(func() { _ = replacement.Stop() })
+			f.mgr.RegisterRunningRunnerForTest(f.sess, replacement)
+			release()
+			if msg := next("input_rejected"); msg.Data["kind"] != kind || msg.Data["erased"] != true {
+				t.Fatalf("rejection = %v", msg.Data)
+			}
+			time.Sleep(200 * time.Millisecond)
+			if got := replacement.text(); got != "" {
+				t.Fatalf("the next agent received %q", got)
+			}
+			if got := f.runner.text(); strings.Contains(got, "\r") || strings.Contains(got, "new text") {
+				t.Fatalf("the old agent received the end of the message: %q", got)
+			}
+		})
 	}
 }

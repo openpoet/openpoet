@@ -10,9 +10,9 @@ import (
 // stop it from seeing anything else the client sends.
 func TestRejectInputNeverBlocksTheReader(t *testing.T) {
 	c := NewClient(NewHub(), nil)
-	c.rejectInput("submit_line", "hello", &InputError{Code: "session_switching", Message: "wait"})
+	c.rejectInput("complex_edit", "op-7", "hello", true, &InputError{Code: "session_switching", Message: "wait"})
 	msg := <-c.send
-	if data := msg.Data.(map[string]string); msg.Type != MsgTypeInputRejected || data["text"] != "hello" || data["code"] != "session_switching" {
+	if data := msg.Data.(map[string]interface{}); msg.Type != MsgTypeInputRejected || data["text"] != "hello" || data["id"] != "op-7" || data["erased"] != true || data["code"] != "session_switching" {
 		t.Fatalf("rejection = %+v", msg)
 	}
 
@@ -21,7 +21,7 @@ func TestRejectInputNeverBlocksTheReader(t *testing.T) {
 	}
 	returned := make(chan struct{})
 	go func() {
-		c.rejectInput("input", "x", errors.New("refused"))
+		c.rejectInput("input", "", "x", false, errors.New("refused"))
 		close(returned)
 	}()
 	select {

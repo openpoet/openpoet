@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -51,8 +53,7 @@ func (h *WebSocketHandler) HandleSessionWS(w http.ResponseWriter, r *http.Reques
 	client.Subscribe("hooks:" + sessionID)
 
 	// Set up input handler to forward to session
-	client.SetInputHandler(func(data []byte) error {
-		err := h.api.sessionMgr.WriteToSession(sessionID, data)
+	inputError := func(err error) error {
 		if errors.Is(err, session.ErrSessionSwitching) {
 			return &websocket.InputError{Code: "session_switching", Message: "The session is switching harnesses. Your text was not sent."}
 		}
@@ -61,6 +62,24 @@ func (h *WebSocketHandler) HandleSessionWS(w http.ResponseWriter, r *http.Reques
 			return &websocket.InputError{Code: "input_failed", Message: "The session did not receive your text."}
 		}
 		return nil
+	}
+	client.SetInputHandler(func(data []byte) error {
+		return inputError(h.api.sessionMgr.WriteToSession(sessionID, data))
+	})
+	// Each of these is one operation of the manager, so a harness switch never
+	// leaves the text with one agent and its Enter with the next.
+	client.SetLineHandler(func(line websocket.LineInput) (bool, error) {
+		switch {
+		case line.Kind == "complex_edit":
+			erased, err := h.api.sessionMgr.EditSessionLine(sessionID, line.Backspaces, line.Text)
+			return erased, inputError(err)
+		case line.Kind == "submit_line" && strings.TrimSpace(line.Text) != "":
+			cut, err := h.api.sessionMgr.SubmitLine(sessionID, line.Text, 150*time.Millisecond)
+			return cut, inputError(err)
+		default: // typed out; without text it is only Enter
+			cut, err := h.api.sessionMgr.TypeLine(sessionID, line.Text)
+			return cut, inputError(err)
+		}
 	})
 	h.api.sessionMgr.SendSwitchingState(sessionID, client.ID)
 

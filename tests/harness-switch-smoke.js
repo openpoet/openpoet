@@ -329,8 +329,63 @@ async function main() {
       bar.value = '';
       tm.handleInputRejected(sid, { kind: 'submit_line', text: 'rejected line', message: 'not sent' });
       out.barAfterRejectedLine = bar.value;
+
+      // Refused in part, with the same agent still there afterwards: the bar
+      // comes back knowing what the agent has, and sending again completes it.
+      const refuse = (msg, extra) => tm.handleInputRejected(sid, {
+        id: msg.id, kind: msg.type, text: msg.type === 'complex_edit' ? msg.data.text : msg.data, message: 'not sent', ...extra,
+      });
+      const reset = () => { bar.value = ''; bar._lastSyncedValue = ''; tm._knownInput.set(sid, ''); sent.length = 0; };
+      const again = () => {
+        const state = { bar: bar.value, synced: bar._lastSyncedValue };
+        app.sendMobileTerminalInput();
+        return { ...state, sent: take() };
+      };
+      out.partial = {};
+
+      reset();
+      await type('first');
+      await type('first second');
+      app.sendMobileTerminalInput();
+      let msgs = sent.splice(0);
+      refuse(msgs[1]); refuse(msgs[2]);
+      out.partial.textAndEnter = again();
+
+      reset();
+      await type('first');
+      await type('first second');
+      app.sendMobileTerminalInput();
+      msgs = sent.splice(0);
+      refuse(msgs[1]); // its Enter went in: the agent has an empty prompt
+      out.partial.onlyText = again();
+
+      reset();
+      await type('first');
+      app.sendMobileTerminalInput();
+      msgs = sent.splice(0);
+      refuse(msgs[1]);
+      out.partial.onlyEnter = again();
+
+      reset();
+      await type('abcd');
+      await type('abXY'); // an edit: two characters erased, two typed
+      app.sendMobileTerminalInput();
+      msgs = sent.splice(0);
+      refuse(msgs[1], { erased: true }); refuse(msgs[2]);
+      out.partial.editCutAfterErasing = again();
+
+      // Not sent with Enter yet: the bar was never cleared and just resyncs.
+      reset();
+      await type('one');
+      await type('one two');
+      msgs = sent.splice(0);
+      refuse(msgs[1]);
+      await type('one two three');
+      out.partial.stillTyping = take();
+
       bar.value = '';
       bar._lastSyncedValue = '';
+      tm._lastMobileSubmit = null;
       window.__takeInput = take;
       return out;
     });
@@ -458,6 +513,13 @@ async function main() {
     assert.equal(inputChecks.barAfterSend, '');
     assert.equal(inputChecks.barAfterRejectedEnter, 'late text');
     assert.equal(inputChecks.barAfterRejectedLine, 'rejected line');
+    assert.deepEqual(inputChecks.partial, {
+      textAndEnter: { bar: 'first second', synced: 'first', sent: ['complex_edit:5/', 'submit_line:first second'] },
+      onlyText: { bar: 'first second', synced: '', sent: ['submit_line:first second'] },
+      onlyEnter: { bar: 'first', synced: 'first', sent: ['input:\r'] },
+      editCutAfterErasing: { bar: 'abXY', synced: 'ab', sent: ['complex_edit:2/', 'submit_line:abXY'] },
+      stillTyping: ['input: two three'],
+    });
     assert.equal(svChecks.svSent, false);
     assert.deepEqual(svChecks.svDuring, { sent: [], text: 'structured text' });
     assert.equal(svChecks.svSentAfter, true);
