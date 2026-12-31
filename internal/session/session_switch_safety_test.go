@@ -560,3 +560,25 @@ func TestAgyACPNewConversationAfterFailedResumeGetsHandoff(t *testing.T) {
 		t.Fatalf("the new conversation starts without the history: %s", raw)
 	}
 }
+
+// The new agent may not have reported its conversation yet; the row then has
+// nothing but the harness to tell that the old one was replaced.
+func TestReopenWithStaleRowIsRefusedBeforeTheNewConversationIsKnown(t *testing.T) {
+	mgr, db, proj, sess := openSwitchTestManager(t)
+	ctx := context.Background()
+	stale, _ := db.GetSession(ctx, sess.ID)
+	stageRunner(mgr, newFakeSwitchRunner("", true))
+	if _, err := mgr.SwitchSessionHarness(ctx, switchRequest(sess, proj, "codex")); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.StopSession(ctx, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	if row, _ := db.GetSession(ctx, sess.ID); row.Backend != "codex" || row.ProviderSessionID != "" {
+		t.Fatalf("setup: backend %q, conversation %q", row.Backend, row.ProviderSessionID)
+	}
+	configs := captureReopen(mgr)
+	if err := mgr.ReopenSession(ctx, stale, proj, map[string]string{}, nil); !errors.Is(err, ErrSessionChanged) || len(*configs) != 0 {
+		t.Fatalf("stale reopen = %v, agents started = %d", err, len(*configs))
+	}
+}
