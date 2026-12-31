@@ -199,15 +199,19 @@ func (m *fakeSwitchMgr) SwitchSessionHarness(_ context.Context, req runtime.Swit
 }
 
 type fakeSwitchTranscriptReader struct {
-	full    []*jsonlview.SessionEvent
-	current []*jsonlview.SessionEvent
+	full          []*jsonlview.SessionEvent
+	fullReason    string
+	fullErr       error
+	current       []*jsonlview.SessionEvent
+	currentReason string
+	currentErr    error
 }
 
 func (f *fakeSwitchTranscriptReader) SessionTranscript(_ context.Context, _ string) ([]*jsonlview.SessionEvent, string, error) {
-	return f.full, "", nil
+	return f.full, f.fullReason, f.fullErr
 }
 func (f *fakeSwitchTranscriptReader) CurrentSegmentTranscript(_ context.Context, _ string) ([]*jsonlview.SessionEvent, string, error) {
-	return f.current, "", nil
+	return f.current, f.currentReason, f.currentErr
 }
 
 type recordingSwitchEffects struct {
@@ -479,5 +483,53 @@ func TestSwitchHarnessTier2BestEffortWarnings(t *testing.T) {
 	}
 	if len(res2.Warnings) == 0 || !strings.Contains(res2.Warnings[0], "Previous segment ran on opencode") {
 		t.Fatalf("expected Tier 2 exit warning, got %+v", res2.Warnings)
+	}
+}
+
+func TestSwitchHarnessRefusesWhenTranscriptReadFails(t *testing.T) {
+	store := newFakeSwitchStore()
+	workDir := t.TempDir()
+	store.projects[1] = &database.Project{ID: 1, Name: "demo", Path: workDir, Type: "local", Backend: "claude_code"}
+	store.sessions["s-read-err"] = &database.Session{
+		ID: "s-read-err", ProjectID: 1, Status: "running", Backend: "claude_code", Harness: "claude_code",
+		WorkDir: workDir, StartTime: time.Now(),
+	}
+	mgr := &fakeSwitchMgr{store: store, running: map[string]bool{"s-read-err": true}}
+	reader := &fakeSwitchTranscriptReader{
+		fullErr: errors.New("sftp read timeout"),
+	}
+	svc := NewSessionService(store, mgr, nil, nil, nil, nil, nil, &recordingSwitchEffects{})
+	svc.SetHarnessSwitchSupport(mgr, store, reader)
+
+	_, err := svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
+		SessionID:     "s-read-err",
+		Backend:       "antigravity",
+		Model:         "gemini-4-neon",
+		Effort:        "high",
+		Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
+	})
+	if err == nil {
+		t.Fatalf("expected switch to be refused when transcript read fails")
+	}
+	var appErr *Error
+	if !errors.As(err, &appErr) || appErr.Code != "transcript_read_failed" {
+		t.Fatalf("expected transcript_read_failed error, got %v", err)
+	}
+	if mgr.calls != 0 {
+		t.Fatalf("manager must not be invoked when transcript read fails, calls=%d", mgr.calls)
+	}
+
+	// Current segment read failure must also refuse the switch.
+	reader.fullErr = nil
+	reader.currentErr = errors.New("disk I/O error")
+	_, err = svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
+		SessionID:     "s-read-err",
+		Backend:       "antigravity",
+		Model:         "gemini-4-neon",
+		Effort:        "high",
+		Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
+	})
+	if err == nil || mgr.calls != 0 {
+		t.Fatalf("expected current-segment read error to refuse switch, err=%v calls=%d", err, mgr.calls)
 	}
 }

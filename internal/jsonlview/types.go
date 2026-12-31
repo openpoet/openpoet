@@ -4,7 +4,7 @@ import "time"
 
 // SessionEvent is a parsed JSONL event sent to the frontend.
 type SessionEvent struct {
-	Type        string    `json:"type"` // "user", "assistant", "progress", "harness_switch"
+	Type        string    `json:"type"` // "user", "assistant", "progress", "notice", "harness_switch"
 	UUID        string    `json:"uuid"`
 	ParentUUID  string    `json:"parent_uuid,omitempty"`
 	Timestamp   time.Time `json:"timestamp"`
@@ -14,6 +14,9 @@ type SessionEvent struct {
 	// caveats, image notes); IsSummary marks a compaction summary.
 	IsMeta        bool               `json:"isMeta,omitempty"`
 	IsSummary     bool               `json:"isCompactSummary,omitempty"`
+	Level         string             `json:"level,omitempty"` // notice level: "error", "warning", "status"
+	Title         string             `json:"title,omitempty"`
+	Text          string             `json:"text,omitempty"`
 	Message       *EventMessage      `json:"message,omitempty"`
 	Progress      *ProgressData      `json:"progress,omitempty"`
 	HarnessSwitch *HarnessSwitchData `json:"harness_switch,omitempty"`

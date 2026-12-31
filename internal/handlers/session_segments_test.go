@@ -419,3 +419,211 @@ func TestSwitchSessionHarnessHTTPEndpointBusy409AndSegmentsList(t *testing.T) {
 		t.Fatalf("expected session_busy code in 409 response, got %s", busyRec.Body.String())
 	}
 }
+
+func TestGetSessionEventsDoesNotOverwriteNewSegmentModelFromFrozenSegment(t *testing.T) {
+	db, err := database.New(filepath.Join(t.TempDir(), "model-leak.db"))
+	if err != nil {
+		t.Fatalf("database.New: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	proj := &database.Project{Name: "demo", Path: t.TempDir(), Type: "local", Backend: "claude_code"}
+	if err := db.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	sess := &database.Session{
+		ID: "sess-model-1", ProjectID: proj.ID, Status: "running",
+		Backend: "claude_code", Harness: "claude_code", Model: "claude-opus-4-6",
+		StartTime: time.Now(),
+	}
+	if err := db.CreateSession(ctx, sess); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// Segment 1 (Claude opus) frozen with an assistant event carrying model "claude-opus-4-6".
+	oldSnap := application.BuildSegmentSnapshotJSON([]*jsonlview.SessionEvent{
+		{
+			Type:      "assistant",
+			UUID:      "old-a1",
+			Timestamp: time.Now().Add(-time.Minute),
+			SessionID: sess.ID,
+			Message: &jsonlview.EventMessage{
+				Role:          "assistant",
+				Model:         "claude-opus-4-6",
+				ContentBlocks: []jsonlview.ContentBlock{{Type: "text", Text: "Old Claude answer"}},
+			},
+		},
+	})
+	if _, _, err := db.CommitHarnessSwitch(ctx, database.HarnessSwitchCommitParams{
+		SessionID: sess.ID,
+		ClosingSegment: database.SessionSegment{
+			Backend: "claude_code", Harness: "claude_code", Model: "claude-opus-4-6",
+			TranscriptSnapshotJSON: oldSnap,
+		},
+		OpeningSegment: database.SessionSegment{
+			Backend: "antigravity", Harness: "antigravity", Model: "gemini-4-neon",
+			ProviderSessionID: "agy-new-1",
+		},
+		SessionUpdate: database.SessionHarnessSwitchUpdate{
+			Backend: "antigravity", Harness: "antigravity", Model: "gemini-4-neon",
+			RequestedModel: "gemini-4-neon", ProviderSessionID: "agy-new-1", Status: "running",
+		},
+	}); err != nil {
+		t.Fatalf("CommitHarnessSwitch: %v", err)
+	}
+
+	var recordedModels []string
+	sv := NewStructuredViewHandler(db, nil, nil)
+	sv.SetEffectiveModelRecorder(func(_ context.Context, _ string, model string) error {
+		recordedModels = append(recordedModels, model)
+		return nil
+	})
+
+	router := chi.NewRouter()
+	router.Get("/api/sessions/{id}/events", sv.GetSessionEvents)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sessions/sess-model-1/events", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /events status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(recordedModels) != 0 {
+		t.Fatalf("opening timeline on switched session overwrote new model with old segment model: %v", recordedModels)
+	}
+}
+
+func TestCodexTranscriptUniqueUUIDsAcrossSegmentsAndPreservesCommandsReasoningErrors(t *testing.T) {
+	db, err := database.New(filepath.Join(t.TempDir(), "codex-rich.db"))
+	if err != nil {
+		t.Fatalf("database.New: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	proj := &database.Project{Name: "demo", Path: t.TempDir(), Type: "local", Backend: "antigravity"}
+	if err := db.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	sess := &database.Session{
+		ID: "sess-agy-roundtrip", ProjectID: proj.ID, Status: "running",
+		Backend: "antigravity", Harness: "antigravity", Model: "gemini-4-neon",
+		StartTime: time.Now(),
+	}
+	if err := db.CreateSession(ctx, sess); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	now := time.Now().Add(-5 * time.Minute)
+	// Segment 1 (Antigravity): user, reasoning, command with output, error, assistant — EventID 1..5
+	seg1Rows := []database.CodexTranscriptEvent{
+		{SessionID: sess.ID, EventID: 1, Kind: "user", Text: "Run unit tests", CreatedAt: now},
+		{SessionID: sess.ID, EventID: 2, Kind: "reasoning", Text: "Inspecting test failures first", CreatedAt: now.Add(time.Second)},
+		{SessionID: sess.ID, EventID: 3, Kind: "command", Command: "go test ./...", Text: "FAIL TestFoo\nEXACT_CMD_TAIL_MARKER\n", Status: "failed", CreatedAt: now.Add(2 * time.Second)},
+		{SessionID: sess.ID, EventID: 4, Kind: "error", Title: "Antigravity error", Text: "Transient network hiccup", Status: "failed", CreatedAt: now.Add(3 * time.Second)},
+		{SessionID: sess.ID, EventID: 5, Kind: "assistant", Text: "Found failing TestFoo.", CreatedAt: now.Add(4 * time.Second)},
+	}
+	for i := range seg1Rows {
+		if err := db.InsertCodexTranscriptEvent(ctx, &seg1Rows[i]); err != nil {
+			t.Fatalf("insert seg1 row %d: %v", i, err)
+		}
+	}
+	wm1, _ := db.GetMaxCodexTranscriptRowID(ctx, sess.ID)
+
+	sv := NewStructuredViewHandler(db, nil, nil)
+	seg1Events, _, err := sv.ReadCurrentSegmentEvents(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("ReadCurrentSegmentEvents seg1: %v", err)
+	}
+	// Verify command, reasoning, and error are preserved in segment 1 events.
+	var hasThinking, hasCommandTool, hasCommandOutput, hasErrorNotice bool
+	for _, ev := range seg1Events {
+		if ev.Type == "notice" && ev.Level == "error" && strings.Contains(ev.Text, "Transient network hiccup") {
+			hasErrorNotice = true
+		}
+		if ev.Message != nil {
+			for _, blk := range ev.Message.ContentBlocks {
+				if blk.Type == "thinking" && strings.Contains(blk.Text, "Inspecting test failures") {
+					hasThinking = true
+				}
+				if blk.Type == "tool_use" && blk.ToolName == "Bash" {
+					hasCommandTool = true
+				}
+				if blk.Type == "tool_result" && strings.Contains(blk.Content, "EXACT_CMD_TAIL_MARKER") && blk.IsError {
+					hasCommandOutput = true
+				}
+			}
+		}
+	}
+	if !hasThinking || !hasCommandTool || !hasCommandOutput || !hasErrorNotice {
+		t.Fatalf("missing rich Antigravity events in snapshot: thinking=%v cmdTool=%v cmdOut=%v errNotice=%v",
+			hasThinking, hasCommandTool, hasCommandOutput, hasErrorNotice)
+	}
+
+	// Verify command tail enters the handoff prompt built from Antigravity events.
+	handoff := application.BuildSessionHandoff(application.HandoffBuildInput{
+		Session:       sess,
+		Events:        seg1Events,
+		FromBackend:   "antigravity",
+		TargetBackend: "claude_code",
+	})
+	if !strings.Contains(handoff.Prompt, "EXACT_CMD_TAIL_MARKER") {
+		t.Fatalf("expected Antigravity command tail in handoff prompt:\n%s", handoff.Prompt)
+	}
+
+	// Switch Antigravity (seg 1) -> Claude (seg 2) -> Antigravity (seg 3).
+	snap1 := application.BuildSegmentSnapshotJSON(seg1Events)
+	if _, _, err := db.CommitHarnessSwitch(ctx, database.HarnessSwitchCommitParams{
+		SessionID: sess.ID,
+		ClosingSegment: database.SessionSegment{
+			Backend: "antigravity", Harness: "antigravity", CodexRowIDEnd: wm1, TranscriptSnapshotJSON: snap1,
+		},
+		OpeningSegment: database.SessionSegment{
+			Backend: "claude_code", Harness: "claude_code", ProviderSessionID: "claude-mid", CodexRowIDStart: wm1,
+		},
+		SessionUpdate: database.SessionHarnessSwitchUpdate{
+			Backend: "claude_code", Harness: "claude_code", ProviderSessionID: "claude-mid", Status: "running",
+		},
+	}); err != nil {
+		t.Fatalf("commit seg1->seg2: %v", err)
+	}
+	if _, _, err := db.CommitHarnessSwitch(ctx, database.HarnessSwitchCommitParams{
+		SessionID: sess.ID,
+		ClosingSegment: database.SessionSegment{
+			Backend: "claude_code", Harness: "claude_code", CodexRowIDEnd: wm1, TranscriptSnapshotJSON: "[]",
+		},
+		OpeningSegment: database.SessionSegment{
+			Backend: "antigravity", Harness: "antigravity", ProviderSessionID: "agy-seg3", CodexRowIDStart: wm1,
+		},
+		SessionUpdate: database.SessionHarnessSwitchUpdate{
+			Backend: "antigravity", Harness: "antigravity", ProviderSessionID: "agy-seg3", Status: "running",
+		},
+	}); err != nil {
+		t.Fatalf("commit seg2->seg3: %v", err)
+	}
+
+	// Segment 3 (Antigravity) restarts EventID numbering at 1!
+	seg3Rows := []database.CodexTranscriptEvent{
+		{SessionID: sess.ID, EventID: 1, Kind: "user", Text: "Verify after Claude fix", CreatedAt: now.Add(5 * time.Minute)},
+		{SessionID: sess.ID, EventID: 2, Kind: "assistant", Text: "All tests pass now.", CreatedAt: now.Add(6 * time.Minute)},
+	}
+	for i := range seg3Rows {
+		if err := db.InsertCodexTranscriptEvent(ctx, &seg3Rows[i]); err != nil {
+			t.Fatalf("insert seg3 row %d: %v", i, err)
+		}
+	}
+
+	stitched, _, err := sv.ReadSessionTranscript(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("ReadSessionTranscript: %v", err)
+	}
+	seenUUIDs := make(map[string]bool)
+	for _, ev := range stitched {
+		if ev.UUID == "" {
+			continue
+		}
+		if seenUUIDs[ev.UUID] {
+			t.Fatalf("duplicate UUID %q found across Antigravity->Claude->Antigravity segments!", ev.UUID)
+		}
+		seenUUIDs[ev.UUID] = true
+	}
+}

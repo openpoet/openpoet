@@ -85,8 +85,10 @@ func (h *StructuredViewHandler) ReadCurrentSegmentEvents(ctx context.Context, se
 // readStitchedSessionTranscript stitches frozen segment snapshots (1..N-1),
 // harness_switch boundary events between them, and the active segment N into
 // one continuous chronological event slice. Unswitched sessions (0 rows in
-// session_segments) take the zero-overhead fast path.
-func (h *StructuredViewHandler) readStitchedSessionTranscript(ctx context.Context, sessionID string) ([]*jsonlview.SessionEvent, string, error) {
+// session_segments) take the zero-overhead fast path. When strictActive is
+// true (used by harness switch / transcript consumers), a read failure on the
+// active segment is propagated instead of silently dropping the active segment.
+func (h *StructuredViewHandler) readStitchedSessionTranscript(ctx context.Context, sessionID string, strictActive bool) ([]*jsonlview.SessionEvent, string, error) {
 	if h == nil || h.db == nil {
 		return nil, "not_found", nil
 	}
@@ -95,7 +97,13 @@ func (h *StructuredViewHandler) readStitchedSessionTranscript(ctx context.Contex
 		return nil, "not_found", nil
 	}
 	segs, segErr := h.db.ListSessionSegments(ctx, sessionID)
-	if segErr != nil || len(segs) == 0 {
+	if segErr != nil {
+		if strictActive {
+			return nil, "", segErr
+		}
+		return h.readActiveSegmentTranscript(ctx, sess, nil)
+	}
+	if len(segs) == 0 {
 		return h.readActiveSegmentTranscript(ctx, sess, nil)
 	}
 
@@ -134,12 +142,12 @@ func (h *StructuredViewHandler) readStitchedSessionTranscript(ctx context.Contex
 	activeSeg := segs[len(segs)-1]
 	activeEvents, reason, err := h.readActiveSegmentTranscript(ctx, sess, &activeSeg)
 	if err != nil {
-		// If we already have earlier frozen segments, still return them cleanly
-		// rather than losing the whole timeline on a transient active-segment read error.
-		if len(stitched) > 0 {
-			return stitched, "", nil
+		if strictActive || len(stitched) == 0 {
+			return nil, "", err
 		}
-		return nil, "", err
+		// UI display best-effort: still render frozen earlier segments if the
+		// active segment hit a transient error.
+		return stitched, "", nil
 	}
 	if reason == "" && len(activeEvents) > 0 {
 		stitched = append(stitched, activeEvents...)

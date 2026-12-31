@@ -273,31 +273,74 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 
 	// Read prior segments, full stitched transcript (for handoff), outgoing
 	// segment transcript (for frozen snapshot), watermark, task, and write footprint.
+	// Any read error refuses the switch instead of freezing an empty segment []
+	// and telling the target harness there is no history. Proceeding without
+	// history is allowed ONLY when the outgoing backend genuinely has no
+	// structured transcript (reason == "unsupported_backend").
 	var priorSegments []database.SessionSegment
 	var watermark int64
 	if s.segmentStore != nil {
-		if segs, segErr := s.segmentStore.ListSessionSegments(ctx, sess.ID); segErr == nil {
-			priorSegments = segs
+		segs, segErr := s.segmentStore.ListSessionSegments(ctx, sess.ID)
+		if segErr != nil {
+			releaseLaneOnError()
+			return nil, fmt.Errorf("failed to read session segments before harness switch: %w", segErr)
 		}
-		if wm, wmErr := s.segmentStore.GetMaxCodexTranscriptRowID(ctx, sess.ID); wmErr == nil {
-			watermark = wm
+		priorSegments = segs
+		wm, wmErr := s.segmentStore.GetMaxCodexTranscriptRowID(ctx, sess.ID)
+		if wmErr != nil {
+			releaseLaneOnError()
+			return nil, fmt.Errorf("failed to read transcript watermark before harness switch: %w", wmErr)
 		}
+		watermark = wm
 	}
 
 	var fullEvents []*jsonlview.SessionEvent
 	var outgoingEvents []*jsonlview.SessionEvent
+	outgoingHasTranscript := isTier1StructuredBackend(sess.Backend, sess.Harness)
 	if s.segmentTranscripts != nil {
-		if evs, _, tErr := s.segmentTranscripts.SessionTranscript(ctx, sess.ID); tErr == nil {
-			fullEvents = evs
+		evs, fullReason, tErr := s.segmentTranscripts.SessionTranscript(ctx, sess.ID)
+		if tErr != nil {
+			releaseLaneOnError()
+			return nil, validationError("transcript_read_failed", fmt.Sprintf("Cannot switch harness: failed to read session history (%v). Fix the read error and try again so history is not lost.", tErr))
 		}
-		if evs, _, cErr := s.segmentTranscripts.CurrentSegmentTranscript(ctx, sess.ID); cErr == nil {
-			outgoingEvents = evs
+		if fullReason != "" && fullReason != "unsupported_backend" {
+			releaseLaneOnError()
+			return nil, validationError("transcript_read_failed", fmt.Sprintf("Cannot switch harness: session history is unavailable (%s)", fullReason))
 		}
+		fullEvents = evs
+
+		curEvs, curReason, cErr := s.segmentTranscripts.CurrentSegmentTranscript(ctx, sess.ID)
+		if cErr != nil {
+			releaseLaneOnError()
+			return nil, validationError("transcript_read_failed", fmt.Sprintf("Cannot switch harness: failed to read current segment history (%v). Fix the read error and try again so history is not lost.", cErr))
+		}
+		if curReason != "" && curReason != "unsupported_backend" {
+			releaseLaneOnError()
+			return nil, validationError("transcript_read_failed", fmt.Sprintf("Cannot switch harness: current segment history is unavailable (%s)", curReason))
+		}
+		if curReason == "unsupported_backend" && tier2GapWarning == "" {
+			tier2GapWarning = fmt.Sprintf(
+				"Previous segment ran on %s, which has no structured transcript; earlier structured segments were preserved, but turns inside %s could not be captured.",
+				sess.Backend, sess.Backend,
+			)
+			warnings = append(warnings, tier2GapWarning)
+		}
+		outgoingEvents = curEvs
 	} else if s.turnTranscripts != nil {
-		if evs, _, tErr := s.turnTranscripts.SessionTranscript(ctx, sess.ID); tErr == nil {
-			fullEvents = evs
-			outgoingEvents = evs
+		evs, fullReason, tErr := s.turnTranscripts.SessionTranscript(ctx, sess.ID)
+		if tErr != nil {
+			releaseLaneOnError()
+			return nil, validationError("transcript_read_failed", fmt.Sprintf("Cannot switch harness: failed to read session history (%v). Fix the read error and try again so history is not lost.", tErr))
 		}
+		if fullReason != "" && fullReason != "unsupported_backend" {
+			releaseLaneOnError()
+			return nil, validationError("transcript_read_failed", fmt.Sprintf("Cannot switch harness: session history is unavailable (%s)", fullReason))
+		}
+		fullEvents = evs
+		outgoingEvents = evs
+	} else if outgoingHasTranscript {
+		releaseLaneOnError()
+		return nil, validationError("transcript_read_failed", "Cannot switch harness: session history reader is unavailable")
 	}
 
 	linkedTask, _ := s.store.GetTaskForSession(ctx, sess.ID)

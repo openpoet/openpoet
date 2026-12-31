@@ -100,7 +100,7 @@ func (h *StructuredViewHandler) GetSessionEvents(w http.ResponseWriter, r *http.
 	// Multi-segment sessions (and Codex/Antigravity sessions with segments)
 	// always read through the stitched reader so the UI sees the full timeline.
 	if segs, err := h.db.ListSessionSegments(r.Context(), sessionID); err == nil && len(segs) > 0 {
-		events, reason, err := h.readStitchedSessionTranscript(r.Context(), sessionID)
+		events, reason, err := h.readStitchedSessionTranscript(r.Context(), sessionID, false)
 		if reason != "" && len(events) == 0 {
 			respondJSON(w, http.StatusOK, map[string]any{
 				"events": []any{},
@@ -116,7 +116,7 @@ func (h *StructuredViewHandler) GetSessionEvents(w http.ResponseWriter, r *http.
 		if events == nil {
 			events = []*jsonlview.SessionEvent{}
 		}
-		h.recordLatestEffectiveModel(r.Context(), sessionID, events)
+		h.recordLatestEffectiveModel(r.Context(), sessionID, activeSegmentTailEvents(events))
 		respondJSON(w, http.StatusOK, events)
 		return
 	}
@@ -229,7 +229,14 @@ func (h *StructuredViewHandler) recordLatestEffectiveModel(ctx context.Context, 
 	}
 	for i := len(events) - 1; i >= 0; i-- {
 		event := events[i]
-		if event == nil || event.IsSidechain || event.Type != "assistant" || event.Message == nil || strings.TrimSpace(event.Message.Model) == "" {
+		if event == nil {
+			continue
+		}
+		if event.Type == "harness_switch" {
+			// Never cross backwards into a frozen segment from an earlier harness.
+			return
+		}
+		if event.IsSidechain || event.Type != "assistant" || event.Message == nil || strings.TrimSpace(event.Message.Model) == "" {
 			continue
 		}
 		if err := h.recordEffectiveModel(ctx, sessionID, event.Message.Model); err != nil {
@@ -237,6 +244,18 @@ func (h *StructuredViewHandler) recordLatestEffectiveModel(ctx context.Context, 
 		}
 		return
 	}
+}
+
+// activeSegmentTailEvents returns only the events strictly after the last
+// harness_switch boundary, so multi-segment timelines never attribute an old
+// segment's assistant model to the newly active segment.
+func activeSegmentTailEvents(events []*jsonlview.SessionEvent) []*jsonlview.SessionEvent {
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i] != nil && events[i].Type == "harness_switch" {
+			return events[i+1:]
+		}
+	}
+	return events
 }
 
 // StartWatching begins streaming new JSONL events for a session via WebSocket.
@@ -405,7 +424,7 @@ func (h *StructuredViewHandler) resolveJSONLSourceContext(ctx context.Context, s
 // (not_found, unsupported_backend) when the session has no transcript to read;
 // a transcript not written yet yields no events.
 func (h *StructuredViewHandler) ReadSessionTranscript(ctx context.Context, sessionID string) ([]*jsonlview.SessionEvent, string, error) {
-	return h.readStitchedSessionTranscript(ctx, sessionID)
+	return h.readStitchedSessionTranscript(ctx, sessionID, true)
 }
 
 func (h *StructuredViewHandler) cachedEndedTranscript(key string) ([]*jsonlview.SessionEvent, bool) {

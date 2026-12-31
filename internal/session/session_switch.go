@@ -555,15 +555,60 @@ func (m *Manager) createSwitchRunner(
 	return remoteRunnerFactory(project, envVars, outputHandler, decryptFunc, cliArgs)
 }
 
-var agyInlineSlashPattern = regexp.MustCompile(`(^|[\s("'\x60(\[])/([A-Za-z][A-Za-z0-9_-]*(?:/[A-Za-z][A-Za-z0-9_-]*)?)($|[\s.,;:!?)}\]"'\x60])`)
+var agyInlineSlashPattern = regexp.MustCompile(`(^|[\s("'\x60\[])/([A-Za-z][A-Za-z0-9_-]*(?:/[A-Za-z][A-Za-z0-9_-]*)?)($|[\s.,;:!?)}\]"'\x60])`)
 
-// neutralizeAgySlashCommands inserts a Unicode word joiner after '/' on slash
-// commands embedded in inline preamble text so agy does not execute quoted
-// commands from prior turns.
+var agyKnownSlashCommands = map[string]bool{
+	"agent": true, "agents": true, "approve": true, "archive": true, "artifact": true,
+	"boost": true, "browser": true, "btw": true,
+	"cancel": true, "clear": true, "commit": true, "compact": true, "config": true,
+	"context": true, "copy": true, "cost": true,
+	"deploy": true, "diff": true, "doctor": true,
+	"effort": true, "exit": true,
+	"fast": true, "feedback": true, "fork": true,
+	"gcloud-reauth": true, "goal": true, "grill-me": true,
+	"help": true, "hooks": true, "html-artifact": true,
+	"ide": true, "init": true,
+	"learn": true, "login": true, "logout": true,
+	"mcp": true, "memory": true, "mode": true, "model": true,
+	"new":         true,
+	"permissions": true, "plan": true, "plugins": true, "push": true,
+	"quit":   true,
+	"rename": true, "resume": true, "review": true,
+	"schedule": true, "skills": true, "status": true, "stop": true, "swarm": true,
+	"teamwork": true, "testing": true, "theme": true, "title": true,
+	"usage": true, "vim": true,
+}
+
+var agyKnownSlashNamespaces = map[string]bool{
+	"git":      true,
+	"mcp":      true,
+	"openpoet": true,
+}
+
+func isKnownAgySlashCommandToken(token string) bool {
+	lower := strings.ToLower(token)
+	if agyKnownSlashCommands[lower] {
+		return true
+	}
+	if ns, sub, ok := strings.Cut(lower, "/"); ok && sub != "" {
+		return agyKnownSlashNamespaces[ns]
+	}
+	return false
+}
+
+// neutralizeAgySlashCommands inserts a Unicode word joiner after '/' ONLY on
+// known slash commands embedded in inline preamble text so agy does not
+// execute quoted commands from prior turns while keeping UNIX paths intact.
 func neutralizeAgySlashCommands(text string) string {
 	out := text
 	for range 2 {
-		out = agyInlineSlashPattern.ReplaceAllString(out, "${1}/\u2060${2}${3}")
+		out = agyInlineSlashPattern.ReplaceAllStringFunc(out, func(match string) string {
+			sub := agyInlineSlashPattern.FindStringSubmatch(match)
+			if len(sub) != 4 || !isKnownAgySlashCommandToken(sub[2]) {
+				return match
+			}
+			return sub[1] + "/\u2060" + sub[2] + sub[3]
+		})
 	}
 	return out
 }
