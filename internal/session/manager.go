@@ -70,14 +70,15 @@ type Manager struct {
 	execPath      string // Resolved path to this binary (for MCP subprocess)
 	secretDecrypt secretvalue.DecryptFunc
 
-	mu            sync.RWMutex
-	settingsMu    sync.Mutex
-	switchLocksMu sync.Mutex
-	switchLocks   map[string]*sync.Mutex
-	sessions      map[string]*runningSession
-	clientSizes   map[string]map[string]TermSize // sessionID -> clientID -> size
-	ptySizes      map[string]TermSize            // sessionID -> last size applied to PTY
-	shuttingDown  bool                           // true during graceful shutdown for restart
+	mu                sync.RWMutex
+	settingsMu        sync.Mutex
+	switchLocksMu     sync.Mutex
+	switchLocks       map[string]*sync.Mutex
+	switchingSessions map[string]bool
+	sessions          map[string]*runningSession
+	clientSizes       map[string]map[string]TermSize // sessionID -> clientID -> size
+	ptySizes          map[string]TermSize            // sessionID -> last size applied to PTY
+	shuttingDown      bool                           // true during graceful shutdown for restart
 
 	// IsTurnActiveFunc optionally reports whether a session (e.g. Claude Code
 	// tracked via TurnTracker) currently has a turn in progress.
@@ -91,10 +92,11 @@ type Manager struct {
 	switchEarlyHealthWait time.Duration
 
 	// Callbacks for AI session evaluation
-	OnSessionStart        func(sessionID string)
-	OnSessionEnd          func(sessionID string, output []byte)
-	OnUserPromptSubmitted func(sessionID string)
-	OnSessionFlush        func(sessionID string) // Always called on session end (even user-stopped) for OTEL flush
+	OnSessionStart                func(sessionID string)
+	OnSessionEnd                  func(sessionID string, output []byte)
+	OnUserPromptSubmitted         func(sessionID string)
+	OnSessionFlush                func(sessionID string) // Always called on session end (even user-stopped) for OTEL flush
+	OnSessionHarnessSwitchCleanup func(sessionID string) // Called on harness switch commit to flush OTEL/hooks/claims without releasing workspace lease
 	// OnRemoteSessionDropped (Phase 7.4): called when a REMOTE session's runner
 	// exits with an error that was not a user stop — usually a transport (SSH)
 	// drop, not a real process exit. Returning true means the handler took over
@@ -164,14 +166,15 @@ func (b *OutputBuffer) GetAll() []byte {
 }
 
 type runningSession struct {
-	session      *database.Session
-	runner       Runner
-	cancel       context.CancelFunc
-	output       chan []byte
-	outputBuffer *OutputBuffer
-	userStopped  bool // set when user explicitly stops the session
-	switching    bool // set when replaced by a newer harness runner during SwitchSessionHarness
-	remote       bool // remote (SSH) runner — transport drops get a reconnect shot
+	session       *database.Session
+	runner        Runner
+	cancel        context.CancelFunc
+	output        chan []byte
+	outputBuffer  *OutputBuffer
+	monitoredDone chan struct{} // closed when monitorSession finishes teardown
+	userStopped   bool          // set when user explicitly stops the session
+	switching     bool          // set when replaced by a newer harness runner during SwitchSessionHarness
+	remote        bool          // remote (SSH) runner — transport drops get a reconnect shot
 	// inputMu serializes writes into this session's PTY so concurrent writers
 	// (WS client, hook automation, platform send_input) never interleave bytes
 	// mid-line. Only the input path takes it; runner internals are untouched.
@@ -200,15 +203,16 @@ func NewManager(db *database.DB, hub *websocket.Hub, serverAddr string) *Manager
 	}
 
 	return &Manager{
-		db:          db,
-		hub:         hub,
-		serverAddr:  clientAddr,
-		execPath:    execPath,
-		switchLocks: make(map[string]*sync.Mutex),
-		sessions:    make(map[string]*runningSession),
-		clientSizes: make(map[string]map[string]TermSize),
-		ptySizes:    make(map[string]TermSize),
-		attention:   NewAttentionSentinel(),
+		db:                db,
+		hub:               hub,
+		serverAddr:        clientAddr,
+		execPath:          execPath,
+		switchLocks:       make(map[string]*sync.Mutex),
+		switchingSessions: make(map[string]bool),
+		sessions:          make(map[string]*runningSession),
+		clientSizes:       make(map[string]map[string]TermSize),
+		ptySizes:          make(map[string]TermSize),
+		attention:         NewAttentionSentinel(),
 	}
 }
 
@@ -333,11 +337,12 @@ func (m *Manager) StartSession(ctx context.Context, project *database.Project, e
 	// Start the session
 	sessionCtx, cancel := context.WithCancel(context.Background())
 	rs := &runningSession{
-		session:      session,
-		runner:       runner,
-		cancel:       cancel,
-		output:       make(chan []byte, 100),
-		outputBuffer: outputBuffer,
+		session:       session,
+		runner:        runner,
+		cancel:        cancel,
+		output:        make(chan []byte, 100),
+		outputBuffer:  outputBuffer,
+		monitoredDone: make(chan struct{}),
 	}
 
 	m.mu.Lock()
@@ -380,9 +385,13 @@ func (m *Manager) StartSession(ctx context.Context, project *database.Project, e
 }
 
 func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, project *database.Project, envVars map[string]string, decryptFunc func(string, string) (string, error)) error {
+	sessionID := session.ID
+	lock := m.sessionLifecycleLock(sessionID)
+	lock.Lock()
+	defer lock.Unlock()
+
 	project = ProjectForReopen(project, session)
 	backend := GetBackend(session.Backend)
-	sessionID := session.ID
 	projectMeta := sessionmeta.FromProjectConfig(session.Backend, project.BackendConfig)
 	// A reopened session keeps the model and effort it ran with unless the
 	// request names others. Rows from before explicit settings (empty or
@@ -583,12 +592,13 @@ func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, 
 	// Start the session
 	sessionCtx, cancel := context.WithCancel(context.Background())
 	rs := &runningSession{
-		session:      session,
-		runner:       runner,
-		cancel:       cancel,
-		output:       make(chan []byte, 100),
-		outputBuffer: outputBuffer,
-		remote:       project.Type != "local",
+		session:       session,
+		runner:        runner,
+		cancel:        cancel,
+		output:        make(chan []byte, 100),
+		outputBuffer:  outputBuffer,
+		monitoredDone: make(chan struct{}),
+		remote:        project.Type != "local",
 	}
 
 	m.mu.Lock()
@@ -857,6 +867,10 @@ func codexHomeFromEnv(envVars map[string]string) string {
 }
 
 func (m *Manager) StopSession(ctx context.Context, sessionID string) error {
+	lock := m.sessionLifecycleLock(sessionID)
+	lock.Lock()
+	defer lock.Unlock()
+
 	m.mu.RLock()
 	rs, ok := m.sessions[sessionID]
 	m.mu.RUnlock()
@@ -866,6 +880,28 @@ func (m *Manager) StopSession(ctx context.Context, sessionID string) error {
 	}
 
 	rs.userStopped = true
+
+	stopCtx := ctx
+	if stopCtx == nil {
+		stopCtx = context.Background()
+	}
+	if _, ok := stopCtx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		stopCtx, cancel = context.WithTimeout(stopCtx, 10*time.Second)
+		defer cancel()
+	}
+
+	waitTeardown := func() error {
+		if rs.monitoredDone != nil {
+			select {
+			case <-rs.monitoredDone:
+				return nil
+			case <-stopCtx.Done():
+				return fmt.Errorf("session %s teardown did not complete: %w", sessionID, stopCtx.Err())
+			}
+		}
+		return nil
+	}
 
 	// Try graceful exit first: send /exit to the CLI.
 	// This lets copilot/claude record a clean session.end instead of session.error.
@@ -885,7 +921,7 @@ func (m *Manager) StopSession(ctx context.Context, sessionID string) error {
 			timer.Stop()
 			// Exited cleanly, no need for SIGTERM
 			rs.cancel()
-			return nil
+			return waitTeardown()
 		case <-timer.C:
 			// Didn't exit in time, fall through to SIGTERM
 		}
@@ -896,18 +932,9 @@ func (m *Manager) StopSession(ctx context.Context, sessionID string) error {
 		return fmt.Errorf("stop runner: %w", err)
 	}
 
-	stopCtx := ctx
-	if stopCtx == nil {
-		stopCtx = context.Background()
-	}
-	if _, ok := stopCtx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		stopCtx, cancel = context.WithTimeout(stopCtx, 10*time.Second)
-		defer cancel()
-	}
 	select {
 	case <-rs.runner.Done():
-		return nil
+		return waitTeardown()
 	case <-stopCtx.Done():
 		return fmt.Errorf("session %s did not stop: %w", sessionID, stopCtx.Err())
 	}
@@ -915,6 +942,10 @@ func (m *Manager) StopSession(ctx context.Context, sessionID string) error {
 
 func (m *Manager) WriteToSession(sessionID string, data []byte) error {
 	m.mu.RLock()
+	if m.switchingSessions[sessionID] {
+		m.mu.RUnlock()
+		return ErrSessionSwitching
+	}
 	rs, ok := m.sessions[sessionID]
 	m.mu.RUnlock()
 
@@ -924,6 +955,9 @@ func (m *Manager) WriteToSession(sessionID string, data []byte) error {
 
 	rs.inputMu.Lock()
 	defer rs.inputMu.Unlock()
+	if m.isSessionSwitching(sessionID) {
+		return ErrSessionSwitching
+	}
 	return m.writeToRunnerLocked(sessionID, rs, data)
 }
 
@@ -1025,6 +1059,10 @@ func (m *Manager) SubmitLineToSession(sessionID string, text string, textToEnter
 		return nil
 	}
 	m.mu.RLock()
+	if m.switchingSessions[sessionID] {
+		m.mu.RUnlock()
+		return ErrSessionSwitching
+	}
 	rs, ok := m.sessions[sessionID]
 	m.mu.RUnlock()
 	if !ok {
@@ -1034,6 +1072,9 @@ func (m *Manager) SubmitLineToSession(sessionID string, text string, textToEnter
 	// into the text→Enter window (the time.Sleep below is exactly that gap).
 	rs.inputMu.Lock()
 	defer rs.inputMu.Unlock()
+	if m.isSessionSwitching(sessionID) {
+		return ErrSessionSwitching
+	}
 	if err := m.writeToRunnerLocked(sessionID, rs, submitLinePayload(rs, text)); err != nil {
 		return err
 	}
@@ -1437,7 +1478,12 @@ func setCodexSessionEffort(ctx context.Context, handler CodexCommandHandler, cur
 }
 
 func (m *Manager) HandleCodexCommand(ctx context.Context, sessionID string, data json.RawMessage) (interface{}, error) {
+	action := codexCommandAction(data)
 	m.mu.RLock()
+	if action == "input/send" && m.switchingSessions[sessionID] {
+		m.mu.RUnlock()
+		return nil, ErrSessionSwitching
+	}
 	rs, ok := m.sessions[sessionID]
 	m.mu.RUnlock()
 
@@ -1685,6 +1731,9 @@ func (m *Manager) ListRunningSessions() []string {
 }
 
 func (m *Manager) monitorSession(sessionID string, rs *runningSession) {
+	if rs.monitoredDone != nil {
+		defer close(rs.monitoredDone)
+	}
 	err := rs.runner.Wait()
 
 	// If we're shutting down for restart, keep sessions as "running" in DB

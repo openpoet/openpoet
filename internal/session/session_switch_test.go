@@ -17,6 +17,7 @@ import (
 
 type fakeSwitchRunner struct {
 	mu           sync.Mutex
+	startHook    func(context.Context) error
 	startErr     error
 	exitEarly    bool
 	exitEarlyErr error
@@ -26,6 +27,7 @@ type fakeSwitchRunner struct {
 	committed    bool
 	stopped      bool
 	written      []string
+	resizes      []TermSize
 	done         chan struct{}
 	closedOnce   sync.Once
 }
@@ -39,6 +41,14 @@ func newFakeSwitchRunner(providerID string, staging bool) *fakeSwitchRunner {
 }
 
 func (f *fakeSwitchRunner) Start(ctx context.Context) error {
+	f.mu.Lock()
+	hook := f.startHook
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx); err != nil {
+			return err
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.startErr != nil {
@@ -65,7 +75,12 @@ func (f *fakeSwitchRunner) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
-func (f *fakeSwitchRunner) Resize(rows, cols uint16) error { return nil }
+func (f *fakeSwitchRunner) Resize(rows, cols uint16) error {
+	f.mu.Lock()
+	f.resizes = append(f.resizes, TermSize{Rows: rows, Cols: cols})
+	f.mu.Unlock()
+	return nil
+}
 func (f *fakeSwitchRunner) Wait() error {
 	<-f.done
 	f.mu.Lock()
@@ -507,5 +522,363 @@ func TestTranscriptWatermarkPreventsCrossSegmentLeakageOnReopen(t *testing.T) {
 	agyRunner.loadPersistedTranscript(ctx)
 	if len(agyRunner.transcript) != 1 || agyRunner.transcript[0].Text != "fresh seg3" {
 		t.Fatalf("AntigravityACPRunner loaded stale rows across watermark: %+v", agyRunner.transcript)
+	}
+}
+
+func TestSwitchSessionHarnessBlocksInputAndPreservesTerminalSize(t *testing.T) {
+	mgr, _, proj, sess := openSwitchTestManager(t)
+	ctx := context.Background()
+
+	origRunner := newFakeSwitchRunner("claude-orig-uuid", false)
+	_, origCancel := context.WithCancel(context.Background())
+	mgr.mu.Lock()
+	mgr.sessions[sess.ID] = &runningSession{
+		session:       sess,
+		runner:        origRunner,
+		cancel:        origCancel,
+		outputBuffer:  NewOutputBuffer(4096),
+		monitoredDone: make(chan struct{}),
+	}
+	mgr.mu.Unlock()
+	go mgr.monitorSession(sess.ID, mgr.sessions[sess.ID])
+
+	// Item 11: Client reports a 42x140 terminal before switching.
+	if err := mgr.RegisterClientSize(sess.ID, "client-wide-1", 42, 140); err != nil {
+		t.Fatalf("RegisterClientSize: %v", err)
+	}
+
+	enteredStart := make(chan struct{})
+	releaseStart := make(chan struct{})
+	var createdRunner *fakeSwitchRunner
+	mgr.switchRunnerFactory = func(p *database.Project, b BackendStrategy, env map[string]string, out func([]byte), args []string, cfg *SessionConfig, _ func(string, string) (string, error)) (Runner, error) {
+		r := newFakeSwitchRunner("agy-new-1", cfg.Staging)
+		r.startHook = func(context.Context) error {
+			close(enteredStart)
+			<-releaseStart
+			return nil
+		}
+		createdRunner = r
+		return r, nil
+	}
+
+	doneCh := make(chan error, 1)
+	go func() {
+		_, err := mgr.SwitchSessionHarness(ctx, SwitchHarnessManagerRequest{
+			Session:       sess,
+			Project:       proj,
+			TargetBackend: "antigravity",
+			TargetModel:   "gemini-4-neon",
+			TargetEffort:  "high",
+		})
+		doneCh <- err
+	}()
+
+	<-enteredStart
+	// Item 3: Input arriving while switch is in flight MUST be rejected with ErrSessionSwitching.
+	if err := mgr.WriteToSession(sess.ID, []byte("lost message\r")); !errors.Is(err, ErrSessionSwitching) {
+		t.Fatalf("expected ErrSessionSwitching from WriteToSession during switch, got %v", err)
+	}
+	if err := mgr.SubmitLineToSession(sess.ID, "lost prompt", 0); !errors.Is(err, ErrSessionSwitching) {
+		t.Fatalf("expected ErrSessionSwitching from SubmitLineToSession during switch, got %v", err)
+	}
+	close(releaseStart)
+
+	if err := <-doneCh; err != nil {
+		t.Fatalf("SwitchSessionHarness failed: %v", err)
+	}
+	// Item 11: Replacement runner must receive the active 42x140 terminal size instead of 80x24.
+	createdRunner.mu.Lock()
+	resizes := append([]TermSize(nil), createdRunner.resizes...)
+	createdRunner.mu.Unlock()
+	if len(resizes) == 0 || resizes[len(resizes)-1] != (TermSize{Rows: 42, Cols: 140}) {
+		t.Fatalf("expected replacement runner resized to 42x140, got %+v", resizes)
+	}
+	// Once switch completes, writes are accepted again on the replacement runner.
+	if err := mgr.WriteToSession(sess.ID, []byte("after switch\r")); err != nil {
+		t.Fatalf("expected WriteToSession to succeed after switch, got %v", err)
+	}
+}
+
+func TestSwitchSessionHarnessCoordinatesStopReopenAndOutgoingExit(t *testing.T) {
+	// Case A: StopSession concurrent with SwitchSessionHarness waits on the same
+	// lifecycle lock so the stopped session never reverts back to "running".
+	mgr, db, proj, sess := openSwitchTestManager(t)
+	ctx := context.Background()
+
+	origRunner := newFakeSwitchRunner("claude-orig-uuid", false)
+	_, origCancel := context.WithCancel(context.Background())
+	rs := &runningSession{
+		session:       sess,
+		runner:        origRunner,
+		cancel:        origCancel,
+		outputBuffer:  NewOutputBuffer(4096),
+		monitoredDone: make(chan struct{}),
+	}
+	mgr.mu.Lock()
+	mgr.sessions[sess.ID] = rs
+	mgr.mu.Unlock()
+	go mgr.monitorSession(sess.ID, rs)
+
+	enteredStart := make(chan struct{})
+	releaseStart := make(chan struct{})
+	mgr.switchRunnerFactory = func(p *database.Project, b BackendStrategy, env map[string]string, out func([]byte), args []string, cfg *SessionConfig, _ func(string, string) (string, error)) (Runner, error) {
+		r := newFakeSwitchRunner("agy-new-1", cfg.Staging)
+		r.startHook = func(context.Context) error {
+			close(enteredStart)
+			<-releaseStart
+			return nil
+		}
+		return r, nil
+	}
+
+	switchDone := make(chan error, 1)
+	go func() {
+		_, err := mgr.SwitchSessionHarness(ctx, SwitchHarnessManagerRequest{
+			Session:       sess,
+			Project:       proj,
+			TargetBackend: "antigravity",
+			TargetModel:   "gemini-4-neon",
+			TargetEffort:  "high",
+		})
+		switchDone <- err
+	}()
+	<-enteredStart
+
+	stopDone := make(chan error, 1)
+	go func() {
+		stopDone <- mgr.StopSession(ctx, sess.ID)
+	}()
+
+	// StopSession must still be blocked on the lifecycle lock while switch is staging.
+	select {
+	case err := <-stopDone:
+		t.Fatalf("StopSession returned before switch lock was released: %v", err)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	close(releaseStart)
+	if err := <-switchDone; err != nil {
+		t.Fatalf("SwitchSessionHarness failed: %v", err)
+	}
+	if err := <-stopDone; err != nil {
+		t.Fatalf("StopSession after switch failed: %v", err)
+	}
+	dbSess, _ := db.GetSession(ctx, sess.ID)
+	if dbSess.Status != "stopped" {
+		t.Fatalf("expected final DB status stopped after coordinated stop, got %q", dbSess.Status)
+	}
+	if mgr.IsSessionRunning(sess.ID) {
+		t.Fatalf("expected no running session after coordinated stop")
+	}
+
+	// Case B: If the captured runner dies on its own during cross-backend staging,
+	// SwitchSessionHarness refuses to swap and does not resurrect it to running.
+	mgr2, db2, proj2, sess2 := openSwitchTestManager(t)
+	orig2 := newFakeSwitchRunner("claude-orig-2", false)
+	_, origCancel2 := context.WithCancel(context.Background())
+	rs2 := &runningSession{
+		session:       sess2,
+		runner:        orig2,
+		cancel:        origCancel2,
+		outputBuffer:  NewOutputBuffer(4096),
+		monitoredDone: make(chan struct{}),
+	}
+	mgr2.mu.Lock()
+	mgr2.sessions[sess2.ID] = rs2
+	mgr2.mu.Unlock()
+	go mgr2.monitorSession(sess2.ID, rs2)
+
+	var staged2 *fakeSwitchRunner
+	mgr2.switchRunnerFactory = func(p *database.Project, b BackendStrategy, env map[string]string, out func([]byte), args []string, cfg *SessionConfig, _ func(string, string) (string, error)) (Runner, error) {
+		r := newFakeSwitchRunner("agy-new-2", cfg.Staging)
+		r.startHook = func(context.Context) error {
+			// Simulate the outgoing runner dying before commit.
+			_ = orig2.Stop()
+			<-rs2.monitoredDone
+			return nil
+		}
+		staged2 = r
+		return r, nil
+	}
+	_, err := mgr2.SwitchSessionHarness(ctx, SwitchHarnessManagerRequest{
+		Session:       sess2,
+		Project:       proj2,
+		TargetBackend: "antigravity",
+		TargetModel:   "gemini-4-neon",
+		TargetEffort:  "high",
+	})
+	if !errors.Is(err, ErrSessionChanged) {
+		t.Fatalf("expected ErrSessionChanged when captured runner exited mid-staging, got %v", err)
+	}
+	if staged2 == nil || !staged2.stopped {
+		t.Fatalf("expected staged runner to be stopped on ErrSessionChanged")
+	}
+	dbSess2, _ := db2.GetSession(ctx, sess2.ID)
+	if dbSess2.Status == "running" {
+		t.Fatalf("stopped/exited session must not be resurrected to running, got %q", dbSess2.Status)
+	}
+
+	// Case C: ReopenSession concurrent with SwitchSessionHarness serializes on the
+	// same lifecycle lock and fails cleanly instead of leaving an orphan runner.
+	mgr3, _, proj3, sess3 := openSwitchTestManager(t)
+	sess3.Status = "stopped"
+	entered3 := make(chan struct{})
+	release3 := make(chan struct{})
+	mgr3.switchRunnerFactory = func(p *database.Project, b BackendStrategy, env map[string]string, out func([]byte), args []string, cfg *SessionConfig, _ func(string, string) (string, error)) (Runner, error) {
+		r := newFakeSwitchRunner("agy-new-3", cfg.Staging)
+		r.startHook = func(context.Context) error {
+			close(entered3)
+			<-release3
+			return nil
+		}
+		return r, nil
+	}
+	sw3 := make(chan error, 1)
+	go func() {
+		_, err := mgr3.SwitchSessionHarness(ctx, SwitchHarnessManagerRequest{
+			Session:       sess3,
+			Project:       proj3,
+			TargetBackend: "antigravity",
+			TargetModel:   "gemini-4-neon",
+			TargetEffort:  "high",
+		})
+		sw3 <- err
+	}()
+	<-entered3
+	reopen3 := make(chan error, 1)
+	go func() {
+		reopen3 <- mgr3.ReopenSession(ctx, sess3, proj3, map[string]string{}, nil)
+	}()
+	select {
+	case err := <-reopen3:
+		t.Fatalf("ReopenSession returned before switch finished: %v", err)
+	case <-time.After(60 * time.Millisecond):
+	}
+	close(release3)
+	if err := <-sw3; err != nil {
+		t.Fatalf("switch3 failed: %v", err)
+	}
+	if err := <-reopen3; err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("expected ReopenSession after switch to fail with already running, got %v", err)
+	}
+}
+
+func TestSwitchSessionHarnessDedicatedCleanupAndSameBackendFailure(t *testing.T) {
+	// Part 1: Antigravity -> Claude runs OnSessionHarnessSwitchCleanup (not full
+	// OnSessionFlush so workspace lease stays held) and removes Antigravity TMPDIR.
+	mgr, _, proj, sess := openSwitchTestManager(t)
+	ctx := context.Background()
+	sess.Backend = "antigravity"
+	sess.Harness = "antigravity"
+	proj.Backend = "antigravity"
+
+	agyEnv := map[string]string{}
+	prepareAntigravityTempDir(&AntigravityBackend{}, sess.ID, agyEnv)
+	agyDir := agyEnv["TMPDIR"]
+	if _, err := os.Stat(agyDir); err != nil {
+		t.Fatalf("expected antigravity temp dir created: %v", err)
+	}
+
+	agyRunner := newFakeSwitchRunner("agy-orig-1", false)
+	_, agyCancel := context.WithCancel(context.Background())
+	rs := &runningSession{
+		session:       sess,
+		runner:        agyRunner,
+		cancel:        agyCancel,
+		outputBuffer:  NewOutputBuffer(4096),
+		monitoredDone: make(chan struct{}),
+	}
+	mgr.mu.Lock()
+	mgr.sessions[sess.ID] = rs
+	mgr.mu.Unlock()
+	go mgr.monitorSession(sess.ID, rs)
+
+	var switchCleaned, fullFlushed int
+	mgr.OnSessionHarnessSwitchCleanup = func(id string) {
+		if id == sess.ID {
+			switchCleaned++
+		}
+	}
+	mgr.OnSessionFlush = func(id string) {
+		if id == sess.ID {
+			fullFlushed++
+		}
+	}
+	mgr.switchRunnerFactory = func(p *database.Project, b BackendStrategy, env map[string]string, out func([]byte), args []string, cfg *SessionConfig, _ func(string, string) (string, error)) (Runner, error) {
+		return newFakeSwitchRunner("claude-new-1", cfg.Staging), nil
+	}
+
+	if _, err := mgr.SwitchSessionHarness(ctx, SwitchHarnessManagerRequest{
+		Session:       sess,
+		Project:       proj,
+		TargetBackend: "claude_code",
+		TargetModel:   "opus",
+		TargetEffort:  "high",
+	}); err != nil {
+		t.Fatalf("Antigravity -> Claude switch failed: %v", err)
+	}
+	if switchCleaned != 1 {
+		t.Fatalf("expected OnSessionHarnessSwitchCleanup called once, got %d", switchCleaned)
+	}
+	if fullFlushed != 0 {
+		t.Fatalf("expected OnSessionFlush NOT called on successful switch, got %d", fullFlushed)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(agyDir); os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if _, err := os.Stat(agyDir); !os.IsNotExist(err) {
+		t.Fatalf("outgoing Antigravity temp dir %s leaked after switch to Claude", agyDir)
+	}
+
+	// Part 2: Same-backend live switch (claude -> claude) where replacement fails Start
+	// runs full OnSessionFlush (releasing lease), marks session stopped, and returns
+	// ErrSwitchStoppedPrevious so callers do not claim the old runner stayed live.
+	mgr2, db2, proj2, sess2 := openSwitchTestManager(t)
+	origClaude := newFakeSwitchRunner("claude-orig-2", false)
+	_, c2 := context.WithCancel(context.Background())
+	rs2 := &runningSession{
+		session:       sess2,
+		runner:        origClaude,
+		cancel:        c2,
+		outputBuffer:  NewOutputBuffer(4096),
+		monitoredDone: make(chan struct{}),
+	}
+	mgr2.mu.Lock()
+	mgr2.sessions[sess2.ID] = rs2
+	mgr2.mu.Unlock()
+	go mgr2.monitorSession(sess2.ID, rs2)
+
+	flushed2 := 0
+	mgr2.OnSessionFlush = func(id string) {
+		if id == sess2.ID {
+			flushed2++
+		}
+	}
+	mgr2.switchRunnerFactory = func(p *database.Project, b BackendStrategy, env map[string]string, out func([]byte), args []string, cfg *SessionConfig, _ func(string, string) (string, error)) (Runner, error) {
+		r := newFakeSwitchRunner("", cfg.Staging)
+		r.startErr = errors.New("replacement claude failed to start")
+		return r, nil
+	}
+
+	_, err := mgr2.SwitchSessionHarness(ctx, SwitchHarnessManagerRequest{
+		Session:       sess2,
+		Project:       proj2,
+		TargetBackend: "claude_code",
+		TargetModel:   "sonnet",
+		TargetEffort:  "high",
+	})
+	if !errors.Is(err, ErrSwitchStoppedPrevious) {
+		t.Fatalf("expected ErrSwitchStoppedPrevious on failed same-backend live switch, got %v", err)
+	}
+	if flushed2 != 1 {
+		t.Fatalf("expected OnSessionFlush called on failed same-backend switch so worktree lease is released, got %d", flushed2)
+	}
+	dbSess2, _ := db2.GetSession(ctx, sess2.ID)
+	if dbSess2.Status != "stopped" {
+		t.Fatalf("expected DB status stopped after failed same-backend switch, got %q", dbSess2.Status)
 	}
 }

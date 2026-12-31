@@ -1048,6 +1048,9 @@ func (s *SessionService) SendInputWithAck(ctx context.Context, command SendSessi
 	}
 	s.expectInput(ctx, command.SessionID, text, command.Authorization.Actor, via)
 	if err := s.writeLine(ctx, command.SessionID, text); err != nil {
+		if errors.Is(err, runtime.ErrSessionSwitching) {
+			return SendInputResult{}, conflictError("session_switching", "The session is currently switching harnesses; retry once the switch completes")
+		}
 		return SendInputResult{}, err
 	}
 	s.publish(ctx, SessionChange{Action: "input_sent", ID: command.SessionID, Actor: command.Authorization.Actor})

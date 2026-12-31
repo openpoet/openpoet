@@ -58,13 +58,18 @@ type SessionHarnessSwitchUpdate struct {
 	HookTokenHash     string
 }
 
+// ErrSegmentChanged is returned by CommitHarnessSwitch when another transition
+// modified the session's active segment between preflight and commit.
+var ErrSegmentChanged = errors.New("session active segment changed during harness switch")
+
 // HarnessSwitchCommitParams describes an atomic harness switch commit.
 type HarnessSwitchCommitParams struct {
-	SessionID      string
-	ClosingSegment SessionSegment
-	OpeningSegment SessionSegment
-	SessionUpdate  SessionHarnessSwitchUpdate
-	SwitchedAt     time.Time
+	SessionID          string
+	ExpectedSegmentSeq *int // when non-nil, commit verifies latest segment seq matches (0 = no segments yet)
+	ClosingSegment     SessionSegment
+	OpeningSegment     SessionSegment
+	SessionUpdate      SessionHarnessSwitchUpdate
+	SwitchedAt         time.Time
 }
 
 // migrateV137 creates the session_segments table for multi-harness session
@@ -129,6 +134,16 @@ func (d *DB) CommitHarnessSwitch(ctx context.Context, p HarnessSwitchCommitParam
 		hasExisting = false
 	} else if err != nil {
 		return nil, nil, fmt.Errorf("lookup latest session segment: %w", err)
+	}
+
+	if p.ExpectedSegmentSeq != nil {
+		actualSeq := 0
+		if hasExisting {
+			actualSeq = current.Seq
+		}
+		if actualSeq != *p.ExpectedSegmentSeq {
+			return nil, nil, fmt.Errorf("%w: expected seq %d, found %d", ErrSegmentChanged, *p.ExpectedSegmentSeq, actualSeq)
+		}
 	}
 
 	closedSeg := p.ClosingSegment

@@ -617,6 +617,13 @@ func main() {
 			}
 		}
 	}
+	sessionMgr.OnSessionHarnessSwitchCleanup = func(sessionID string) {
+		log.Printf("[Session] >>> OnSessionHarnessSwitchCleanup callback fired for session %s", sessionID[:8])
+		otelHandler.FlushSession(sessionID)
+		coord.ForgetSession(sessionID)
+		go notifService.MarkSessionRead(context.Background(), sessionID)
+		hookHandler.ClearSession(sessionID)
+	}
 	sessionMgr.OnSessionEnd = func(sessionID string, output []byte) {
 		log.Printf("[AI-Session] >>> OnSessionEnd callback fired for session %s (outputLen=%d)", sessionID[:8], len(output))
 		// Stop structured view watcher for this session

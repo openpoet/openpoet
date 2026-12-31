@@ -21,6 +21,14 @@ type SessionHarnessSwitcher interface {
 	IsSessionBusy(string) bool
 }
 
+// SessionSwitchCoordinator is optionally implemented by *session.Manager to
+// hold the per-session lifecycle lock (shared with StopSession and
+// ReopenSession) and block incoming writes across the entire history read,
+// handoff build, staging, and commit critical section.
+type SessionSwitchCoordinator interface {
+	BeginSessionSwitch(sessionID string) func()
+}
+
 // SessionSegmentStore provides read access to per-segment records and
 // codex_transcript_events row watermarks.
 type SessionSegmentStore interface {
@@ -190,6 +198,26 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 	}
 	if utf8.RuneCountInString(reason) > 500 {
 		return nil, validationError("reason_too_long", "reason must not exceed 500 characters")
+	}
+
+	// Acquire the per-session lifecycle lock (shared with StopSession and
+	// ReopenSession) and block concurrent terminal/prompt input BEFORE reading
+	// session state, segments, or transcript history (Items 3 & 4).
+	lifecycleLockHeld := false
+	if coord, ok := s.harnessSwitcher.(SessionSwitchCoordinator); ok {
+		releaseSwitch := coord.BeginSessionSwitch(command.SessionID)
+		defer releaseSwitch()
+		lifecycleLockHeld = true
+	}
+
+	// Also serialize against in-flight SendInputWithAck delivery so no prompt
+	// slips into the outgoing runner while history is being frozen.
+	if !s.inputs.acquire(command.SessionID) {
+		if !command.Force {
+			return nil, conflictError("session_busy", "Another input is currently being delivered to this session; wait until it finishes or pass force=true")
+		}
+	} else {
+		defer s.inputs.release(command.SessionID)
 	}
 
 	sess, err := s.getSession(ctx, command.SessionID)
@@ -435,6 +463,11 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 		switchedBy = "user"
 	}
 
+	expectedSegmentSeq := 0
+	if len(priorSegments) > 0 {
+		expectedSegmentSeq = priorSegments[len(priorSegments)-1].Seq
+	}
+
 	mgrRes, err := s.harnessSwitcher.SwitchSessionHarness(ctx, runtime.SwitchHarnessManagerRequest{
 		Session:              sess,
 		Project:              targetProject,
@@ -449,6 +482,8 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 		Reason:               reason,
 		SwitchedBy:           switchedBy,
 		Force:                command.Force,
+		LifecycleLockHeld:    lifecycleLockHeld,
+		ExpectedSegmentSeq:   &expectedSegmentSeq,
 		OutgoingSnapshotJSON: outgoingSnapshotJSON,
 		CodexRowIDWatermark:  watermark,
 		EnvVars:              environment,
@@ -456,8 +491,17 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 	})
 	if err != nil {
 		releaseLaneOnError()
+		if errors.Is(err, runtime.ErrSwitchStoppedPrevious) {
+			if s.creation.Workspaces != nil {
+				_ = s.creation.Workspaces.ReleaseForSession(ctx, sess.ID)
+			}
+			return nil, fmt.Errorf("failed to switch harness: the previous runner had to be stopped first and the replacement failed to start; the session is now stopped (history preserved — you can reopen or retry switching): %w", err)
+		}
 		if errors.Is(err, runtime.ErrSessionBusy) {
 			return nil, conflictError("session_busy", "The session currently has an active turn or pending approval; wait until it is idle, stop it, or pass force=true to interrupt and switch")
+		}
+		if errors.Is(err, runtime.ErrSessionChanged) || errors.Is(err, database.ErrSegmentChanged) {
+			return nil, conflictError("session_changed", "The session state or active segment changed while switching harnesses; refresh and retry")
 		}
 		if errors.Is(err, runtime.ErrSessionSettingsUnresolved) {
 			return nil, validationError("runtime_settings_unconfigured", err.Error())

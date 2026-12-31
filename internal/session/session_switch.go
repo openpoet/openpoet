@@ -23,6 +23,19 @@ import (
 // active runner has an in-flight turn or pending approval and Force is false.
 var ErrSessionBusy = errors.New("session is currently busy with an active turn")
 
+// ErrSessionSwitching is returned when user or automation input arrives while
+// a harness switch is actively staging and committing for the session.
+var ErrSessionSwitching = errors.New("session is currently switching harnesses")
+
+// ErrSessionChanged is returned when the session's active runner exited or was
+// replaced while a replacement harness was staging.
+var ErrSessionChanged = errors.New("session runner state changed during harness switch")
+
+// ErrSwitchStoppedPrevious wraps an error from a same-backend live switch that
+// had to stop the previous runner before booting the replacement, so callers
+// know the session is now stopped (history preserved) rather than still live.
+var ErrSwitchStoppedPrevious = errors.New("previous runner was stopped before replacement failed")
+
 // BusyReporter is implemented by structured runners (Codex, Antigravity ACP)
 // that know accurately whether a turn or approval is currently active.
 type BusyReporter interface {
@@ -57,6 +70,8 @@ type SwitchHarnessManagerRequest struct {
 	Reason               string
 	SwitchedBy           string
 	Force                bool
+	LifecycleLockHeld    bool // set true when caller already holds BeginSessionSwitch(sessionID)
+	ExpectedSegmentSeq   *int // optional CAS guard on latest session_segments.seq
 	OutgoingSnapshotJSON string
 	CodexRowIDWatermark  int64
 	EnvVars              map[string]string
@@ -89,7 +104,7 @@ func (m *Manager) IsSessionBusy(sessionID string) bool {
 	return false
 }
 
-func (m *Manager) sessionSwitchLock(sessionID string) *sync.Mutex {
+func (m *Manager) sessionLifecycleLock(sessionID string) *sync.Mutex {
 	m.switchLocksMu.Lock()
 	defer m.switchLocksMu.Unlock()
 	if m.switchLocks == nil {
@@ -101,6 +116,37 @@ func (m *Manager) sessionSwitchLock(sessionID string) *sync.Mutex {
 		m.switchLocks[sessionID] = mu
 	}
 	return mu
+}
+
+func (m *Manager) isSessionSwitching(sessionID string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.switchingSessions[sessionID]
+}
+
+// BeginSessionSwitch acquires the session's lifecycle lock (shared with
+// StopSession and ReopenSession) and blocks incoming terminal/prompt writes
+// until the returned release function is called.
+func (m *Manager) BeginSessionSwitch(sessionID string) func() {
+	lock := m.sessionLifecycleLock(sessionID)
+	lock.Lock()
+	m.mu.Lock()
+	if m.switchingSessions == nil {
+		m.switchingSessions = make(map[string]bool)
+	}
+	m.switchingSessions[sessionID] = true
+	m.mu.Unlock()
+	released := false
+	return func() {
+		if released {
+			return
+		}
+		released = true
+		m.mu.Lock()
+		delete(m.switchingSessions, sessionID)
+		m.mu.Unlock()
+		lock.Unlock()
+	}
 }
 
 // TargetProjectForSwitch constructs a shallow project copy configured for
@@ -142,9 +188,10 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 		return nil, errors.New("session and project are required")
 	}
 	sessionID := req.Session.ID
-	lock := m.sessionSwitchLock(sessionID)
-	lock.Lock()
-	defer lock.Unlock()
+	if !req.LifecycleLockHeld {
+		release := m.BeginSessionSwitch(sessionID)
+		defer release()
+	}
 
 	if !req.Force && m.IsSessionBusy(sessionID) {
 		return nil, ErrSessionBusy
@@ -288,6 +335,25 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 	sameBackendLive := oldRS != nil && oldRS.session != nil &&
 		string(GetBackend(oldRS.session.Backend).Type()) == string(targetType)
 
+	cleanupSameBackendFailure := func(cause error) error {
+		claudeEffortLastScan.Delete(sessionID)
+		if oldRS != nil {
+			cleanupAntigravityTempDir(oldRS.session, sessionID)
+		}
+		if m.attention != nil {
+			m.attention.Forget(sessionID)
+		}
+		m.forgetInteraction(sessionID)
+		_ = m.db.EndSession(ctx, sessionID, "stopped")
+		if m.OnSessionFlush != nil {
+			m.OnSessionFlush(sessionID)
+		}
+		if m.hub != nil {
+			m.hub.BroadcastSessionStatus(sessionID, "stopped")
+		}
+		return fmt.Errorf("%w: %v", ErrSwitchStoppedPrevious, cause)
+	}
+
 	// For same-backend live switches (e.g. codex -> codex under concurrent
 	// session limits), stop the outgoing runner first so the provider slot is freed.
 	if sameBackendLive {
@@ -303,13 +369,13 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 		case <-oldRS.runner.Done():
 		case <-time.After(3 * time.Second):
 		}
+		cleanupAntigravityTempDir(oldRS.session, sessionID)
 	}
 
 	runner, err := m.createSwitchRunner(targetProject, targetBackend, envVars, outputHandler, cliArgs, cfg, req.DecryptFunc)
 	if err != nil {
 		if sameBackendLive {
-			_ = m.db.EndSession(ctx, sessionID, "stopped")
-			m.hub.BroadcastSessionStatus(sessionID, "stopped")
+			return nil, cleanupSameBackendFailure(fmt.Errorf("failed to create target runner: %w", err))
 		}
 		return nil, fmt.Errorf("failed to create target runner: %w", err)
 	}
@@ -319,8 +385,7 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 		cancel()
 		_ = runner.Stop()
 		if sameBackendLive {
-			_ = m.db.EndSession(ctx, sessionID, "stopped")
-			m.hub.BroadcastSessionStatus(sessionID, "stopped")
+			return nil, cleanupSameBackendFailure(fmt.Errorf("failed to start %s runner: %w", targetType, err))
 		}
 		return nil, fmt.Errorf("failed to start %s runner: %w", targetType, err)
 	}
@@ -338,16 +403,53 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 			case <-runner.Done():
 				waitErr := runner.Wait()
 				cancel()
-				if sameBackendLive {
-					_ = m.db.EndSession(ctx, sessionID, "stopped")
-					m.hub.BroadcastSessionStatus(sessionID, "stopped")
-				}
 				if waitErr == nil {
 					waitErr = errors.New("runner exited immediately after start")
+				}
+				if sameBackendLive {
+					return nil, cleanupSameBackendFailure(fmt.Errorf("%s exited immediately during switch: %w", targetType, waitErr))
 				}
 				return nil, fmt.Errorf("%s exited immediately during switch: %w", targetType, waitErr)
 			case <-time.After(probeWait):
 			}
+		}
+	}
+
+	// Re-check busy guard and runner identity right before committing so a turn
+	// or unexpected runner exit during staging cannot corrupt DB or swap state.
+	if !req.Force && !sameBackendLive && m.IsSessionBusy(sessionID) {
+		cancel()
+		_ = runner.Stop()
+		return nil, ErrSessionBusy
+	}
+	m.mu.Lock()
+	if sameBackendLive {
+		if m.sessions[sessionID] != nil {
+			m.mu.Unlock()
+			cancel()
+			_ = runner.Stop()
+			return nil, ErrSessionChanged
+		}
+	} else {
+		if m.sessions[sessionID] != oldRS {
+			m.mu.Unlock()
+			cancel()
+			_ = runner.Stop()
+			return nil, ErrSessionChanged
+		}
+		if oldRS != nil {
+			// Prevent monitorSession from writing EndSession("error") if oldRS
+			// exits while CommitHarnessSwitch is executing.
+			oldRS.switching = true
+		}
+	}
+	m.mu.Unlock()
+
+	revertOldSwitching := func() {
+		if oldRS != nil && !sameBackendLive {
+			m.mu.Lock()
+			oldRS.switching = false
+			m.mu.Unlock()
 		}
 	}
 
@@ -380,8 +482,9 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 
 	now := time.Now()
 	closedSeg, openedSeg, err := m.db.CommitHarnessSwitch(ctx, database.HarnessSwitchCommitParams{
-		SessionID:  sessionID,
-		SwitchedAt: now,
+		SessionID:          sessionID,
+		ExpectedSegmentSeq: req.ExpectedSegmentSeq,
+		SwitchedAt:         now,
 		ClosingSegment: database.SessionSegment{
 			Backend:                req.Session.Backend,
 			Harness:                req.Session.Harness,
@@ -428,42 +531,66 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 		},
 	})
 	if err != nil {
+		revertOldSwitching()
 		cancel()
 		_ = runner.Stop()
 		if sameBackendLive {
-			_ = m.db.EndSession(ctx, sessionID, "stopped")
-			m.hub.BroadcastSessionStatus(sessionID, "stopped")
+			return nil, cleanupSameBackendFailure(fmt.Errorf("commit harness switch: %w", err))
 		}
 		return nil, fmt.Errorf("commit harness switch: %w", err)
 	}
 
-	// Atomically swap runningSession pointer in Manager.
+	// Atomically swap runningSession pointer in Manager and preserve active
+	// terminal geometry (Item 11: avoid resetting a wide terminal back to 80x24).
 	newRS := &runningSession{
-		session:      &updatedSess,
-		runner:       runner,
-		cancel:       cancel,
-		output:       make(chan []byte, 100),
-		outputBuffer: outputBuffer,
-		remote:       targetProject.Type != "local",
+		session:       &updatedSess,
+		runner:        runner,
+		cancel:        cancel,
+		output:        make(chan []byte, 100),
+		outputBuffer:  outputBuffer,
+		monitoredDone: make(chan struct{}),
+		remote:        targetProject.Type != "local",
 	}
 
-	if targetProject.Type == "local" {
-		m.resetScreen(sessionID, 24, 80)
-	} else {
-		m.resetScreen(sessionID, 48, 164)
+	var targetRows, targetCols uint16 = 24, 80
+	if targetProject.Type != "local" {
+		targetRows, targetCols = 48, 164
 	}
+	hasKnownSize := false
+
+	m.forgetInteraction(sessionID)
 
 	m.mu.Lock()
-	if oldRS != nil && !sameBackendLive {
-		oldRS.switching = true
+	if len(m.clientSizes[sessionID]) > 0 {
+		targetRows, targetCols = m.computeMinSize(sessionID)
+		hasKnownSize = targetRows > 0 && targetCols > 0
+	} else if sz, ok := m.ptySizes[sessionID]; ok && sz.Rows > 0 && sz.Cols > 0 {
+		targetRows, targetCols = sz.Rows, sz.Cols
+		hasKnownSize = true
+	}
+	if hasKnownSize {
+		m.ptySizes[sessionID] = TermSize{Rows: targetRows, Cols: targetCols}
 	}
 	m.sessions[sessionID] = newRS
 	m.mu.Unlock()
+
+	m.resetScreen(sessionID, int(targetRows), int(targetCols))
+	if hasKnownSize {
+		if resizeErr := runner.Resize(targetRows, targetCols); resizeErr != nil {
+			log.Printf("[Session] %s: resize replacement runner to %dx%d: %v", sessionID, targetCols, targetRows, resizeErr)
+		}
+	}
 
 	if m.attention != nil {
 		m.attention.Forget(sessionID)
 	}
 	claudeEffortLastScan.Delete(sessionID)
+	// Item 12: run switch-specific cleanup for the outgoing runner (OTEL flush,
+	// hook turn/mode/alwaysAllow reset, conflict radar claims, stale alerts)
+	// WITHOUT releasing the workspace lease still owned by the new runner.
+	if m.OnSessionHarnessSwitchCleanup != nil {
+		m.OnSessionHarnessSwitchCleanup(sessionID)
+	}
 
 	// Transition runner out of staging and flush buffered startup output.
 	stageMu.Lock()
@@ -480,12 +607,26 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 		sr.CommitStaging()
 	}
 
-	// Gracefully stop the outgoing cross-backend runner now that the replacement is live.
+	// Gracefully stop the outgoing cross-backend runner now that the replacement
+	// is live, and remove its Antigravity temp dir once it exits.
 	if oldRS != nil && !sameBackendLive {
 		go func(outgoing *runningSession) {
 			outgoing.cancel()
 			if stopErr := outgoing.runner.Stop(); stopErr != nil {
 				log.Printf("[Session] %s: stop outgoing runner after harness switch: %v", sessionID, stopErr)
+			}
+			select {
+			case <-outgoing.runner.Done():
+			case <-time.After(5 * time.Second):
+			}
+			if outgoing.session != nil && BackendType(outgoing.session.Backend) == BackendAntigravity {
+				m.mu.RLock()
+				cur := m.sessions[sessionID]
+				curIsAgy := cur != nil && cur.session != nil && BackendType(cur.session.Backend) == BackendAntigravity
+				m.mu.RUnlock()
+				if !curIsAgy {
+					cleanupAntigravityTempDir(outgoing.session, sessionID)
+				}
 			}
 		}(oldRS)
 	}
