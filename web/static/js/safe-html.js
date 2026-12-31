@@ -5,7 +5,7 @@
  * or cards goes through one of these helpers:
  *   markdown(text)   HTML for innerHTML, or null when it cannot be produced
  *   jsString(value)  a value inside a single-quoted string of an inline handler
- *   color(value)     a hex color inside a style attribute
+ *   color(value)     any CSS color as #rrggbb, for a style attribute
  *   webURL(value)    an http(s) URL (or app path) to open, or null
  */
 class SafeHTML {
@@ -67,8 +67,37 @@ class SafeHTML {
             .replace(/>/g, '&gt;');
     }
 
+    /**
+     * Always #rrggbb, so that a caller can append an alpha suffix ("22").
+     * Transparency in the value is dropped; what is not a color gives the
+     * fallback.
+     */
     static color(value, fallback = '#7aa2f7') {
-        return /^#[0-9a-f]{3,8}$/i.test(value || '') ? value : fallback;
+        const text = String(value ?? '').trim();
+        const long = /^#([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(text);
+        if (long) return `#${long[1]}`;
+        const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])[0-9a-f]?$/i.exec(text);
+        if (short) return `#${short.slice(1).map(digit => digit + digit).join('')}`;
+
+        // red, rgb(), hsl(), var(): the browser resolves them.
+        const probe = document.createElement('span');
+        probe.style.color = text;
+        if (!probe.style.color) return fallback;
+        document.documentElement.appendChild(probe);
+        const resolved = getComputedStyle(probe).color;
+        probe.remove();
+        let channels = /^rgba?\((\d+), (\d+), (\d+)/.exec(resolved)?.slice(1).map(Number);
+        if (!channels) {
+            // oklch(), color() and the like keep their notation: paint one pixel.
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 1;
+            const context = canvas.getContext('2d');
+            if (!context) return fallback;
+            context.fillStyle = resolved;
+            context.fillRect(0, 0, 1, 1);
+            channels = [...context.getImageData(0, 0, 1, 1).data].slice(0, 3);
+        }
+        return `#${channels.map(channel => channel.toString(16).padStart(2, '0')).join('')}`;
     }
 
     static webURL(value) {

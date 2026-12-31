@@ -597,7 +597,16 @@ func (h *FileHandler) PreviewProjectFile(w http.ResponseWriter, r *http.Request)
 	h.streamProjectFile(w, project, filePath, false, previewRoot)
 }
 
+// previewContentSecurityPolicy is sent with every file served inline. As with
+// rendered artifacts, scripts run in an opaque origin even when the URL is
+// opened in a tab instead of the viewer's sandboxed iframe. Unlike an artifact,
+// a previewed page loads its own files, so nothing else is restricted.
+const previewContentSecurityPolicy = "sandbox allow-scripts"
+
 func (h *FileHandler) streamProjectFile(w http.ResponseWriter, project *database.Project, filePath string, attachment bool, previewRoot string) {
+	if !attachment {
+		w.Header().Set("Content-Security-Policy", previewContentSecurityPolicy)
+	}
 	if project.Type == "local" {
 		fm := files.NewLocalFileManager(project.Path)
 		reader, fileInfo, err := fm.ReadStream(filePath)
