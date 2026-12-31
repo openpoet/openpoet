@@ -53,8 +53,9 @@ type InputError struct {
 func (e *InputError) Error() string { return e.Message }
 
 // rejectInput tells the client that a message it sent did not reach the agent,
-// with the message's text so the user does not lose it.
-func (c *Client) rejectInput(ctx context.Context, kind, text string, err error) {
+// with the message's text so the user does not lose it. It runs in the reader,
+// so it never waits: a client too far behind to take it gets only the log.
+func (c *Client) rejectInput(kind, text string, err error) {
 	code := "input_failed"
 	var inputErr *InputError
 	if errors.As(err, &inputErr) {
@@ -64,7 +65,8 @@ func (c *Client) rejectInput(ctx context.Context, kind, text string, err error) 
 	case c.send <- &Message{Type: MsgTypeInputRejected, Data: map[string]string{
 		"kind": kind, "text": text, "code": code, "message": err.Error(),
 	}, Timestamp: time.Now()}:
-	case <-ctx.Done():
+	default:
+		log.Printf("WebSocket client %s: buffer full, refusal of %s (%s) not delivered", c.ID[:8], kind, code)
 	}
 }
 
@@ -186,7 +188,7 @@ func (c *Client) ReadPump(ctx context.Context) {
 					input = sanitizeTerminalClientInput(input)
 					if input != "" {
 						if err := handler([]byte(input)); err != nil {
-							c.rejectInput(ctx, msg.Type, input, err)
+							c.rejectInput(msg.Type, input, err)
 						}
 					}
 				}
@@ -210,7 +212,7 @@ func (c *Client) ReadPump(ctx context.Context) {
 							bs[i] = 0x7f
 						}
 						if err := handler(bs); err != nil {
-							c.rejectInput(ctx, msg.Type, edit.Text, err)
+							c.rejectInput(msg.Type, edit.Text, err)
 							continue
 						}
 						// Wait proportional to count: base 30ms + 1ms per backspace (cap at 500ms)
@@ -223,7 +225,7 @@ func (c *Client) ReadPump(ctx context.Context) {
 					if len(edit.Text) > 0 {
 						if text := sanitizeTerminalClientInput(edit.Text); text != "" {
 							if err := handler([]byte(text)); err != nil {
-								c.rejectInput(ctx, msg.Type, text, err)
+								c.rejectInput(msg.Type, text, err)
 							}
 						}
 					}
@@ -240,13 +242,13 @@ func (c *Client) ReadPump(ctx context.Context) {
 					input = sanitizeTerminalClientInput(input)
 					if len(input) > 0 {
 						if err := handler([]byte(input)); err != nil {
-							c.rejectInput(ctx, msg.Type, input, err)
+							c.rejectInput(msg.Type, input, err)
 							continue
 						}
 						time.Sleep(150 * time.Millisecond)
 					}
 					if err := handler([]byte("\r")); err != nil {
-						c.rejectInput(ctx, msg.Type, input, err)
+						c.rejectInput(msg.Type, input, err)
 					}
 				}
 			}
@@ -272,13 +274,13 @@ func (c *Client) ReadPump(ctx context.Context) {
 							}
 						}
 						if typeErr != nil {
-							c.rejectInput(ctx, msg.Type, input, typeErr)
+							c.rejectInput(msg.Type, input, typeErr)
 							continue
 						}
 						time.Sleep(50 * time.Millisecond)
 					}
 					if err := handler([]byte("\r")); err != nil {
-						c.rejectInput(ctx, msg.Type, input, err)
+						c.rejectInput(msg.Type, input, err)
 					}
 				}
 			}
