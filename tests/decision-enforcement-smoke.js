@@ -127,7 +127,7 @@ async function run(profile, owner) {
     const card = cards[0];
     assert.equal(card.dedupe_key, `artifact:${artifactID}`);
     assert.equal(card.kind, 'choice');
-    assert.equal(card.question, `«Rollout ${MARK}»: 2 decisões esperando você`);
+    assert.ok(card.question.endsWith('(e mais 1 decisão)') && !card.question.includes(MARK), `question ${card.question}`);
     assert.deepEqual(JSON.parse(card.options_json).map(o => [o.id, o.label]), [['artifact', 'Vou responder no Artifact'], ['recommended', 'Seguir com as recomendações']]);
     assert.equal(card.recommended, 'recommended');
     assert.ok(isOpen(card), `status ${card.status}`);
@@ -136,7 +136,7 @@ async function run(profile, owner) {
     await page.goto(`${baseURL}/app/decision/D-${card.number}`, { waitUntil: 'networkidle' });
     const node = page.locator(`.decision-card[data-id="${card.id}"]`);
     await node.waitFor({ state: 'visible', timeout: 10000 });
-    await assert.doesNotReject(node.locator('.decision-question').filter({ hasText: '2 decisões esperando você' }).waitFor({ timeout: 5000 }));
+    await assert.doesNotReject(node.locator('.decision-question').filter({ hasText: '(e mais 1 decisão)' }).waitFor({ timeout: 5000 }));
     await assert.doesNotReject(node.getByText('Seguir com as recomendações').first().waitFor({ timeout: 5000 }));
     const open = node.locator('.decision-read');
     assert.equal((await open.textContent()).trim(), 'Open the artifact');
@@ -148,13 +148,13 @@ async function run(profile, owner) {
     const q3 = '\n {"id":"Q3","prompt":"Which channels?","type":"multi","recommended":["mail","chat"],"options":[{"id":"mail","label":"Mail"},{"id":"chat","label":"Chat"},{"id":"sms","label":"SMS"}]},';
     const updated = await api(page, 'PUT', `/api/artifacts/${artifactID}`, { html: pageWithQuestions(MARK, '<p>v2</p>', q3), base_version: 1 }, owner.token);
     assert.equal(updated.status, 200, `update: ${updated.text}`);
-    await waitFor(() => { const rows = artifactCards(artifactID); return rows.length === 1 && rows[0].question.endsWith(': 3 decisões esperando você'); }, 'the card counts the new question');
+    await waitFor(() => { const rows = artifactCards(artifactID); return rows.length === 1 && rows[0].question.endsWith('(e mais 2 decisões)'); }, 'the card counts the new question');
     assert.equal(artifactCards(artifactID)[0].id, card.id, 'the same card');
 
     // 3. Q2 answered in the artifact: the same card now counts 2.
     const answered = await api(page, 'PUT', `/api/artifacts/${artifactID}/answers`, { answers: [{ question: 'Q2', options: ['us'] }] });
     assert.ok(answered.status === 200 || answered.status === 201, `answers: ${answered.text}`);
-    await waitFor(() => { const rows = artifactCards(artifactID); return rows.length === 1 && rows[0].question.endsWith(': 2 decisões esperando você'); }, 'the card counts what still waits');
+    await waitFor(() => { const rows = artifactCards(artifactID); return rows.length === 1 && rows[0].question.endsWith('(e mais 1 decisão)'); }, 'the card counts what still waits');
 
     // 4. "Seguir com as recomendações": the recommended options are recorded
     // in the artifact, and no card stays open.

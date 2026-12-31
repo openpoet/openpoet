@@ -73,7 +73,7 @@ func TestDeferredAndDecidedQuestionsDoNotWait(t *testing.T) {
 	// decided ones do not.
 	api.syncArtifactDecision(ctx, artifact)
 	open := sessionCards(t, api, "sess-enf", "queued", "on_desk")
-	if len(open) != 1 || !strings.Contains(open[0].Question, ": 2 decisões") || !strings.Contains(open[0].Context, "Ship it today?") ||
+	if len(open) != 1 || open[0].Question != "Ship it today? (e mais 1 decisão)" ||
 		!strings.Contains(open[0].Context, "Which region?") || strings.Contains(open[0].Context, "Billing model?") || strings.Contains(open[0].Context, "Which gateway?") {
 		t.Fatalf("open cards = %+v", open)
 	}
@@ -196,7 +196,7 @@ func TestDeskShowsTheArtifactCardWhileAQuestionStillWaits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != "on_desk" || !strings.HasSuffix(got.Question, ": 1 decisão esperando você") || strings.Contains(got.Context, "Ship it today?") {
+	if got.Status != "on_desk" || strings.Contains(got.Question, "Ship it today?") || strings.Contains(got.Context, "Ship it today?") {
 		t.Fatalf("card on the desk = status %s question %q context %q", got.Status, got.Question, got.Context)
 	}
 }

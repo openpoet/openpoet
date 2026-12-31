@@ -534,6 +534,7 @@ func AllToolDefs() []ToolDef {
 			Description: "Put a question to the person through OpenPoet's decision queue instead of waiting in the terminal. " +
 				"Use it for EVERYTHING that depends on the account owner's answer (approving a plan, choosing between options, an OK to deploy, a doubt): never ask them only in the chat or at the end of a turn. The card waits in a queue ordered by urgency, deadline and effort, and the person answers it in the web or mobile app (or another channel) when it reaches the desk. " +
 				"Ask ONE short question with self-contained context (40-700 characters: what is at stake, what you found, what each option implies), so it can be answered without opening anything else. " +
+				"It is read on a phone in seconds: put what is at stake first, one idea per line, and \"- \" items for parallel facts instead of one long paragraph; do not repeat the question, the project or the session in the context (the card shows them). " +
 				"The answer comes back to this session as a message starting with \"[OpenPoet decision D-N answered]\" while it runs; if this session was stopped, read it with get_decision. " +
 				"The answer authorizes only what the card asked (say it in authorizes), nothing more. Use urgency now only when the deadline is within 24 hours or work is blocked (blocked). " +
 				"Calling it again with the same dedupe_key while the card is open does not create a second card: it updates urgency, deadline, context or blocked. " +
@@ -544,7 +545,7 @@ func AllToolDefs() []ToolDef {
 				Type: "object",
 				Properties: map[string]ToolPropertySchema{
 					"question": {Type: "string", Description: "One short question (up to 200 characters)"},
-					"context":  {Type: "string", Description: "Self-contained context, 40 to 700 characters"},
+					"context":  {Type: "string", Description: "Self-contained context, 40 to 700 characters: short lines, \"- \" items for lists, without repeating the question"},
 					"kind":     {Type: "string", Description: "choice (pick one option), yes_no, open (free answer) or read (read a document, then answer)", Enum: []string{"choice", "yes_no", "open", "read"}},
 					"options": {Type: "array", Description: "2 to 5 options; required for choice, optional otherwise", MaxItems: 5, Items: &ToolPropertySchema{
 						Type: "object",

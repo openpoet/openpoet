@@ -118,7 +118,7 @@ func TestDecisionPromptCardFromSessionQuestion(t *testing.T) {
 	if len(command.Options) != 2 || command.Options[1].ID != "2" || command.Options[1].Consequence != "deny" {
 		t.Fatalf("options = %+v", command.Options)
 	}
-	if !strings.Contains(command.Context, "rm -rf build") || len([]rune(command.Context)) < 40 || command.Authorizes != "only this call of AskUserQuestion" {
+	if strings.Contains(command.Context, "rm -rf build") || len([]rune(command.Context)) < 40 || command.Authorizes != "só esta resposta à pergunta da sessão" {
 		t.Fatalf("context = %q authorizes=%q", command.Context, command.Authorizes)
 	}
 	// A menu that takes no text is a strict choice; one that takes text is not.
@@ -134,15 +134,15 @@ func TestDecisionPromptCardFromSessionQuestion(t *testing.T) {
 	if _, fits := decisionPromptCard(session, "web", multi); fits {
 		t.Fatal("a multi-question prompt became a card")
 	}
-	long := strings.Repeat("a long question ", 20) + "the end?"
+	long := strings.Repeat("a long explanation ", 20) + "ends here. Go on?"
 	cut := &sessionprompt.Question{ID: "q-4", Kind: sessionprompt.KindAskUserQuestion, Text: long, ToolName: "AskUserQuestion",
 		Options: []sessionprompt.Option{{Index: 1, Label: "Yes"}, {Index: 2, Label: "No"}}}
 	command, fits = decisionPromptCard(session, "web", cut)
-	if !fits || !strings.HasSuffix(command.Question, "…") || len([]rune(command.Question)) != 200 {
+	if !fits || command.Question != "Go on?" {
 		t.Fatalf("long question title = %q", command.Question)
 	}
-	// The web card shows the context's first paragraph as the full title.
-	if !strings.HasPrefix(command.Context, oneLine(long)+"\n\nSession ") {
+	// The rest of a long question is in the context, whole and said once.
+	if want := strings.TrimSuffix(long, " Go on?") + "\n\nA sessão está parada"; !strings.HasPrefix(command.Context, want) {
 		t.Fatalf("long question context = %q", command.Context)
 	}
 	free := &sessionprompt.Question{ID: "q-3", Kind: sessionprompt.KindAskUserQuestion, Text: "What name?", AcceptsText: true}

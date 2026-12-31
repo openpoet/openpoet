@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"openpoet/internal/application"
 	"openpoet/internal/database"
@@ -207,7 +208,7 @@ func (a *API) syncArtifactDecision(ctx context.Context, artifact application.Art
 
 	refreshed, err := decisions.RefreshOpenByKey(ctx, owner, key, application.RefreshDecisionCommand{
 		Question: &command.Question, Context: &command.Context, Options: command.Options,
-		Recommended: &command.Recommended, OriginRef: &origin,
+		Recommended: &command.Recommended, OriginRef: &origin, Monitor: true,
 	}, system)
 	if err != nil {
 		log.Printf("[decisions] updating the card of artifact %s failed: %v", artifact.ID, err)
@@ -364,64 +365,131 @@ func (a *API) decisionArtifactAlreadyAsked(ctx context.Context, artifactID strin
 	return len(decisionArtifactWithout(pending, a.decisionArtifactCardQuestions(ctx, artifactID, answered))) == 0
 }
 
+// decisionArtifactTitle is what the card of an artifact asks: its first
+// pending question, and how many more wait. asked is what it takes from that
+// question ("" when it does not fit). The artifact's name is in the card's
+// origin, not here.
+func decisionArtifactTitle(pending []application.ArtifactQuestionView) (title, asked string) {
+	more := ""
+	if n := len(pending) - 1; n > 0 {
+		more = " (e " + plural(n, "mais 1 decisão", "mais %d decisões") + ")"
+	}
+	asked, _ = decisionTitle(pending[0].Prompt, decisionTitleLimit-utf8.RuneCountInString(more))
+	if asked == "" {
+		return plural(len(pending), "Uma decisão deste Artifact espera a sua resposta", "%d decisões deste Artifact esperam a sua resposta"), ""
+	}
+	return asked + more, asked
+}
+
+// decisionNoteLimit keeps many recommended options from taking the card.
+const decisionNoteLimit = 1000
+
+// decisionArtifactNote is what is known of a question besides its prompt: the
+// recommended answer, set apart by an arrow ("" when there is none). Of many
+// options it names the first ones and says how many more there are.
+func decisionArtifactNote(q application.ArtifactQuestionView) string {
+	labels := decisionArtifactRecommendedLabels(q)
+	if len(labels) == 0 {
+		return ""
+	}
+	note, shown := "→ recomendado: "+labels[0], 1
+	for _, label := range labels[1:] {
+		if utf8.RuneCountInString(note+" + "+label) > decisionNoteLimit {
+			break
+		}
+		note += " + " + label
+		shown++
+	}
+	if left := len(labels) - shown; left > 0 {
+		note += plural(left, " + mais 1 opção, no Artifact", " + mais %d opções, no Artifact")
+	}
+	return note
+}
+
+// decisionArtifactContext is what the person needs under the title, in the
+// order they read it: the rest of the question in the title and its
+// recommendation, the
+// other decisions, one per item with its recommendation, and what the
+// artifact is about.
+func decisionArtifactContext(artifact application.ArtifactView, pending []application.ArtifactQuestionView, asked string) string {
+	open := "Abra o Artifact para responder."
+	for _, q := range pending {
+		if q.Type != application.ArtifactQuestionText {
+			open = "Abra o Artifact para ver as opções e os prós e contras."
+		}
+	}
+	first, rest, others := "", "", pending
+	if asked != "" {
+		first, others = decisionArtifactNote(pending[0]), pending[1:]
+		if pending[0].Type == application.ArtifactQuestionText {
+			first = "A resposta é em texto livre. Escreva no próprio Artifact para ela ficar gravada lá."
+		}
+		rest = fitSentences(withoutSentence(pending[0].Prompt, asked), decisionContextLimit/2)
+		first = joinParagraphs(rest, first)
+	}
+	summary := strings.TrimSpace(artifact.Summary)
+	for _, q := range pending {
+		for _, said := range splitSentences(q.Prompt) {
+			summary = withoutSentence(withoutSentence(summary, said), withoutRemark(said))
+		}
+	}
+	if rest != "" {
+		summary = withoutSentence(summary, rest)
+	}
+	summary = withoutSentence(withoutSentence(summary, artifact.Title), artifact.Title+".")
+	summary = fitSentences(withoutSentence(summary, asked), decisionSummaryLimit)
+	if summary == "" && (asked == "" || pending[0].Type != application.ArtifactQuestionText) { // else it is said already
+		summary = open
+	}
+	list := ""
+	if len(others) > 0 {
+		lines := make([]string, 0, len(others))
+		heading := plural(len(others), "Decisão pendente:", "Decisões pendentes:")
+		if asked != "" {
+			heading = plural(len(others), "Mais 1 decisão:", "Mais %d decisões:")
+		}
+		for _, q := range others {
+			line := "- " + oneLine(q.Prompt)
+			if note := decisionArtifactNote(q); note != "" {
+				line += " " + note
+			} else if q.Type == application.ArtifactQuestionText {
+				line += " (resposta em texto)"
+			}
+			lines = append(lines, line)
+		}
+		budget := decisionContextLimit - utf8.RuneCountInString(first) - utf8.RuneCountInString(summary) - 4 - utf8.RuneCountInString(heading) - 1
+		list = heading + "\n" + fitBlocks(lines, budget, func(left int) string {
+			return plural(left, "Há mais 1 decisão no Artifact.", "Há mais %d decisões no Artifact.")
+		})
+	}
+	context := joinParagraphs(first, list, summary)
+	if utf8.RuneCountInString(context) < 40 { // the least a card's context takes
+		context = joinParagraphs(context, open)
+	}
+	return context
+}
+
 // decisionArtifactCard builds the card of an artifact's pending questions:
-// what the artifact is, how many decisions wait, each one with the option
-// recommended, and two answers. When a choice waits, "Seguir com as
+// the first one as the title, the others and what is recommended for each in
+// the context, and two answers. When a choice waits, "Seguir com as
 // recomendações" records the recommended option of each one in the artifact
 // (the recommended answer of the card). When only free-text questions wait,
 // there is nothing to recommend: the second answer lets the session go on
 // without them. The person may also answer in their own words.
 func decisionArtifactCard(artifact application.ArtifactView, pending []application.ArtifactQuestionView, projectName string) application.CreateDecisionCommand {
-	title := oneLine(artifact.Title)
-	if title == "" {
-		title = artifact.ID
-	}
-	count := "1 decisão esperando você"
-	if len(pending) != 1 {
-		count = fmt.Sprintf("%d decisões esperando você", len(pending))
-	}
-	question := truncateRunes("«"+truncateRunes(title, 150)+"»", 160) + ": " + count
-
+	question, asked := decisionArtifactTitle(pending)
 	choices := 0
 	for _, q := range pending {
 		if q.Type != application.ArtifactQuestionText {
 			choices++
 		}
 	}
-	var head strings.Builder
-	fmt.Fprintf(&head, "Artifact «%s»", title)
-	if summary := oneLine(artifact.Summary); summary != "" {
-		fmt.Fprintf(&head, ": %s", truncateRunes(summary, 220))
-	}
-	head.WriteString("\n")
-	if len(pending) == 1 {
-		head.WriteString("Decisão pendente:")
-	} else {
-		head.WriteString("Decisões pendentes:")
-	}
-	tail := "\nAbra o Artifact para ver as opções e os prós e contras de cada uma."
-	budget := 700 - len([]rune(head.String())) - len([]rune(tail))
-	var lines strings.Builder
-	for i, q := range pending {
-		line := "\n• " + truncateRunes(oneLine(q.Prompt), 110)
-		if recommended := decisionArtifactRecommendedLabels(q); recommended != "" {
-			line += " → recomendado: " + truncateRunes(recommended, 70)
-		} else if q.Type == application.ArtifactQuestionText {
-			line += " (resposta em texto)"
-		}
-		rest := fmt.Sprintf("\n… e mais %d.", len(pending)-i)
-		if len([]rune(lines.String()))+len([]rune(line)) > budget-len([]rune(rest)) {
-			lines.WriteString(rest)
-			break
-		}
-		lines.WriteString(line)
-	}
-	context := head.String() + lines.String() + tail
 
 	command := application.CreateDecisionCommand{
 		Front:      projectName,
 		Question:   question,
-		Context:    truncateRunes(context, 700),
+		Context:    decisionArtifactContext(artifact, pending, asked),
+		Monitor:    true,
 		Kind:       "choice",
 		ArtifactID: artifact.ID,
 		Urgency:    "today",
@@ -449,8 +517,8 @@ func decisionArtifactCard(artifact application.ArtifactView, pending []applicati
 }
 
 // decisionArtifactRecommendedLabels names the options a question recommends
-// ("" when it declares none).
-func decisionArtifactRecommendedLabels(q application.ArtifactQuestionView) string {
+// (none when it declares none).
+func decisionArtifactRecommendedLabels(q application.ArtifactQuestionView) []string {
 	var labels []string
 	for _, id := range q.Recommended {
 		for _, option := range q.Options {
@@ -460,7 +528,7 @@ func decisionArtifactRecommendedLabels(q application.ArtifactQuestionView) strin
 			}
 		}
 	}
-	return strings.Join(labels, " + ")
+	return labels
 }
 
 // decisionCardStale is the check the decision queue runs before it puts a
@@ -518,9 +586,11 @@ func (a *API) StartArtifactCardMerge(ctx context.Context) {
 }
 
 // mergeLegacyArtifactCards merges, once, the legacy cards still open (one
-// per question of an artifact) into one card per artifact. It runs when the
-// server starts; the check before the desk does the same for a card it
-// meets later.
+// per question of an artifact) into one card per artifact, and rewrites the
+// cards already open with the texts this version makes. It runs when the
+// server starts; the check before the desk merges a card it meets later. A
+// card whose session is not open, or whose context the person asked about
+// (its text may be the answer), is left as it is.
 func (a *API) mergeLegacyArtifactCards(ctx context.Context) {
 	services, ok := a.platformApplicationServices()
 	if !ok || services.Collaboration.Decisions == nil || services.Collaboration.Artifacts == nil {
@@ -531,19 +601,44 @@ func (a *API) mergeLegacyArtifactCards(ctx context.Context) {
 		log.Printf("[decisions] listing the open cards to merge failed: %v", err)
 		return
 	}
+	own := map[string]application.DecisionCardView{} // the card of each artifact, besides the legacy ones
+	for _, card := range open {
+		if card.Source == decisionArtifactSource && decisionArtifactLegacyQuestionID(card) == "" {
+			own[card.ArtifactID] = card
+		}
+	}
 	done := map[string]bool{}
 	for _, card := range open {
-		if decisionArtifactLegacyQuestionID(card) == "" || done[card.ArtifactID] {
+		if card.Source != decisionArtifactSource || card.ArtifactID == "" || done[card.ArtifactID] {
+			continue
+		}
+		legacy := decisionArtifactLegacyQuestionID(card) != ""
+		kept := false
+		if listed, ok := own[card.ArtifactID]; ok {
+			// Someone may have asked about it, or answered that, since the list;
+			// and a sync would cancel the card of a session that is not open.
+			now, err := services.Collaboration.Decisions.Get(ctx, application.DecisionRef{ID: listed.ID})
+			if err != nil {
+				log.Printf("[decisions] reading %s of artifact %s failed: %v", listed.Ref, card.ArtifactID, err)
+				continue
+			}
+			kept = now.ContextRequest != nil || !now.UpdatedAt.Equal(listed.UpdatedAt) || !a.decisionSessionOpen(ctx, listed.Owner.ID)
+		}
+		if kept {
+			if legacy {
+				// The artifact's card already asks this question: only the old one goes.
+				if err := services.Collaboration.Decisions.CancelOpenByKey(ctx, card.Owner, card.DedupeKey, decisionArtifactMerged,
+					application.ActionAuthorization{Actor: application.Actor{Type: "system", ID: "artifact-question-monitor"}, Reason: "artifact question monitor"}); err != nil {
+					log.Printf("[decisions] cancelling %s of artifact %s failed: %v", card.Ref, card.ArtifactID, err)
+				}
+			}
 			continue
 		}
 		done[card.ArtifactID] = true
-		artifact, err := services.Collaboration.Artifacts.Get(ctx, card.ArtifactID)
-		if err != nil {
-			log.Printf("[decisions] reading artifact %s to merge its cards failed: %v", card.ArtifactID, err)
-			continue
+		a.syncArtifactDecision(ctx, application.ArtifactView{ID: card.ArtifactID}) // it reads the stored one
+		if legacy {
+			log.Printf("[decisions] merged the question cards of artifact %s into one card", card.ArtifactID)
 		}
-		a.syncArtifactDecision(ctx, artifact)
-		log.Printf("[decisions] merged the question cards of artifact %s into one card", card.ArtifactID)
 	}
 }
 
@@ -604,7 +699,7 @@ func (e *decisionEffects) recordArtifactAnswer(ctx context.Context, change appli
 			continue
 		}
 		inputs = append(inputs, application.ArtifactAnswerInput{Question: q.ID, Options: append([]string(nil), q.Recommended...)})
-		recorded = append(recorded, fmt.Sprintf("%s=%s (%q)", q.ID, strings.Join(q.Recommended, "+"), decisionArtifactRecommendedLabels(q)))
+		recorded = append(recorded, fmt.Sprintf("%s=%s (%q)", q.ID, strings.Join(q.Recommended, "+"), strings.Join(decisionArtifactRecommendedLabels(q), " + ")))
 	}
 	var sb strings.Builder
 	sb.WriteString(where)
