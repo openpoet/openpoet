@@ -134,12 +134,11 @@ func launchRemoteAgy(r *AntigravityACPRunner, project *database.Project, decrypt
 		cleanup()
 		return nil, "", fmt.Errorf("failed to upload the agy launcher: %w", err)
 	}
-	if err := session.Start(launch); err != nil {
+	if err := exit.start(session, launch); err != nil {
 		removeRemoteFile(client, launcher)
 		cleanup()
 		return nil, "", fmt.Errorf("failed to start remote agy acp: %w", err)
 	}
-	exit.started.Store(true)
 	log.Printf("[remote-agy] started agy acp on %s for session %s", addr, r.sessionLabel())
 	return &agyProcess{
 		stdin: stdin, stdout: stdout, stderr: stderr,

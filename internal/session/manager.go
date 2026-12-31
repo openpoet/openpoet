@@ -80,7 +80,6 @@ type Manager struct {
 	switchLocksMu     sync.Mutex
 	switchLocks       map[string]*sync.Mutex
 	switchingSessions map[string]bool
-	lostLaunches      map[string]string          // session -> unconfirmed SSH launch, even without a workspace
 	orphans           map[string]*orphanedAgents // agents given up on that still run
 	sessions          map[string]*runningSession
 	clientSizes       map[string]map[string]TermSize // sessionID -> clientID -> size
@@ -778,11 +777,7 @@ func (m *Manager) reopenSessionLocked(ctx context.Context, session *database.Ses
 	m.sessions[sessionID] = rs
 	m.mu.Unlock()
 
-	err = m.prepareRestart(ctx, session, runner)
-	if err == nil {
-		err = runner.Start(sessionCtx)
-	}
-	if err != nil {
+	if err := m.startRunner(sessionCtx, session, runner, true); err != nil {
 		m.mu.Lock()
 		delete(m.sessions, sessionID)
 		m.mu.Unlock()
@@ -1151,14 +1146,11 @@ func (m *Manager) mintSessionCredentials(ctx context.Context, sessionID string, 
 	cfg.HookToken = hookToken
 }
 
-// SessionTokenHashes returns the stored MCP and hook token hex digests for a
-// session (empty when unset). It is the read side of per-session credential
-// verification used by the hook ingestion path.
-func (m *Manager) SessionTokenHashes(ctx context.Context, sessionID string) (mcpTokenHash, hookTokenHash string, err error) {
+func (m *Manager) LiveHookTokenHash(ctx context.Context, sessionID string) (string, error) {
 	if m.db == nil {
-		return "", "", fmt.Errorf("session store unavailable")
+		return "", fmt.Errorf("session store unavailable")
 	}
-	return m.db.GetSessionTokenHashes(ctx, sessionID)
+	return m.db.LiveHookTokenHash(ctx, sessionID)
 }
 
 // writeToRunnerLocked writes to the session's PTY. The caller MUST hold
@@ -1895,9 +1887,6 @@ func (m *Manager) monitorSession(sessionID string, rs *runningSession) {
 	isCurrent := m.sessions[sessionID] == rs
 	lostAgent := !exitConfirmed(rs.runner)
 	if isCurrent {
-		if !switching && lostAgent {
-			m.rememberLostLaunchLocked(sessionID, rs.runner)
-		}
 		delete(m.sessions, sessionID)
 	}
 	m.mu.Unlock()
@@ -2338,7 +2327,7 @@ func (m *Manager) StartRemoteSession(ctx context.Context, project *database.Proj
 	m.sessions[sessionID] = rs
 	m.mu.Unlock()
 
-	if err := runner.Start(sessionCtx); err != nil {
+	if err := m.startRunner(sessionCtx, session, runner, false); err != nil {
 		m.mu.Lock()
 		delete(m.sessions, sessionID)
 		m.mu.Unlock()

@@ -461,3 +461,32 @@ func TestClaudeHookCannotRenameAnotherLaunchAfterSwitch(t *testing.T) {
 		t.Fatalf("hook HTTP %d: got %q, want new UUID %q", w.Code, row.ProviderSessionID, sw.OpenedSegment.ProviderSessionID)
 	}
 }
+
+func TestEndedSessionRejectsRevokedAndMissingHookToken(t *testing.T) {
+	f := newSwitchFixture(t)
+	ctx := context.Background()
+	token, hash, err := sessiontoken.NewHookToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.UpdateSessionTokenHashes(ctx, f.sess.ID, "", hash); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.EndSession(ctx, f.sess.ID, "stopped"); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHookHandler(f.hub, nil, f.mgr)
+	for _, value := range []string{token, ""} {
+		req := httptest.NewRequest(http.MethodPost, "/api/hooks/event", strings.NewReader(`{"hook_event_name":"SessionStart","session_id":"revoked"}`))
+		req.Header.Set("X-Session-ID", f.sess.ID)
+		req.Header.Set("X-Hook-Token", value)
+		w := httptest.NewRecorder()
+		h.HandleEvent(w, req)
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("ended session: HTTP %d", w.Code)
+		}
+	}
+	if updated, err := f.db.UpdateLaunchProviderSessionID(ctx, f.sess.ID, "revoked", ""); err != nil || updated {
+		t.Fatalf("revoked update = %v, %v", updated, err)
+	}
+}

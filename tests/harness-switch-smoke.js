@@ -350,6 +350,16 @@ async function main() {
       refuse(sent.splice(0)[0]);
       out.consecutive = again();
 
+      reset();
+      await type('old edit');
+      const oldEdit = sent.splice(0)[0];
+      await tm.handleHarnessSwitched(sid, { to: { backend: 'claude_code', model: 'fresh' } });
+      bar.value = 'accepted after switch';
+      app.sendMobileTerminalInput();
+      out.crossing = take();
+      refuse(oldEdit);
+      out.afterOldEdit = bar.value;
+
       out.partial = {};
 
       reset();
@@ -524,6 +534,8 @@ async function main() {
     assert.equal(inputChecks.barAfterRejectedEnter, 'late text');
     assert.equal(inputChecks.barAfterRejectedLine, 'rejected line');
     assert.deepEqual(inputChecks.consecutive, { bar: 'next', synced: '', sent: ['submit_line:next'] });
+    assert.deepEqual(inputChecks.crossing, ['submit_line:accepted after switch']);
+    assert.equal(inputChecks.afterOldEdit, '');
     assert.deepEqual(inputChecks.partial, {
       textAndEnter: { bar: 'first second', synced: 'first', sent: ['complex_edit:5/', 'submit_line:first second'] },
       onlyText: { bar: 'first second', synced: '', sent: ['submit_line:first second'] },

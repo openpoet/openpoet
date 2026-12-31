@@ -336,7 +336,6 @@ func (m *Manager) detachForSwitch(ctx context.Context, sessionID string, rs *run
 	m.mu.Unlock()
 	cleanupAntigravityTempDir(rs.session, sessionID)
 	if !exitConfirmed(rs.runner) {
-		m.rememberLostLaunch(sessionID, rs.runner)
 		m.holdLaneOfLostAgent(sessionID)
 		log.Printf("[Session] %s: %v", sessionID, m.AbandonSwitch(ctx, sessionID, ErrAgentExitUnconfirmed))
 		return ErrAgentExitUnconfirmed
@@ -379,7 +378,6 @@ func (m *Manager) detachOutgoing(ctx context.Context, req SwitchHarnessManagerRe
 		m.mu.Unlock()
 		// Gone: it exited by itself meanwhile and its monitor left the end to us.
 		if !stillRuns && !exitConfirmed(rs.runner) {
-			m.rememberLostLaunch(sessionID, rs.runner)
 			m.holdLaneOfLostAgent(sessionID)
 			return true, ErrAgentExitUnconfirmed
 		}
@@ -590,13 +588,7 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 		m.discardRunner(sessionID, runner, cancel, cause) // first: fail releases the lane
 		return fail(cause)
 	}
-	if oldRS == nil {
-		if err := m.prepareRestart(ctx, req.Session, runner); err != nil {
-			cancel()
-			return nil, fail(err)
-		}
-	}
-	if err := runner.Start(sessionCtx); err != nil {
+	if err := m.startRunner(sessionCtx, req.Session, runner, oldRS == nil); err != nil {
 		return nil, discard(fmt.Errorf("failed to start %s runner: %w", targetType, err))
 	}
 

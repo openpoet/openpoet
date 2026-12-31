@@ -63,8 +63,8 @@ func TestSessionSegmentsMigrationIdempotent(t *testing.T) {
 	if err := db.Get(&ver, `SELECT version FROM schema_version LIMIT 1`); err != nil {
 		t.Fatalf("read schema_version: %v", err)
 	}
-	if ver != 137 {
-		t.Fatalf("expected schema_version 137, got %d", ver)
+	if ver != 138 {
+		t.Fatalf("expected schema_version 138, got %d", ver)
 	}
 	// Reset schema_version below 137 and re-run migrations: table & data must survive.
 	_, sess := seedProjectAndSession(t, db, "sess-idem", time.Now().Add(-time.Hour).UTC().Truncate(time.Second))
@@ -97,7 +97,7 @@ func TestSessionSegmentsMigrationIdempotent(t *testing.T) {
 		t.Fatalf("CommitHarnessSwitch: %v", err)
 	}
 
-	if _, err := db.Exec(`DELETE FROM schema_migrations WHERE version = 137; UPDATE schema_version SET version = 104`); err != nil {
+	if _, err := db.Exec(`DELETE FROM schema_migrations WHERE version >= 137; UPDATE schema_version SET version = 104`); err != nil {
 		t.Fatalf("reset migration 137 state: %v", err)
 	}
 	if err := RunMigrations(db.DB); err != nil {
@@ -106,8 +106,8 @@ func TestSessionSegmentsMigrationIdempotent(t *testing.T) {
 	if err := db.Get(&ver, `SELECT version FROM schema_version LIMIT 1`); err != nil {
 		t.Fatalf("read schema_version after re-run: %v", err)
 	}
-	if ver != 137 {
-		t.Fatalf("expected schema_version 137 after re-run, got %d", ver)
+	if ver != 138 {
+		t.Fatalf("expected schema_version 138 after re-run, got %d", ver)
 	}
 	var ledgerCount int
 	if err := db.Get(&ledgerCount, `SELECT COUNT(*) FROM schema_migrations WHERE version = 137`); err != nil {

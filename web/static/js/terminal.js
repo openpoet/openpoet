@@ -1524,6 +1524,7 @@ class TerminalManager {
         // prompt into the new agent's synchronization state.
         for (const op of this._sentInput.get(sessionId) || []) op.replaced = true;
         const mobileInput = document.getElementById('mobile-terminal-input');
+        if (mobileInput?._draft?.sessionId === sessionId) mobileInput._draft = null;
         if (mobileInput && sessionId === this.activeSessionId) mobileInput._lastSyncedValue = '';
 
         const termData = this.terminals.get(sessionId);

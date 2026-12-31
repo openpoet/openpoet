@@ -227,7 +227,7 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 	log.Printf("[remote] Starting backend=%s for project=%d path=%q", r.project.Backend, r.project.ID, r.project.Path)
 
 	// Start command
-	if err := session.Start(cmd); err != nil {
+	if err := r.start(session, cmd); err != nil {
 		session.Close()
 		removeRemoteFile(client, r.launcherPath)
 		removeRemoteFile(client, r.mcpConfigPath)
@@ -235,8 +235,6 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 		client.Close()
 		return fmt.Errorf("failed to start command: %w", err)
 	}
-
-	r.started.Store(true)
 
 	// Read output
 	go r.readOutput(stdout)

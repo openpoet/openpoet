@@ -70,7 +70,6 @@ func (m *Manager) discardRunner(sessionID string, runner Runner, cancel context.
 	}
 	if stopWithin(sessionID, runner, cancel, interruptStopWait) {
 		if !exitConfirmed(runner) {
-			m.rememberLostLaunch(sessionID, runner)
 			m.holdLaneOfLostAgent(sessionID)
 		}
 		return
@@ -89,9 +88,6 @@ func (m *Manager) discardRunner(sessionID string, runner Runner, cancel context.
 	m.mu.Unlock()
 	go func() {
 		<-runner.Done()
-		if !exitConfirmed(runner) {
-			m.rememberLostLaunch(sessionID, runner)
-		}
 		m.orphanExited(sessionID, exitConfirmed(runner))
 	}()
 }
@@ -152,43 +148,47 @@ func (m *Manager) claimLaneLocked(ctx context.Context, session *database.Session
 	}, nil
 }
 
-func (m *Manager) rememberLostLaunch(sessionID string, runner Runner) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.rememberLostLaunchLocked(sessionID, runner)
-}
-
-func (m *Manager) rememberLostLaunchLocked(sessionID string, runner Runner) {
-	if exit := remoteState(runner); exit != nil {
-		if m.lostLaunches == nil {
-			m.lostLaunches = make(map[string]string)
-		}
-		m.lostLaunches[sessionID] = exit.launchID
-	}
-}
-
-// prepareRestart checks both the launch seen by this manager and the lease
-// that survives a server restart. A normal reopen can have no PID record.
-func (m *Manager) prepareRestart(ctx context.Context, sess *database.Session, runner Runner) error {
-	m.mu.RLock()
-	launch, lost := m.lostLaunches[sess.ID]
-	m.mu.RUnlock()
-	if !lost && sess.WorkspaceID.Valid {
-		ws, err := m.db.GetWorkspace(ctx, sess.WorkspaceID.String)
-		if err != nil {
-			return fmt.Errorf("check workspace before restart: %w", err)
-		}
-		lost = ws != nil && ws.LeasedBySessionID.String == database.UnconfirmedLeaseOwner(sess.ID)
-	}
+// startRunner binds every managed SSH transport to its durable launch record.
+// Only a reopen or a switch from an ended session needs to sweep leftovers.
+func (m *Manager) startRunner(ctx context.Context, sess *database.Session, runner Runner, restart bool) error {
 	exit := remoteState(runner)
-	if exit == nil {
-		if lost {
-			return ErrAgentExitUnconfirmed
-		}
-		return nil
+	if exit != nil {
+		exit.db, exit.sessionID = m.db, sess.ID
 	}
-	exit.stopLeftovers, exit.requireGone, exit.previousLaunch = true, lost, launch
-	return nil
+	if restart {
+		launch, confirmed, err := m.db.RemoteLaunch(ctx, sess.ID)
+		if err != nil {
+			return fmt.Errorf("read previous SSH launch: %w", err)
+		}
+		if launch != "" && !confirmed {
+			if exit == nil {
+				return ErrAgentExitUnconfirmed
+			}
+			exit.previousLaunch = launch
+		}
+		if sess.WorkspaceID.Valid {
+			ws, err := m.db.GetWorkspace(ctx, sess.WorkspaceID.String)
+			if err != nil {
+				return fmt.Errorf("check workspace before restart: %w", err)
+			}
+			if ws != nil && ws.LeasedBySessionID.String == database.UnconfirmedLeaseOwner(sess.ID) {
+				// A wildcard might match only a stale PID file from an older
+				// launch. A held lease cannot be cleared on that evidence.
+				if launch == "" {
+					return ErrAgentExitUnconfirmed
+				}
+				if confirmed {
+					if err := m.db.ConfirmWorkspaceLease(ctx, sess.ID); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if exit != nil {
+			exit.stopLeftovers = true
+		}
+	}
+	return runner.Start(ctx)
 }
 
 // confirmLaneAfterStart ends the hold on the lane once the runner has seen
@@ -197,9 +197,6 @@ func (m *Manager) confirmLaneAfterStart(sessionID string, runner Runner) {
 	if exit := remoteState(runner); exit == nil || !exit.leftoversGone.Load() {
 		return
 	}
-	m.mu.Lock()
-	delete(m.lostLaunches, sessionID)
-	m.mu.Unlock()
 	if err := m.db.ConfirmWorkspaceLease(context.Background(), sessionID); err != nil {
 		log.Printf("[Session] %s: end the hold on its lane: %v", sessionID, err)
 	}

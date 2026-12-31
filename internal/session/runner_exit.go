@@ -1,12 +1,15 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"openpoet/internal/database"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -91,7 +94,8 @@ type remoteExit struct {
 	started        atomic.Bool
 	confirmed      atomic.Bool
 	stopLeftovers  bool // configured before Start
-	requireGone    bool
+	db             *database.DB
+	sessionID      string
 	previousLaunch string
 	leftoversGone  atomic.Bool
 }
@@ -101,13 +105,37 @@ type remoteExit struct {
 func (e *remoteExit) ExitConfirmed() bool          { return !e.started.Load() || e.confirmed.Load() }
 func (e *remoteExit) remoteExitState() *remoteExit { return e }
 
+// Record the exact launch before SSH can execute it. A disconnect during
+// the request itself leaves the same uncertainty as a disconnect during Wait.
+func (e *remoteExit) start(session *ssh.Session, command string) error {
+	if e.db != nil {
+		if err := e.db.RecordRemoteLaunch(context.Background(), e.sessionID, e.launchID); err != nil {
+			return fmt.Errorf("%w: record SSH launch: %w", ErrAgentExitUnconfirmed, err)
+		}
+	}
+	if err := session.Start(command); err != nil {
+		return fmt.Errorf("%w: SSH start: %w", ErrAgentExitUnconfirmed, err)
+	}
+	e.started.Store(true)
+	return nil
+}
+
+func (e *remoteExit) confirm() {
+	if e.db != nil {
+		if err := e.db.ConfirmRemoteExit(context.Background(), e.sessionID, e.launchID); err != nil {
+			log.Printf("[remote] session %s: persist exit: %v", e.sessionID, err)
+		}
+	}
+	e.confirmed.Store(true)
+}
+
 // observe reads the result of ssh.Session.Wait: only an exit status or signal
 // comes from the agent; any other error is the channel closing without one, and
 // then the host is asked, if the connection still serves for that.
 func (e *remoteExit) observe(waitErr error, client *ssh.Client, windows bool, sessionID string) error {
 	var status *ssh.ExitError
 	if waitErr == nil || errors.As(waitErr, &status) {
-		e.confirmed.Store(true)
+		e.confirm()
 	} else {
 		e.stopAgent(client, windows, sessionID)
 	}
@@ -134,10 +162,15 @@ func (e *remoteExit) prepare(client *ssh.Client, windows bool, envVars map[strin
 	}
 	switch state {
 	case remoteAgentsUnknown:
-		if e.requireGone {
+		if e.previousLaunch != "" {
 			return ErrAgentExitUnconfirmed
 		}
 	case remoteAgentsGone:
+		if e.previousLaunch != "" {
+			if err := e.db.ConfirmRemoteExit(context.Background(), e.sessionID, e.previousLaunch); err != nil {
+				return fmt.Errorf("confirm previous SSH launch: %w", err)
+			}
+		}
 		e.leftoversGone.Store(true)
 	case remoteAgentsAlive:
 		return fmt.Errorf("%w: an earlier agent of this session is still running on the remote host and could not be stopped", ErrAgentDidNotExit)
@@ -152,7 +185,7 @@ func (e *remoteExit) stopAgent(client *ssh.Client, windows bool, sessionID strin
 		return
 	}
 	if stopRemoteAgents(client, sessionID, e.launchID) == remoteAgentsGone {
-		e.confirmed.Store(true)
+		e.confirm()
 	}
 }
 

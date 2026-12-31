@@ -88,7 +88,7 @@ func TestLostRemoteAgentHoldsTheLaneUntilItIsGone(t *testing.T) {
 	host := startShellSSHHost(t)
 	host.installAgent(t, "claude", survivor)
 	first := startSurvivor(t, host, sess.ID)
-	if err := first.Start(ctx); err != nil {
+	if err := mgr.startRunner(ctx, sess, first, false); err != nil {
 		t.Fatal(err)
 	}
 	rs := registerLive(mgr, sess, first)
@@ -126,8 +126,17 @@ func TestLostRemoteAgentHoldsTheLaneUntilItIsGone(t *testing.T) {
 	if alive() || owner() != sess.ID {
 		t.Fatalf("after reopening: old agent alive=%v, lane owner %q", alive(), owner())
 	}
+	if err := db.ConfirmRemoteExit(ctx, sess.ID, first.launchID); err != nil {
+		t.Fatal(err)
+	}
+	if launch, confirmed, err := db.RemoteLaunch(ctx, sess.ID); err != nil || launch != second.launchID || confirmed {
+		t.Fatalf("stale confirmation changed live launch %q: confirmed=%v err=%v", launch, confirmed, err)
+	}
 	if err := mgr.StopSession(ctx, sess.ID); err != nil || owner() != "" {
 		t.Fatalf("stop = %v, lane owner %q", err, owner())
+	}
+	if launch, confirmed, err := db.RemoteLaunch(ctx, sess.ID); err != nil || launch != second.launchID || !confirmed {
+		t.Fatalf("stopped launch %q: confirmed=%v err=%v", launch, confirmed, err)
 	}
 }
 
@@ -236,15 +245,26 @@ func TestRemoteCodexStopConfirmsTheExit(t *testing.T) {
 }
 
 func TestReopenRefusesLostSSHAgentWithoutPID(t *testing.T) {
+	for _, lane := range []bool{true, false} {
+		t.Run(fmt.Sprintf("lane=%v", lane), func(t *testing.T) { checkLostSSHAgentWithoutPID(t, lane) })
+	}
+}
+
+func checkLostSSHAgentWithoutPID(t *testing.T, lane bool) {
 	skipWithoutProc(t)
 	ctx := context.Background()
 	mgr, db, _, sess := openSwitchTestManager(t)
-	_, owner := leaseLane(t, db, sess)
+	owner := func() string { return "" }
+	want := ""
+	if lane {
+		_, owner = leaseLane(t, db, sess)
+		want = database.UnconfirmedLeaseOwner(sess.ID)
+	}
 	mgr.OnSessionFlush = func(id string) { _ = db.ReleaseWorkspaceLeaseBySession(ctx, id) }
 	host := startShellSSHHost(t)
 	host.installAgent(t, "claude", survivor)
 	first := startSurvivor(t, host, sess.ID)
-	if err := first.Start(ctx); err != nil {
+	if err := mgr.startRunner(ctx, sess, first, false); err != nil {
 		t.Fatal(err)
 	}
 	rs := registerLive(mgr, sess, first)
@@ -253,13 +273,18 @@ func TestReopenRefusesLostSSHAgentWithoutPID(t *testing.T) {
 	alive := host.agentAlive(t)
 	first.Kill()
 	<-rs.monitoredDone
-	if !alive() || owner() != database.UnconfirmedLeaseOwner(sess.ID) {
+	if !alive() || owner() != want {
 		t.Fatal("expected a surviving agent with its lane held")
 	}
 	record := filepath.Join(host.home, remoteLaunchDir, "agent-"+sess.ID+"-"+first.launchID)
 	if err := os.Remove(record); err != nil {
 		t.Fatal(err)
 	}
+	// An unrelated dead launch must never count as proof about the survivor.
+	if err := os.WriteFile(filepath.Join(host.home, remoteLaunchDir, "agent-"+sess.ID+"-older"), []byte("99999999 1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mgr = NewManager(db, mgr.hub, "127.0.0.1:0")
 	proj := host.project(t, "claude_code")
 	proj.Type = "remote"
 	mgr.reopenRunnerFactory = func(*database.Project, BackendStrategy, map[string]string, func([]byte), []string, *SessionConfig, func(string, string) (string, error)) (Runner, error) {
@@ -273,7 +298,7 @@ func TestReopenRefusesLostSSHAgentWithoutPID(t *testing.T) {
 	if err == nil {
 		defer mgr.StopSession(ctx, sess.ID)
 	}
-	if !errors.Is(err, ErrAgentDidNotExit) || !alive() || mgr.IsSessionRunning(sess.ID) || owner() != database.UnconfirmedLeaseOwner(sess.ID) {
+	if !errors.Is(err, ErrAgentDidNotExit) || !alive() || mgr.IsSessionRunning(sess.ID) || owner() != want {
 		t.Fatalf("reopen = %v, first alive=%v, replacement registered=%v, owner=%q", err, alive(), mgr.IsSessionRunning(sess.ID), owner())
 	}
 }

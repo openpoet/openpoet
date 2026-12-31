@@ -155,12 +155,11 @@ func (r *RemoteCodexRunner) Start(ctx context.Context) error {
 	r.inner.stdin = stdin
 	r.inner.mu.Unlock()
 
-	if err := session.Start(cmd); err != nil {
+	if err := r.start(session, cmd); err != nil {
 		r.cleanup()
 		close(r.inner.done)
 		return fmt.Errorf("failed to start remote codex app-server: %w", err)
 	}
-	r.started.Store(true)
 	// The launch command and its script stay out of the log: the script
 	// carries the session's tokens and environment.
 	log.Printf("[remote-codex] started codex app-server on %s for session %s", addr, r.sessionLabel())

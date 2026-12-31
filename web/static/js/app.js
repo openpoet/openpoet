@@ -5087,6 +5087,7 @@ class OpenPoet {
         flog('MOBILE-INPUT', 'setupMobileTerminalInput: initialized');
 
         // Track what the terminal currently has (synced value)
+        input._draft = null;
         input._lastSyncedValue = '';
 
         // Real-time sync: forward every input change to the terminal.
@@ -5316,6 +5317,7 @@ class OpenPoet {
         if (input) {
             flog('EDITOR', `clearing mobile input: old value="${input.value}", old _lastSynced="${input._lastSyncedValue}"`);
             input.value = '';
+            input._draft = null;
             input._lastSyncedValue = '';
             input.style.height = '44px';
             input.style.overflow = 'hidden';

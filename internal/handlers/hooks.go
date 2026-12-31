@@ -1307,7 +1307,7 @@ func (h *HookHandler) authenticateHook(ctx context.Context, sessionID, token str
 	if h.sessionMgr == nil {
 		return "", true // no session store wired (isolated handler tests)
 	}
-	_, hookHash, err := h.sessionMgr.SessionTokenHashes(ctx, sessionID)
+	hookHash, err := h.sessionMgr.LiveHookTokenHash(ctx, sessionID)
 	if err != nil {
 		return "", false // unknown session id — reject spoofed identities
 	}
@@ -1323,7 +1323,7 @@ func (h *HookHandler) currentHookLaunch(ctx context.Context, sessionID, authenti
 	if h.sessionMgr == nil {
 		return true
 	}
-	_, current, err := h.sessionMgr.SessionTokenHashes(ctx, sessionID)
+	current, err := h.sessionMgr.LiveHookTokenHash(ctx, sessionID)
 	return err == nil && current == authenticated
 }
 
