@@ -172,6 +172,13 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 	var cmd string
 	backendCommand := r.backendCommand()
 	if r.isWindows {
+		for _, arg := range r.cliArgs {
+			if strings.ContainsAny(arg, "\r\n") {
+				session.Close()
+				client.Close()
+				return fmt.Errorf("multi-line CLI arguments (such as harness handoff prompts) are not supported on remote Windows hosts")
+			}
+		}
 		script := buildWindowsBatchScript(r.envVars, r.project.Path, backendCommand, r.cliArgs)
 		sftpPath, cmdPath, uerr := uploadWindowsLauncher(client, script)
 		if uerr != nil {

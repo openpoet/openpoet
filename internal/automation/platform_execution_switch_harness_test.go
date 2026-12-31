@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -180,5 +181,17 @@ func TestAutomationSessionsSwitchHarnessCapabilityRiskAndBusyGuard(t *testing.T)
 	view, ok := resMap["session"].(SessionAutomationView)
 	if !ok || view.Backend != "antigravity" || view.SegmentCount != 2 {
 		t.Fatalf("unexpected session view after switch: %+v", resMap["session"])
+	}
+
+	// Item 14: Automation API rejects opencode, copilot, and acp as switch targets.
+	for _, disabled := range []string{"opencode", "copilot", "acp"} {
+		_, err := exec.Validate(context.Background(), PlatformExecutionInput{
+			Handler: "sessions.switch_harness",
+			Target:  json.RawMessage(`{"id":"s-auto-1"}`),
+			Payload: json.RawMessage(`{"backend":"` + disabled + `"}`),
+		})
+		if err == nil || !strings.Contains(err.Error(), "disabled in this version") {
+			t.Fatalf("expected disabled target refusal for %q in automation API, got %v", disabled, err)
+		}
 	}
 }

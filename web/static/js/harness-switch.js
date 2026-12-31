@@ -126,21 +126,20 @@ class HarnessSwitchModal {
                     <div class="form-group">
                         <label for="hs-backend-select">Target Harness</label>
                         <select id="hs-backend-select" name="backend" class="form-select">
-                            <optgroup label="Full history (bidirectional)">
+                            <optgroup label="Supported targets (full bidirectional history)">
                                 <option value="claude_code"${initialTarget === 'claude_code' ? ' selected' : ''}>Claude Code</option>
                                 <option value="antigravity"${initialTarget === 'antigravity' ? ' selected' : ''}>Antigravity (ACP)</option>
                                 <option value="codex"${initialTarget === 'codex' ? ' selected' : ''}>Codex (app-server)</option>
                             </optgroup>
-                            <optgroup label="Best-effort (no structured output capture)">
-                                <option value="opencode"${initialTarget === 'opencode' ? ' selected' : ''}>OpenCode</option>
-                                <option value="copilot"${initialTarget === 'copilot' ? ' selected' : ''}>GitHub Copilot</option>
-                                <option value="acp"${initialTarget === 'acp' ? ' selected' : ''}>ACP CLI</option>
+                            <optgroup label="Unavailable as target in this version">
+                                <option value="opencode" disabled>OpenCode — disabled (CLI prompt arg exposes history / auto-runs)</option>
+                                <option value="copilot" disabled>GitHub Copilot — disabled (no handoff system prompt support)</option>
+                                <option value="acp" disabled>ACP CLI — disabled (CLI arg exposes history in ps)</option>
                             </optgroup>
                         </select>
-                    </div>
-
-                    <div id="hs-tier2-warning" class="hs-alert hs-alert-warn" hidden>
-                        This backend has no structured transcript in OpenPoet. Prior history will be carried in, but replies produced on it will not be captured if you switch away later.
+                        <div class="hs-backend-hint">
+                            OpenCode, Copilot, and generic ACP are disabled as targets in this version because they either expose history on the command line or cannot receive a handoff system prompt.
+                        </div>
                     </div>
 
                     <div id="hs-model-effort-slot" class="hs-model-effort-grid"></div>
@@ -179,7 +178,6 @@ class HarnessSwitchModal {
         document.body.appendChild(overlay);
 
         const backendSelect = overlay.querySelector('#hs-backend-select');
-        const tier2Warn = overlay.querySelector('#hs-tier2-warning');
         const modelSlot = overlay.querySelector('#hs-model-effort-slot');
         const promptInput = overlay.querySelector('#hs-prompt-input');
         const chipContinue = overlay.querySelector('#hs-chip-continue');
@@ -191,7 +189,6 @@ class HarnessSwitchModal {
         const form = overlay.querySelector('.harness-switch-form');
 
         const renderModelEffort = (backend) => {
-            tier2Warn.hidden = !this._isTier2(backend);
             const harness = this._catalogHarnessFor(backend);
             if (!harness) {
                 modelSlot.innerHTML = '';

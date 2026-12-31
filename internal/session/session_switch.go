@@ -154,6 +154,19 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 	targetBackend := GetBackend(targetProject.Backend)
 	targetType := targetBackend.Type()
 
+	switch targetType {
+	case BackendOpenCode, BackendCopilot, BackendACP:
+		return nil, fmt.Errorf("switching to %s is disabled in this version (supported targets: claude_code, antigravity, codex)", targetType)
+	}
+	if targetProject.Type == "remote" && targetProject.TargetsWindows() {
+		if targetType == BackendAntigravity {
+			return nil, errors.New("antigravity ACP does not support remote Windows hosts")
+		}
+		if targetType == BackendClaudeCode {
+			return nil, errors.New("switching to claude_code on remote Windows hosts is not supported in this version")
+		}
+	}
+
 	// Resolve and validate target model & effort BEFORE touching any live state.
 	settings, err := m.resolveRuntimeSettings(ctx, string(targetType), targetProject.BackendConfig, req.TargetModel, req.TargetEffort)
 	if err != nil {
@@ -172,9 +185,18 @@ func (m *Manager) SwitchSessionHarness(ctx context.Context, req SwitchHarnessMan
 	delete(envVars, "OPENPOET_WORKDIR")
 	delete(envVars, "OPENPOET_WORKSPACE_ID")
 
-	skipPermissions := req.Session.SkipPermissions
+	// Capture live runner state to enforce skip-permissions inheritance safely:
+	// never inherit skip-permissions if the project disabled it or if the
+	// session is already ended (ended sessions require explicit re-approval).
+	m.mu.RLock()
+	liveBeforeSwitch := m.sessions[sessionID] != nil
+	m.mu.RUnlock()
+
+	skipPermissions := false
 	if req.SkipPermissions != nil {
-		skipPermissions = *req.SkipPermissions
+		skipPermissions = *req.SkipPermissions && targetProject.DangerouslySkipPermissions
+	} else if liveBeforeSwitch && req.Session.SkipPermissions && targetProject.DangerouslySkipPermissions {
+		skipPermissions = true
 	}
 
 	// Mint new per-session credentials in memory only; hashes are committed

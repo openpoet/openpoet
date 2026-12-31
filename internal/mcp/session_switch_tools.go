@@ -15,9 +15,17 @@ func executeSwitchSessionHarnessTool(client *APIClient, params map[string]interf
 	if targetSessionID == "" {
 		return "", fmt.Errorf("session_id is required when not called from a session")
 	}
-	backend := strings.TrimSpace(stringArg(params, "backend"))
+	backend := strings.ToLower(strings.TrimSpace(stringArg(params, "backend")))
 	if backend == "" {
 		return "", fmt.Errorf("backend is required")
+	}
+	switch backend {
+	case "opencode":
+		return "", fmt.Errorf("switching to opencode is disabled in this version: it only accepts handoff context as a command-line prompt argument (visible in process listings and auto-executed instead of waiting idle). Supported targets: claude_code, antigravity, codex")
+	case "acp":
+		return "", fmt.Errorf("switching to acp is disabled in this version: it only accepts handoff context on the command line (visible in process listings). Supported targets: claude_code, antigravity, codex")
+	case "copilot":
+		return "", fmt.Errorf("switching to copilot is disabled in this version: Copilot CLI does not support injecting a handoff system prompt. Supported targets: claude_code, antigravity, codex")
 	}
 
 	reqBody := map[string]interface{}{

@@ -402,7 +402,7 @@ type sessionReopenPayload struct {
 }
 
 type sessionSwitchHarnessPayload struct {
-	Backend                    string `json:"backend" doc:"target harness backend: claude_code, antigravity, codex, opencode, copilot or acp"`
+	Backend                    string `json:"backend" doc:"target harness backend: claude_code, antigravity, or codex (opencode, copilot, and acp are disabled as switch targets in this version)"`
 	Model                      string `json:"model,omitempty" doc:"target model (default: target backend's project/global default)"`
 	Effort                     string `json:"effort,omitempty" doc:"target reasoning effort (default: target backend's project/global default)"`
 	Prompt                     string `json:"prompt,omitempty" doc:"optional first prompt to send after switching; when omitted the new harness starts idle with the handoff context"`
@@ -411,8 +411,9 @@ type sessionSwitchHarnessPayload struct {
 	DangerouslySkipPermissions *bool  `json:"dangerously_skip_permissions,omitempty" doc:"override bypass-permissions mode when allowed by project policy"`
 }
 
-const sessionSwitchHarnessNotes = "Switches an existing live or ended session to another harness backend while keeping the same session ID, title, project, linked task, worktree lane, plan, and continuous transcript history. " +
+const sessionSwitchHarnessNotes = "Switches an existing live or ended session to another harness backend (claude_code, antigravity, or codex) while keeping the same session ID, title, project, linked task, worktree lane, plan, and continuous transcript history. " +
 	"Carries prior conversation deterministically without calling any LLM or depending on the outgoing harness (works when quota is exhausted). " +
+	"Targets opencode, copilot, and acp are disabled in this version because they either expose handoff context on the command line or do not accept an injected handoff system prompt. " +
 	"Refuses with session_busy (409) if a turn or approval is active unless force=true. Starts the new harness ready and idle unless an explicit prompt is supplied."
 
 // sessionIsolatePayload carries the two things the moved session cannot know on
@@ -935,8 +936,16 @@ func (e *sessionPlatformExecutor) Validate(_ context.Context, input PlatformExec
 			return nil, err
 		}
 		payload.Backend = strings.ToLower(strings.TrimSpace(payload.Backend))
-		if _, ok := knownSessionBackends[payload.Backend]; !ok {
-			return nil, missingPayloadField("backend", "one of claude_code, antigravity, codex, opencode, copilot, or acp")
+		switch payload.Backend {
+		case "claude_code", "antigravity", "codex":
+		case "opencode":
+			return nil, platformFailure("unsupported_switch_target", "switching to opencode is disabled in this version: it only accepts handoff context as a command-line prompt argument (visible in process listings and auto-executed instead of waiting idle). Supported targets: claude_code, antigravity, codex", false)
+		case "acp":
+			return nil, platformFailure("unsupported_switch_target", "switching to acp is disabled in this version: it only accepts handoff context on the command line (visible in process listings). Supported targets: claude_code, antigravity, codex", false)
+		case "copilot":
+			return nil, platformFailure("unsupported_switch_target", "switching to copilot is disabled in this version: Copilot CLI does not support injecting a handoff system prompt. Supported targets: claude_code, antigravity, codex", false)
+		default:
+			return nil, missingPayloadField("backend", "one of claude_code, antigravity, or codex")
 		}
 		payload.Model = strings.TrimSpace(payload.Model)
 		payload.Effort = strings.TrimSpace(payload.Effort)

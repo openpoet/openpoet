@@ -537,7 +537,7 @@ func AllToolDefs() []ToolDef {
 				Type: "object",
 				Properties: map[string]ToolPropertySchema{
 					"session_id": {Type: "string", Description: "Session ID to switch (defaults to the calling session)"},
-					"backend":    {Type: "string", Description: "Target backend: claude_code, antigravity, codex, opencode, copilot, or acp", Enum: []string{"claude_code", "antigravity", "codex", "opencode", "copilot", "acp"}},
+					"backend":    {Type: "string", Description: "Target backend: claude_code, antigravity, or codex (opencode, copilot, and acp are disabled in this version because they either expose handoff context in process arguments or cannot receive a system prompt)", Enum: []string{"claude_code", "antigravity", "codex"}},
 					"model":      {Type: "string", Description: "Optional target model (defaults to target backend's configured default)"},
 					"effort":     {Type: "string", Description: "Optional target reasoning effort (defaults to target backend's configured default)"},
 					"prompt":     {Type: "string", Description: "Optional initial prompt to deliver after switching; omit to start idle with history loaded"},

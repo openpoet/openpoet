@@ -131,9 +131,19 @@ var validSwitchBackends = map[string]bool{
 	"claude_code": true,
 	"antigravity": true,
 	"codex":       true,
-	"opencode":    true,
-	"copilot":     true,
-	"acp":         true,
+}
+
+func disabledSwitchTargetReason(backend string) string {
+	switch strings.ToLower(strings.TrimSpace(backend)) {
+	case "opencode":
+		return "Switching to opencode is disabled in this version: OpenCode only accepts handoff context as a command-line prompt argument (exposed in process listings and auto-executed instead of waiting idle). Supported targets: claude_code, antigravity, codex."
+	case "acp":
+		return "Switching to acp is disabled in this version: the generic ACP CLI only accepts handoff context on the command line (exposed in process listings). Supported targets: claude_code, antigravity, codex."
+	case "copilot":
+		return "Switching to copilot is disabled in this version: GitHub Copilot CLI does not support injecting a handoff system prompt. Supported targets: claude_code, antigravity, codex."
+	default:
+		return ""
+	}
 }
 
 func isTier1StructuredBackend(backend, harness string) bool {
@@ -159,8 +169,11 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 	}
 
 	targetBackend := strings.ToLower(strings.TrimSpace(command.Backend))
+	if disabledReason := disabledSwitchTargetReason(targetBackend); disabledReason != "" {
+		return nil, validationError("unsupported_switch_target", disabledReason)
+	}
 	if !validSwitchBackends[targetBackend] {
-		return nil, validationError("invalid_backend", "backend must be one of claude_code, antigravity, codex, opencode, copilot, or acp")
+		return nil, validationError("invalid_backend", "backend must be one of claude_code, antigravity, or codex")
 	}
 	model := strings.TrimSpace(command.Model)
 	effort := strings.TrimSpace(command.Effort)
@@ -194,26 +207,56 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 		return nil, conflictError("session_busy", "The session currently has an active turn or pending approval; wait until it is idle, stop it, or pass force=true to interrupt and switch")
 	}
 
-	// Validate unsafe permissions override if requested.
-	if command.DangerouslySkipPermissions != nil && *command.DangerouslySkipPermissions {
-		if !project.DangerouslySkipPermissions || !command.Authorization.AllowUnsafePermissions {
-			return nil, validationError("unsafe_permissions_forbidden", "Unsafe permissions are not allowed for this project and authorization")
+	// Resolve whether the session is currently live before evaluating
+	// skip-permissions inheritance (Item 6: ended sessions follow Reopen rules).
+	isLive := s.manager.IsSessionRunning(sess.ID)
+
+	// Validate unsafe permissions override and inheritance:
+	// - Explicit true always requires project permission + AllowUnsafePermissions
+	//   + explicit approval (same gate as Create / Reopen).
+	// - Explicit false disables skip-permissions.
+	// - Omitted (nil): inherit ONLY when the session is currently live AND the
+	//   project still allows dangerously_skip_permissions. Ended sessions NEVER
+	//   silently re-enable skip-permissions without explicit re-approval.
+	var warnings []string
+	effectiveSkipPermissions := false
+	if command.DangerouslySkipPermissions != nil {
+		if *command.DangerouslySkipPermissions {
+			if !project.DangerouslySkipPermissions || !command.Authorization.AllowUnsafePermissions {
+				return nil, validationError("unsafe_permissions_forbidden", "Unsafe permissions are not allowed for this project and authorization")
+			}
+			if err := requireExplicitActionApproval(command.Authorization); err != nil {
+				return nil, err
+			}
+			effectiveSkipPermissions = true
 		}
-		if err := requireExplicitActionApproval(command.Authorization); err != nil {
-			return nil, err
+	} else if sess.SkipPermissions {
+		if isLive && project.DangerouslySkipPermissions {
+			effectiveSkipPermissions = true
+		} else if isLive {
+			warnings = append(warnings, "Project no longer allows dangerously_skip_permissions; switched harness with normal permissions.")
+		} else {
+			warnings = append(warnings, "Ended session previously ran with skip-permissions; switched with normal permissions unless explicitly re-approved.")
 		}
 	}
 
-	// Remote Antigravity ACP is not supported on Windows SSH targets.
-	if targetBackend == "antigravity" && project.Type == "remote" && project.TargetsWindows() {
-		return nil, validationError("unsupported_target", "Antigravity ACP does not support remote Windows hosts")
+	// Remote Windows targets are refused before touching the active runner:
+	// - Antigravity ACP does not support remote Windows hosts.
+	// - Claude Code on remote Windows launches via a .cmd script where multi-line
+	//   handoff prompt lines would be parsed as separate cmd.exe commands.
+	if project.Type == "remote" && project.TargetsWindows() {
+		if targetBackend == "antigravity" {
+			return nil, validationError("unsupported_target", "Antigravity ACP does not support remote Windows hosts")
+		}
+		if targetBackend == "claude_code" {
+			return nil, validationError("unsupported_target", "Switching to Claude Code on remote Windows hosts is not supported in this version because multi-line handoff prompts cannot be passed safely through Windows .cmd launchers")
+		}
 	}
 	if project.Type == "remote" && s.decrypt == nil {
 		return nil, validationError("session_decryptor_unavailable", "Remote session decryptor is unavailable")
 	}
 
 	// Resolve workspace lane (re-leasing if the session was ended).
-	isLive := s.manager.IsSessionRunning(sess.ID)
 	laneSwitch := false
 	reLeasedLane := false
 	workProject := *project
@@ -253,9 +296,8 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 		}
 	}
 
-	// D2 (tier1_plus_best_effort): collect transparent warnings when exiting or
-	// entering a backend without a structured transcript.
-	var warnings []string
+	// Collect transparent warnings when migrating OUT of a legacy backend
+	// without a structured transcript (e.g. opencode, copilot, acp, codex/tui).
 	var tier2GapWarning string
 	if !isTier1StructuredBackend(sess.Backend, sess.Harness) {
 		tier2GapWarning = fmt.Sprintf(
@@ -263,12 +305,6 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 			sess.Backend, sess.Backend,
 		)
 		warnings = append(warnings, tier2GapWarning)
-	}
-	if !isTier1StructuredBackend(targetBackend, "") {
-		warnings = append(warnings, fmt.Sprintf(
-			"Target backend %s has no structured transcript; it receives prior context now, but its own replies will not be captured if you switch away later.",
-			targetBackend,
-		))
 	}
 
 	// Read prior segments, full stitched transcript (for handoff), outgoing
@@ -405,7 +441,7 @@ func (s *SessionService) SwitchHarness(ctx context.Context, command SwitchHarnes
 		TargetBackend:        targetBackend,
 		TargetModel:          model,
 		TargetEffort:         effort,
-		SkipPermissions:      command.DangerouslySkipPermissions,
+		SkipPermissions:      &effectiveSkipPermissions,
 		HandoffPrompt:        handoff.Prompt,
 		HandoffChars:         handoff.Chars,
 		HandoffMessages:      handoff.IncludedMessages,

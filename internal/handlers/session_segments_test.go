@@ -327,6 +327,20 @@ func TestMCPSwitchSessionHarnessToolCallsSwitchEndpoint(t *testing.T) {
 	if !strings.Contains(out, `"antigravity"`) {
 		t.Fatalf("unexpected tool output: %s", out)
 	}
+
+	// Item 14: MCP must refuse opencode, copilot, and acp with a clear reason without hitting the endpoint.
+	for _, disabled := range []string{"opencode", "copilot", "acp"} {
+		gotPath = ""
+		_, err := mcp.ExecuteTool(client, "openpoet_switch_session_harness",
+			json.RawMessage(`{"backend":"`+disabled+`"}`),
+			"sess-mcp-1", "")
+		if err == nil || !strings.Contains(err.Error(), "disabled in this version") {
+			t.Fatalf("expected disabled error for MCP target %q, got %v", disabled, err)
+		}
+		if gotPath != "" {
+			t.Fatalf("disabled MCP target %q should fail before calling server", disabled)
+		}
+	}
 }
 
 type httpBusySwitchMgr struct {

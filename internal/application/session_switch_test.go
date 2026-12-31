@@ -449,7 +449,7 @@ func TestSwitchHarnessUnansweredQuotaMessageAndOptionalPromptDelivery(t *testing
 	}
 }
 
-func TestSwitchHarnessTier2BestEffortWarnings(t *testing.T) {
+func TestSwitchHarnessDisablesTier2TargetsAndAllowsExitingLegacyTier2(t *testing.T) {
 	store := newFakeSwitchStore()
 	workDir := t.TempDir()
 	store.projects[1] = &database.Project{ID: 1, Name: "demo", Path: workDir, Type: "local", Backend: "claude_code"}
@@ -461,28 +461,181 @@ func TestSwitchHarnessTier2BestEffortWarnings(t *testing.T) {
 	svc := NewSessionService(store, mgr, nil, nil, nil, nil, nil, &recordingSwitchEffects{})
 	svc.SetHarnessSwitchSupport(mgr, store, &fakeSwitchTranscriptReader{})
 
-	// Entering Tier 2 (opencode) emits an explicit warning (D2).
-	res1, err := svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
-		SessionID: "s-t2", Backend: "opencode", Model: "local-32k", Effort: "medium",
-		Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
-	})
-	if err != nil {
-		t.Fatalf("entering opencode failed: %v", err)
-	}
-	if len(res1.Warnings) == 0 || !strings.Contains(res1.Warnings[0], "no structured transcript") {
-		t.Fatalf("expected Tier 2 entry warning, got %+v", res1.Warnings)
+	// Item 14: opencode, copilot, and acp are disabled as switch targets with clear reasons.
+	for _, disabled := range []string{"opencode", "copilot", "acp"} {
+		_, err := svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
+			SessionID: "s-t2", Backend: disabled, Model: "default", Effort: "medium",
+			Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
+		})
+		var appErr *Error
+		if !errors.As(err, &appErr) || appErr.Code != "unsupported_switch_target" {
+			t.Fatalf("expected unsupported_switch_target for %q, got %v", disabled, err)
+		}
+		if mgr.calls != 0 {
+			t.Fatalf("disabled target %q must not invoke manager", disabled)
+		}
 	}
 
-	// Exiting Tier 2 back to Claude emits a gap warning while keeping earlier history.
-	res2, err := svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
-		SessionID: "s-t2", Backend: "claude_code", Model: "opus", Effort: "high",
+	// Exiting a legacy session that already ran on opencode -> claude_code still works with a gap warning.
+	store.sessions["s-legacy-oc"] = &database.Session{
+		ID: "s-legacy-oc", ProjectID: 1, Status: "running", Backend: "opencode", Harness: "opencode",
+		WorkDir: workDir, StartTime: time.Now(),
+	}
+	mgr.running["s-legacy-oc"] = true
+	reader := &fakeSwitchTranscriptReader{currentReason: "unsupported_backend", fullReason: "unsupported_backend"}
+	svc.SetHarnessSwitchSupport(mgr, store, reader)
+	res, err := svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
+		SessionID: "s-legacy-oc", Backend: "claude_code", Model: "opus", Effort: "high",
 		Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
 	})
 	if err != nil {
-		t.Fatalf("exiting opencode failed: %v", err)
+		t.Fatalf("exiting legacy opencode failed: %v", err)
 	}
-	if len(res2.Warnings) == 0 || !strings.Contains(res2.Warnings[0], "Previous segment ran on opencode") {
-		t.Fatalf("expected Tier 2 exit warning, got %+v", res2.Warnings)
+	if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], "Previous segment ran on opencode") {
+		t.Fatalf("expected legacy Tier 2 exit gap warning, got %+v", res.Warnings)
+	}
+}
+
+func TestSwitchHarnessRefusesClaudeOnRemoteWindows(t *testing.T) {
+	store := newFakeSwitchStore()
+	store.projects[1] = &database.Project{
+		ID: 1, Name: "win-remote", Path: `C:\Users\dev\repo`, Type: "remote", Backend: "codex",
+	}
+	store.sessions["s-win"] = &database.Session{
+		ID: "s-win", ProjectID: 1, Status: "running", Backend: "codex", Harness: "codex/app-server",
+		WorkDir: `C:\Users\dev\repo`, StartTime: time.Now(),
+	}
+	mgr := &fakeSwitchMgr{store: store, running: map[string]bool{"s-win": true}}
+	decrypt := func(s, _ string) (string, error) { return s, nil }
+	svc := NewSessionService(store, mgr, nil, nil, nil, nil, decrypt, &recordingSwitchEffects{})
+	svc.SetHarnessSwitchSupport(mgr, store, &fakeSwitchTranscriptReader{})
+
+	_, err := svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
+		SessionID:     "s-win",
+		Backend:       "claude_code",
+		Model:         "opus",
+		Effort:        "high",
+		Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
+	})
+	var appErr *Error
+	if !errors.As(err, &appErr) || appErr.Code != "unsupported_target" {
+		t.Fatalf("expected unsupported_target for remote Windows claude_code, got %v", err)
+	}
+	if mgr.calls != 0 {
+		t.Fatalf("must refuse remote Windows claude_code before touching active runner, calls=%d", mgr.calls)
+	}
+}
+
+func TestSwitchHarnessSkipPermissionsConsultsProjectAndEndedRequiresApproval(t *testing.T) {
+	store := newFakeSwitchStore()
+	workDir := t.TempDir()
+	// Project initially DISABLES DangerouslySkipPermissions even though the session previously had it on.
+	store.projects[1] = &database.Project{
+		ID: 1, Name: "demo", Path: workDir, Type: "local", Backend: "claude_code",
+		DangerouslySkipPermissions: false,
+	}
+	store.sessions["s-perm"] = &database.Session{
+		ID: "s-perm", ProjectID: 1, Status: "running", Backend: "claude_code", Harness: "claude_code",
+		SkipPermissions: true, WorkDir: workDir, StartTime: time.Now(),
+	}
+	mgr := &fakeSwitchMgr{store: store, running: map[string]bool{"s-perm": true}}
+	svc := NewSessionService(store, mgr, nil, nil, nil, nil, nil, &recordingSwitchEffects{})
+	svc.SetHarnessSwitchSupport(mgr, store, &fakeSwitchTranscriptReader{})
+
+	// 1. Live session, project revoked skip-permissions -> MUST NOT inherit.
+	res1, err := svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
+		SessionID:     "s-perm",
+		Backend:       "antigravity",
+		Model:         "gemini-4-neon",
+		Effort:        "high",
+		Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
+	})
+	if err != nil {
+		t.Fatalf("live switch when project revoked skip-permissions failed: %v", err)
+	}
+	if mgr.lastReq.SkipPermissions == nil || *mgr.lastReq.SkipPermissions {
+		t.Fatalf("expected SkipPermissions=false when project disallows it, got %v", mgr.lastReq.SkipPermissions)
+	}
+	if len(res1.Warnings) == 0 {
+		t.Fatalf("expected warning when skip-permissions could not be inherited")
+	}
+
+	// 2. Live session, project allows skip-permissions -> inherits true.
+	store.projects[1].DangerouslySkipPermissions = true
+	store.sessions["s-perm"].SkipPermissions = true
+	_, err = svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
+		SessionID:     "s-perm",
+		Backend:       "claude_code",
+		Model:         "opus",
+		Effort:        "high",
+		Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
+	})
+	if err != nil {
+		t.Fatalf("live switch when project allows skip-permissions failed: %v", err)
+	}
+	if mgr.lastReq.SkipPermissions == nil || !*mgr.lastReq.SkipPermissions {
+		t.Fatalf("expected live switch to inherit SkipPermissions=true when project allows it")
+	}
+
+	// 3. Ended session with SkipPermissions=true and omitted override -> MUST NOT silently re-enable.
+	mgr.running["s-perm"] = false
+	store.sessions["s-perm"].Status = "stopped"
+	store.sessions["s-perm"].SkipPermissions = true
+	_, err = svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
+		SessionID:     "s-perm",
+		Backend:       "codex",
+		Model:         "gpt-5.3-codex",
+		Effort:        "high",
+		Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
+	})
+	if err != nil {
+		t.Fatalf("ended session switch with default permissions failed: %v", err)
+	}
+	if mgr.lastReq.SkipPermissions == nil || *mgr.lastReq.SkipPermissions {
+		t.Fatalf("ended session must NOT silently inherit SkipPermissions=true without explicit approval")
+	}
+
+	// 4. Ended session explicitly requesting SkipPermissions=true without explicit approval -> refused.
+	mgr.running["s-perm"] = false
+	store.sessions["s-perm"].Status = "stopped"
+	yes := true
+	_, err = svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
+		SessionID:                  "s-perm",
+		Backend:                    "antigravity",
+		Model:                      "gemini-4-neon",
+		Effort:                     "high",
+		DangerouslySkipPermissions: &yes,
+		Authorization: ActionAuthorization{
+			Actor:                  Actor{Type: "automation", ID: "bot"},
+			AllowUnsafePermissions: true,
+			Approved:               false,
+		},
+	})
+	var appErr *Error
+	if !errors.As(err, &appErr) || appErr.Code != "action_approval_required" {
+		t.Fatalf("expected action_approval_required when ended session requests skip-permissions without approval, got %v", err)
+	}
+
+	// 5. Ended session explicitly requesting SkipPermissions=true WITH explicit approval -> succeeds with true.
+	_, err = svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
+		SessionID:                  "s-perm",
+		Backend:                    "antigravity",
+		Model:                      "gemini-4-neon",
+		Effort:                     "high",
+		DangerouslySkipPermissions: &yes,
+		Authorization: ActionAuthorization{
+			Actor:                  Actor{Type: "automation", ID: "bot"},
+			AllowUnsafePermissions: true,
+			Approved:               true,
+			ApprovedBy:             "owner",
+			Reason:                 "re-approved skip permissions on switch",
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected explicitly approved ended-session skip-permissions switch to succeed, got %v", err)
+	}
+	if mgr.lastReq.SkipPermissions == nil || !*mgr.lastReq.SkipPermissions {
+		t.Fatalf("expected SkipPermissions=true when explicitly approved")
 	}
 }
 
