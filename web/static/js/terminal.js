@@ -100,9 +100,10 @@ class TerminalManager {
 
     async _loadCodexTranscript(sessionId, force = false) {
         try {
+            const prior = await window.structuredView?.loadPriorSegments?.(sessionId);
             const result = await this.requestCodexCommand(sessionId, 'ui/transcript', {});
             const events = Array.isArray(result?.events) ? result.events : [];
-            if (events.length > 0) {
+            if (events.length > 0 || (Array.isArray(prior) && prior.length > 0)) {
                 this.applyCodexTranscriptSnapshot(sessionId, result);
             } else if (!force) {
                 this._scheduleCodexTranscriptRetry(sessionId, 1200);
@@ -602,6 +603,8 @@ class TerminalManager {
                 }
             } else if (msg.type === 'structured_view_source_changed') {
                 window.structuredView?.handleSourceChange?.(sessionId, msg.data || {});
+            } else if (msg.type === 'session_harness_switched' && msg.data) {
+                this.handleHarnessSwitched(sessionId, msg.data);
             }
         };
 
@@ -868,6 +871,8 @@ class TerminalManager {
                     this._handleCodexState(sessionId, msg.data);
                 } else if (msg.type === 'codex_transcript') {
                     window.structuredView?.appendCodexTranscriptEvent?.(sessionId, msg.data);
+                } else if (msg.type === 'session_harness_switched' && msg.data) {
+                    this.handleHarnessSwitched(sessionId, msg.data);
                 } else if (msg.type && msg.type.startsWith('hook_')) {
                     if (window.hookManager) {
                         window.hookManager.handleMessage(msg);
@@ -1482,6 +1487,60 @@ class TerminalManager {
     isAntigravityACPSession(sessionId) {
         const termData = this.terminals.get(sessionId);
         return !!termData && termData.backend === 'antigravity';
+    }
+
+    async handleHarnessSwitched(sessionId, data) {
+        const to = data?.to || {};
+        const targetBackend = to.backend || '';
+        const dedupKey = `${sessionId}|${targetBackend}|${to.harness || ''}|${to.model || ''}|${data?.from?.segment_id || ''}`;
+        const now = Date.now();
+        if (!this._lastHarnessSwitch) this._lastHarnessSwitch = new Map();
+        const prev = this._lastHarnessSwitch.get(sessionId);
+        if (prev && prev.key === dedupKey && (now - prev.ts) < 2000) {
+            return;
+        }
+        this._lastHarnessSwitch.set(sessionId, { key: dedupKey, ts: now });
+
+        const termData = this.terminals.get(sessionId);
+        if (termData && targetBackend) {
+            termData.backend = targetBackend;
+            termData.harness = to.harness || targetBackend;
+            if (targetBackend === 'codex') {
+                termData.codexRuntime = to.harness === 'codex/tui' ? 'tui' : 'app-server';
+            } else {
+                termData.codexRuntime = '';
+            }
+        }
+        this._codexTranscriptLoaded.delete(sessionId);
+        const isStructuredTarget = this.isCodexAppServerSession(sessionId);
+        if (isStructuredTarget && window.structuredView) {
+            this.structuredViewActive.set(sessionId, true);
+            this._codexState.set(sessionId, this._codexDefaultState(sessionId));
+            await window.structuredView.loadPriorSegments?.(sessionId);
+            if (this.activeSessionId === sessionId) {
+                termData?.container?.classList.remove('active');
+                window.structuredView.showCodex?.(sessionId);
+                this._updateStructuredViewButton(true);
+            }
+            this.refreshCodexState?.(sessionId);
+            await this.refreshCodexTranscript?.(sessionId, { force: true });
+        } else if (window.structuredView) {
+            this._codexState.delete(sessionId);
+            const view = window.structuredView.views.get(sessionId);
+            if (view) {
+                view.loaded = false;
+                view.codexMode = false;
+                view.codexState = null;
+                view.priorSegmentEvents = [];
+                window.structuredView._configureCodexView?.(view, false);
+            }
+            if (this.activeSessionId === sessionId && this.structuredViewActive.get(sessionId)) {
+                window.structuredView.show(sessionId);
+                this._updateStructuredViewButton(true);
+            }
+        }
+        this._syncCodexAgentChrome?.();
+        window.app?.loadSessions?.();
     }
 
     _handleCodexSlashInput(sessionId, data) {

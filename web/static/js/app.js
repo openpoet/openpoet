@@ -12056,9 +12056,10 @@ class OpenPoet {
                 <div class="confirm-modal">
                     <div class="confirm-modal-title">Previous Session Found</div>
                     <div class="confirm-modal-message">This task has a previous session that was closed. What would you like to do?</div>
-                    <div class="confirm-modal-actions" style="gap:8px;">
+                    <div class="confirm-modal-actions" style="gap:8px;flex-wrap:wrap;">
                         <button class="confirm-modal-cancel">Cancel</button>
                         <button class="btn btn-secondary" data-choice="new">New Session</button>
+                        <button class="btn btn-secondary" data-choice="switch">Switch Harness…</button>
                         <button class="btn btn-success" data-choice="reopen">Reopen</button>
                     </div>
                 </div>
@@ -12067,6 +12068,7 @@ class OpenPoet {
             overlay.querySelector('.confirm-modal-cancel').addEventListener('click', () => finish(null));
             overlay.addEventListener('click', (e) => { if (e.target === overlay) finish(null); });
             overlay.querySelector('[data-choice="reopen"]').addEventListener('click', () => finish('reopen'));
+            overlay.querySelector('[data-choice="switch"]').addEventListener('click', () => finish('switch'));
             overlay.querySelector('[data-choice="new"]').addEventListener('click', () => finish('new'));
             document.body.appendChild(overlay);
         });
@@ -12094,6 +12096,10 @@ class OpenPoet {
             if (taskSummary?.stopped_count > 0 && taskSummary.latest_stopped_session) {
                 const choice = await this.showSessionReopenChoiceModal();
                 if (!choice) return;
+                if (choice === 'switch') {
+                    window.harnessSwitch?.open?.(taskSummary.latest_stopped_session, { openAfterSwitch: true });
+                    return;
+                }
                 if (choice === 'reopen') {
                     const sess = await this.api('POST', `/sessions/${taskSummary.latest_stopped_session}/reopen`, {
                         dangerously_skip_permissions: skipPermissions
