@@ -234,8 +234,8 @@ func executionPlatformActor(definitions []PlatformCapabilityDefinition) Actor {
 
 func TestExecutionPlatformRegistersCompleteUniqueSurface(t *testing.T) {
 	definitions := executionPlatformDefinitionsForTest()
-	if len(definitions) != 70 {
-		t.Fatalf("execution surface has %d capabilities, want 70", len(definitions))
+	if len(definitions) != 71 {
+		t.Fatalf("execution surface has %d capabilities, want 71", len(definitions))
 	}
 	seen := make(map[application.CapabilityName]struct{}, len(definitions))
 	for _, definition := range definitions {
@@ -245,11 +245,11 @@ func TestExecutionPlatformRegistersCompleteUniqueSurface(t *testing.T) {
 		seen[definition.Name] = struct{}{}
 	}
 	capabilities, registry := executionPlatformTestRegistry(t, &executionPlatformFakePorts{})
-	if got := len(capabilities.List()); got != 70 {
-		t.Fatalf("application registry has %d execution capabilities, want 70", got)
+	if got := len(capabilities.List()); got != 71 {
+		t.Fatalf("application registry has %d execution capabilities, want 71", got)
 	}
-	if got := len(registry.ListForActor(executionPlatformActor(definitions))); got != 70 {
-		t.Fatalf("platform discovery has %d execution capabilities, want 70", got)
+	if got := len(registry.ListForActor(executionPlatformActor(definitions))); got != 71 {
+		t.Fatalf("platform discovery has %d execution capabilities, want 71", got)
 	}
 }
 
@@ -330,9 +330,10 @@ func TestExecutionPlatformMutationMetadataMatchesManifest(t *testing.T) {
 		checked++
 	}
 	// 28: voice.transcribe is reachable from both /voice/transcribe and the
-	// chunked /voice/uploads/{id}/complete route; 29 with sessions.set_permission_mode.
-	if checked != 29 {
-		t.Fatalf("checked %d execution mutations, want 29", checked)
+	// chunked /voice/uploads/{id}/complete route; 29 with sessions.set_permission_mode;
+	// 30 with sessions.switch_harness.
+	if checked != 30 {
+		t.Fatalf("checked %d execution mutations, want 30", checked)
 	}
 }
 
@@ -407,6 +408,7 @@ func executionDryRunCases() []executionDryRunCase {
 		{name: "sessions.close_completed", target: `{"id":"s1"}`, payload: `{}`},
 		{name: "sessions.isolate", target: `{"id":"s1"}`, payload: `{"reason":"contested write","briefing":"brief-secret"}`, secretText: []string{"brief-secret"}},
 		{name: "sessions.reopen", target: `{"id":"s1"}`, payload: `{}`},
+		{name: "sessions.switch_harness", target: `{"id":"s1"}`, payload: `{"backend":"antigravity","model":"gemini-4-neon","prompt":"prompt-secret"}`, secretText: []string{"prompt-secret"}},
 		{name: "sessions.send_input", target: `{"id":"s1"}`, payload: `{"text":"input-secret"}`, secretText: []string{"input-secret"}},
 		{name: "sessions.turn_preflight", target: `{"id":"s1"}`, payload: `{}`},
 		{name: "sessions.reconcile_turn", target: `{"id":"s1"}`, payload: `{"turn_token":"abc.1"}`},

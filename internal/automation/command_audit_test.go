@@ -260,8 +260,8 @@ func TestPlatformMutationMetadataTotalsAreExplicit(t *testing.T) {
 			reads++
 		}
 	}
-	if mutations != 132 || reads != 68 || len(definitions) != 200 {
-		t.Fatalf("platform metadata totals mutations=%d reads=%d total=%d, want 132/68/200", mutations, reads, len(definitions))
+	if mutations != 133 || reads != 68 || len(definitions) != 201 {
+		t.Fatalf("platform metadata totals mutations=%d reads=%d total=%d, want 133/68/201", mutations, reads, len(definitions))
 	}
 }
 

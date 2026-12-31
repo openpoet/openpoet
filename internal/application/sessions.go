@@ -196,6 +196,10 @@ type SessionService struct {
 	// SetTurnReconciliation).
 	turnTranscripts SessionTranscriptPort
 	turnQuestions   *SessionQuestionService
+	// harnessSwitch backs SwitchHarness (see SetHarnessSwitchSupport).
+	harnessSwitcher    SessionHarnessSwitcher
+	segmentStore       SessionSegmentStore
+	segmentTranscripts SessionSegmentTranscriptReader
 }
 
 func NewSessionService(

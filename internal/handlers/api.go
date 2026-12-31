@@ -1214,6 +1214,7 @@ type ActiveSessionDetail struct {
 	Turn                 *sessionTurnJSON `json:"turn,omitempty"`
 	CodexRuntime         string           `json:"codex_runtime,omitempty"`
 	ACPUsage             *ACPUsageInfo    `json:"acp_usage,omitempty"`
+	SegmentCount         int              `json:"segment_count,omitempty"`
 }
 
 func (a *API) GetActiveSessionDetails(w http.ResponseWriter, r *http.Request) {
@@ -1228,20 +1229,26 @@ func (a *API) GetActiveSessionDetails(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Fetch projects in batch
+	// Fetch projects and segment counts in batch
 	projects := make(map[int64]*database.Project)
+	sessionIDs := make([]string, 0, len(sessions))
 	for _, s := range sessions {
+		sessionIDs = append(sessionIDs, s.ID)
 		if _, ok := projects[s.ProjectID]; !ok {
 			if p, err := a.db.ReadProject(r.Context(), s.ProjectID); err == nil {
 				projects[s.ProjectID] = p
 			}
 		}
 	}
+	segCounts, _ := a.db.CountSessionSegmentsByIDs(r.Context(), sessionIDs)
 
 	// Build enriched response
 	details := make([]ActiveSessionDetail, 0, len(sessions))
 	for _, s := range sessions {
 		d := ActiveSessionDetail{Session: s}
+		if cnt := segCounts[s.ID]; cnt > 1 {
+			d.SegmentCount = cnt
+		}
 
 		if p, ok := projects[s.ProjectID]; ok {
 			d.ProjectName = p.Name
@@ -1250,12 +1257,23 @@ func (a *API) GetActiveSessionDetails(w http.ResponseWriter, r *http.Request) {
 				d.ProjectSSHHost = p.SSHHost.String
 			}
 			if s.Backend == string(session.BackendCodex) {
-				d.CodexRuntime = "app-server"
-				var cfg struct {
-					Runtime string `json:"runtime"`
-				}
-				if err := json.Unmarshal([]byte(p.BackendConfig), &cfg); err == nil && strings.TrimSpace(cfg.Runtime) != "" {
-					d.CodexRuntime = strings.TrimSpace(cfg.Runtime)
+				switch strings.ToLower(strings.TrimSpace(s.Harness)) {
+				case "codex/tui":
+					d.CodexRuntime = "tui"
+				case "codex/app-server":
+					d.CodexRuntime = "app-server"
+				default:
+					d.CodexRuntime = "app-server"
+					if p.Backend == string(session.BackendCodex) {
+						var cfg struct {
+							Runtime string `json:"runtime"`
+						}
+						if err := json.Unmarshal([]byte(p.BackendConfig), &cfg); err == nil {
+							if rt := strings.TrimSpace(cfg.Runtime); rt == "tui" || rt == "app-server" {
+								d.CodexRuntime = rt
+							}
+						}
+					}
 				}
 			}
 		}

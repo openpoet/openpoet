@@ -176,6 +176,66 @@ func (e *platformEffects) RecordSessionClosure(ctx context.Context, closure appl
 	}
 }
 
+// RecordSessionHarnessSwitch writes a platform.session.harness_switched outbox
+// event and records session_harness_switched in the linked task's history.
+func (e *platformEffects) RecordSessionHarnessSwitch(ctx context.Context, record application.SessionHarnessSwitchRecord) {
+	actorID := strings.TrimSpace(record.Actor.ID)
+	e.auditPayload(ctx, "session", "harness_switched", nonEmptyAggregateID(record.SessionID), record.Actor, map[string]any{
+		"action":            "harness_switched",
+		"project_id":        record.ProjectID,
+		"task_id":           record.TaskID,
+		"from_seq":          record.FromSeq,
+		"from_backend":      record.FromBackend,
+		"from_harness":      record.FromHarness,
+		"from_model":        record.FromModel,
+		"from_effort":       record.FromEffort,
+		"to_seq":            record.ToSeq,
+		"to_backend":        record.ToBackend,
+		"to_harness":        record.ToHarness,
+		"to_model":          record.ToModel,
+		"to_effort":         record.ToEffort,
+		"reason":            record.Reason,
+		"handoff_chars":     record.HandoffChars,
+		"handoff_messages":  record.HandoffMessages,
+		"handoff_truncated": record.HandoffTruncated,
+		"approved_by":       record.ApprovedBy,
+	})
+	if e.db == nil || record.TaskID <= 0 {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	details, _ := json.Marshal(map[string]any{
+		"session_id":        record.SessionID,
+		"from_seq":          record.FromSeq,
+		"from_backend":      record.FromBackend,
+		"from_model":        record.FromModel,
+		"to_seq":            record.ToSeq,
+		"to_backend":        record.ToBackend,
+		"to_model":          record.ToModel,
+		"reason":            record.Reason,
+		"handoff_messages":  record.HandoffMessages,
+		"handoff_chars":     record.HandoffChars,
+		"handoff_truncated": record.HandoffTruncated,
+		"actor_type":        record.Actor.Type,
+	})
+	if actorID == "" {
+		actorID = "user"
+	}
+	history := &database.TaskHistory{
+		TaskID:    record.TaskID,
+		ProjectID: record.ProjectID,
+		EventType: "session_harness_switched",
+		Details:   string(details),
+		Actor:     actorID,
+		SessionID: sql.NullString{String: record.SessionID, Valid: record.SessionID != ""},
+	}
+	if err := e.db.CreateTaskHistory(ctx, history); err != nil {
+		log.Printf("[Automation] session harness switch history failed task=%d session=%s: %v", record.TaskID, record.SessionID, err)
+	}
+}
+
 // RecordSessionTurnReconciliation keeps every turn reconciliation attempt
 // (reconciled, already_closed or refused, with its blockers), who made it,
 // on what evidence and under which authorization: in the event outbox and in

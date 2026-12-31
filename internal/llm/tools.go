@@ -528,6 +528,26 @@ func AllToolDefs() []ToolDef {
 			},
 			Context: ToolContextSession,
 		},
+		// ──── Session harness switching ────
+		{
+			Name: "switch_session_harness",
+			Description: "Switch an OpenPoet session (defaults to the current session) to another harness backend (claude_code, antigravity, codex, opencode, copilot, or acp) while keeping the same session ID, title, project, linked task, worktree lane, plan, and continuous transcript history. " +
+				"Carries prior context deterministically without calling any LLM. Fails safely if the target fails to boot, leaving the previous session intact. Refuses while busy unless force=true.",
+			InputSchema: ToolDefinitionInput{
+				Type: "object",
+				Properties: map[string]ToolPropertySchema{
+					"session_id": {Type: "string", Description: "Session ID to switch (defaults to the calling session)"},
+					"backend":    {Type: "string", Description: "Target backend: claude_code, antigravity, codex, opencode, copilot, or acp", Enum: []string{"claude_code", "antigravity", "codex", "opencode", "copilot", "acp"}},
+					"model":      {Type: "string", Description: "Optional target model (defaults to target backend's configured default)"},
+					"effort":     {Type: "string", Description: "Optional target reasoning effort (defaults to target backend's configured default)"},
+					"prompt":     {Type: "string", Description: "Optional initial prompt to deliver after switching; omit to start idle with history loaded"},
+					"reason":     {Type: "string", Description: "Optional reason recorded in segment metadata and task history (e.g. quota exhausted)"},
+					"force":      {Type: "boolean", Description: "Set true to interrupt and switch even when a turn is active (default false)"},
+				},
+				Required: []string{"backend"},
+			},
+			Context: ToolContextSession,
+		},
 		// ──── Decision queue (questions for the person, one card at a time) ────
 		{
 			Name: "ask_decision",

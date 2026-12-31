@@ -88,6 +88,9 @@ func executeToolWithOptions(client *APIClient, name string, args json.RawMessage
 	if decisionToolNames[name] {
 		return executeDecisionTool(client, name, params)
 	}
+	if name == "openpoet_switch_session_harness" {
+		return executeSwitchSessionHarnessTool(client, params, sessionID)
+	}
 
 	switch name {
 	case "openpoet_list_skills":

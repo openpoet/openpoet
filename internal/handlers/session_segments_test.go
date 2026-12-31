@@ -1,0 +1,421 @@
+package handlers
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"openpoet/internal/application"
+	"openpoet/internal/automation"
+	"openpoet/internal/database"
+	"openpoet/internal/jsonlview"
+	"openpoet/internal/mcp"
+	"openpoet/internal/session"
+	"openpoet/internal/websocket"
+)
+
+func TestStitchedMultiSegmentTimelineAcrossClaudeAgyCodexClaude(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "stitched.db")
+	db, err := database.New(dbPath)
+	if err != nil {
+		t.Fatalf("database.New: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	workDir := t.TempDir()
+	proj := &database.Project{Name: "demo", Path: workDir, Type: "local", Backend: "claude_code"}
+	if err := db.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	t0 := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	sess := &database.Session{
+		ID: "sess-stitched-1", ProjectID: proj.ID, Status: "running",
+		Backend: "claude_code", Harness: "claude_code",
+		Model: "claude-opus-4-6", RequestedModel: "opus", Effort: "high",
+		WorkDir: workDir, StartTime: t0,
+	}
+	if err := db.CreateSession(ctx, sess); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := db.UpdateSessionProviderSessionID(ctx, sess.ID, "claude-seg-1"); err != nil {
+		t.Fatalf("UpdateSessionProviderSessionID: %v", err)
+	}
+
+	// Segment 1 (Claude) snapshot frozen on switch to Antigravity
+	seg1Events := []*jsonlview.SessionEvent{
+		{
+			Type: "user", UUID: "11111111-0000-0000-0000-000000000001", Timestamp: t0.Add(time.Minute), SessionID: sess.ID,
+			Message: &jsonlview.EventMessage{Role: "user", ContentBlocks: []jsonlview.ContentBlock{{Type: "text", Text: "SEG1_CLAUDE_USER"}}},
+		},
+		{
+			Type: "assistant", UUID: "11111111-0000-0000-0000-000000000002", Timestamp: t0.Add(2 * time.Minute), SessionID: sess.ID,
+			Message: &jsonlview.EventMessage{Role: "assistant", Model: "claude-opus-4-6", ContentBlocks: []jsonlview.ContentBlock{{Type: "text", Text: "SEG1_CLAUDE_REPLY"}}},
+		},
+	}
+	_, _, err = db.CommitHarnessSwitch(ctx, database.HarnessSwitchCommitParams{
+		SessionID:  sess.ID,
+		SwitchedAt: t0.Add(3 * time.Minute),
+		ClosingSegment: database.SessionSegment{
+			Backend: "claude_code", Harness: "claude_code", ProviderSessionID: "claude-seg-1",
+			Model: "claude-opus-4-6", StartedAt: t0,
+			TranscriptSnapshotJSON: application.BuildSegmentSnapshotJSON(seg1Events),
+		},
+		OpeningSegment: database.SessionSegment{
+			Backend: "antigravity", Harness: "antigravity", ProviderSessionID: "agy-seg-2",
+			Model: "gemini-4-neon", Effort: "high", SwitchReason: "quota exhausted", SwitchedBy: "user",
+			HandoffChars: 512, HandoffMessages: 2,
+		},
+		SessionUpdate: database.SessionHarnessSwitchUpdate{
+			Backend: "antigravity", Harness: "antigravity", ProviderSessionID: "agy-seg-2",
+			Model: "gemini-4-neon", RequestedModel: "gemini-4-neon", Effort: "high", Status: "running",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CommitHarnessSwitch 1: %v", err)
+	}
+
+	// Segment 2 (Antigravity) writes codex_transcript_events rows
+	_ = db.InsertCodexTranscriptEvent(ctx, &database.CodexTranscriptEvent{SessionID: sess.ID, EventID: 1, Kind: "user", Text: "SEG2_AGY_USER", CreatedAt: t0.Add(4 * time.Minute)})
+	_ = db.InsertCodexTranscriptEvent(ctx, &database.CodexTranscriptEvent{SessionID: sess.ID, EventID: 2, Kind: "assistant", Text: "SEG2_AGY_REPLY", CreatedAt: t0.Add(5 * time.Minute)})
+	wm2, _ := db.GetMaxCodexTranscriptRowID(ctx, sess.ID)
+
+	sv := NewStructuredViewHandler(db, websocket.NewHub(), nil)
+	seg2Raw, _, err := sv.ReadCurrentSegmentEvents(ctx, sess.ID)
+	if err != nil || len(seg2Raw) != 2 {
+		t.Fatalf("ReadCurrentSegmentEvents seg2 = %d err=%v", len(seg2Raw), err)
+	}
+
+	// Switch 2: Antigravity -> Codex (app-server)
+	_, _, err = db.CommitHarnessSwitch(ctx, database.HarnessSwitchCommitParams{
+		SessionID:  sess.ID,
+		SwitchedAt: t0.Add(6 * time.Minute),
+		ClosingSegment: database.SessionSegment{
+			Backend: "antigravity", Harness: "antigravity", ProviderSessionID: "agy-seg-2",
+			Model: "gemini-4-neon", CodexRowIDEnd: wm2,
+			TranscriptSnapshotJSON: application.BuildSegmentSnapshotJSON(seg2Raw),
+		},
+		OpeningSegment: database.SessionSegment{
+			Backend: "codex", Harness: "codex/app-server", ProviderSessionID: "codex-seg-3",
+			Model: "gpt-5.3-codex", Effort: "medium", SwitchReason: "codex review", SwitchedBy: "automation",
+			HandoffChars: 900, HandoffMessages: 4, CodexRowIDStart: wm2,
+		},
+		SessionUpdate: database.SessionHarnessSwitchUpdate{
+			Backend: "codex", Harness: "codex/app-server", ProviderSessionID: "codex-seg-3",
+			Model: "gpt-5.3-codex", RequestedModel: "gpt-5.3-codex", Effort: "medium", Status: "running",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CommitHarnessSwitch 2: %v", err)
+	}
+
+	// Segment 3 (Codex) writes rows strictly after wm2
+	_ = db.InsertCodexTranscriptEvent(ctx, &database.CodexTranscriptEvent{SessionID: sess.ID, EventID: 1, Kind: "user", Text: "SEG3_CODEX_USER", CreatedAt: t0.Add(7 * time.Minute)})
+	_ = db.InsertCodexTranscriptEvent(ctx, &database.CodexTranscriptEvent{SessionID: sess.ID, EventID: 2, Kind: "assistant", Text: "SEG3_CODEX_REPLY", CreatedAt: t0.Add(8 * time.Minute)})
+
+	// ReadCurrentSegmentEvents must return ONLY seg 3's 2 rows (no seg 2 duplication!)
+	seg3Raw, _, err := sv.ReadCurrentSegmentEvents(ctx, sess.ID)
+	if err != nil || len(seg3Raw) != 2 {
+		t.Fatalf("expected 2 events strictly in seg3, got %d err=%v", len(seg3Raw), err)
+	}
+
+	// GET /api/sessions/{id}/events must return S1 + switch(2) + S2 + switch(3) + S3 (8 events total, zero duplicates!)
+	router := chi.NewRouter()
+	router.Get("/api/sessions/{id}/events", sv.GetSessionEvents)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sessions/"+sess.ID+"/events", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /events status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var events []*jsonlview.SessionEvent
+	if err := json.Unmarshal(rec.Body.Bytes(), &events); err != nil {
+		t.Fatalf("unmarshal /events: %v", err)
+	}
+	if len(events) != 8 {
+		t.Fatalf("expected 8 stitched events (2+1+2+1+2), got %d", len(events))
+	}
+	if events[2].Type != "harness_switch" || events[2].HarnessSwitch == nil || events[2].HarnessSwitch.ToBackend != "antigravity" {
+		t.Fatalf("expected switch divider at index 2, got %+v", events[2])
+	}
+	if events[5].Type != "harness_switch" || events[5].HarnessSwitch == nil || events[5].HarnessSwitch.ToBackend != "codex" {
+		t.Fatalf("expected switch divider at index 5, got %+v", events[5])
+	}
+
+	// Verify SessionMessageService (sessions.messages) sees all 6 messages across all 3 segments.
+	msgSvc := application.NewSessionMessageService(db, platformSessionEventReader{handler: sv})
+	msgRes, err := msgSvc.Read(ctx, application.SessionMessagesQuery{SessionID: sess.ID, LastN: 10})
+	if err != nil {
+		t.Fatalf("SessionMessageService.Read: %v", err)
+	}
+	if msgRes.Total != 6 {
+		t.Fatalf("expected 6 messages across stitched segments, got %d", msgRes.Total)
+	}
+
+	// Switch 3 back to Claude Code (segment 4) with a real local JSONL file on disk.
+	wm3, _ := db.GetMaxCodexTranscriptRowID(ctx, sess.ID)
+	_, _, err = db.CommitHarnessSwitch(ctx, database.HarnessSwitchCommitParams{
+		SessionID:  sess.ID,
+		SwitchedAt: t0.Add(9 * time.Minute),
+		ClosingSegment: database.SessionSegment{
+			Backend: "codex", Harness: "codex/app-server", ProviderSessionID: "codex-seg-3",
+			Model: "gpt-5.3-codex", CodexRowIDEnd: wm3,
+			TranscriptSnapshotJSON: application.BuildSegmentSnapshotJSON(seg3Raw),
+		},
+		OpeningSegment: database.SessionSegment{
+			Backend: "claude_code", Harness: "claude_code", ProviderSessionID: "claude-seg-4",
+			Model: "claude-opus-4-6", Effort: "high", SwitchReason: "back to claude", SwitchedBy: "user",
+			HandoffChars: 1200, HandoffMessages: 6, CodexRowIDStart: wm3,
+		},
+		SessionUpdate: database.SessionHarnessSwitchUpdate{
+			Backend: "claude_code", Harness: "claude_code", ProviderSessionID: "claude-seg-4",
+			Model: "claude-opus-4-6", RequestedModel: "opus", Effort: "high", Status: "running",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CommitHarnessSwitch 3: %v", err)
+	}
+	// Write Claude JSONL for segment 4 under $HOME/.claude/projects/... (redirect HOME to temp dir).
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	jsonlPath := jsonlview.ResolveJSONLPath(workDir, "claude-seg-4")
+	if err := os.MkdirAll(filepath.Dir(jsonlPath), 0o755); err != nil {
+		t.Fatalf("mkdir jsonl dir: %v", err)
+	}
+	line := `{"type":"assistant","uuid":"44444444-0000-0000-0000-000000000001","timestamp":"2026-12-30T10:10:00Z","message":{"role":"assistant","model":"claude-opus-4-6","content":[{"type":"text","text":"SEG4_CLAUDE_BACK"}]}}` + "\n"
+	if err := os.WriteFile(jsonlPath, []byte(line), 0o600); err != nil {
+		t.Fatalf("write jsonl: %v", err)
+	}
+
+	full4, reason4, err := sv.ReadSessionTranscript(ctx, sess.ID)
+	if err != nil || reason4 != "" {
+		t.Fatalf("ReadSessionTranscript seg4: reason=%q err=%v", reason4, err)
+	}
+	if len(full4) != 10 {
+		t.Fatalf("expected 10 stitched events across 4 segments (2+1+2+1+2+1+1), got %d", len(full4))
+	}
+	if full4[9].Message == nil || full4[9].Message.ContentBlocks[0].Text != "SEG4_CLAUDE_BACK" {
+		t.Fatalf("expected seg4 Claude message last, got %+v", full4[9])
+	}
+}
+
+func TestGetActiveSessionDetailsIsolatesCodexRuntimeFromAntigravityProject(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "active.db")
+	db, err := database.New(dbPath)
+	if err != nil {
+		t.Fatalf("database.New: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	proj := &database.Project{
+		Name: "agy-proj", Path: t.TempDir(), Type: "local",
+		Backend: "antigravity", BackendConfig: `{"runtime":"acp","model":"gemini-4-neon"}`,
+	}
+	if err := db.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	sess := &database.Session{
+		ID: "sess-codex-on-agy", ProjectID: proj.ID, Status: "running",
+		Backend: "codex", Harness: "codex/app-server", Model: "gpt-5.3-codex",
+		StartTime: time.Now(),
+	}
+	if err := db.CreateSession(ctx, sess); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	api := &API{db: db}
+	rec := httptest.NewRecorder()
+	api.GetActiveSessionDetails(rec, httptest.NewRequest(http.MethodGet, "/api/sessions/active-details", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var details []ActiveSessionDetail
+	if err := json.Unmarshal(rec.Body.Bytes(), &details); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(details) != 1 {
+		t.Fatalf("expected 1 active session, got %d", len(details))
+	}
+	if details[0].CodexRuntime != "app-server" {
+		t.Fatalf("expected codex_runtime app-server (not leaked acp), got %q", details[0].CodexRuntime)
+	}
+}
+
+func TestRecordSessionHarnessSwitchWritesOutboxAndTaskHistory(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "effects.db")
+	db, err := database.New(dbPath)
+	if err != nil {
+		t.Fatalf("database.New: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	proj := &database.Project{Name: "demo", Path: t.TempDir(), Type: "local", Backend: "claude_code"}
+	if err := db.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	task := &database.ProjectTask{ProjectID: proj.ID, Title: "Switch harness", Status: "in_progress", Priority: "high"}
+	if err := db.CreateTask(ctx, task); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	effects := &platformEffects{db: db}
+	effects.RecordSessionHarnessSwitch(ctx, application.SessionHarnessSwitchRecord{
+		SessionID:       "sess-fx-1",
+		ProjectID:       proj.ID,
+		TaskID:          task.ID,
+		FromSeq:         1,
+		FromBackend:     "claude_code",
+		FromModel:       "opus",
+		ToSeq:           2,
+		ToBackend:       "antigravity",
+		ToModel:         "gemini-4-neon",
+		Reason:          "quota exhausted",
+		HandoffChars:    1024,
+		HandoffMessages: 5,
+		Actor:           application.Actor{Type: "user", ID: "dev"},
+	})
+
+	var payload string
+	if err := db.GetContext(ctx, &payload,
+		`SELECT payload_json FROM event_outbox WHERE event_type = 'platform.session.harness_switched' AND aggregate_id = 'sess-fx-1'`); err != nil {
+		t.Fatalf("missing platform.session.harness_switched outbox row: %v", err)
+	}
+	if !strings.Contains(payload, `"to_backend":"antigravity"`) {
+		t.Fatalf("unexpected outbox payload: %s", payload)
+	}
+
+	hist, err := db.ListTaskHistory(ctx, task.ID, 10)
+	if err != nil || len(hist) != 1 || hist[0].EventType != "session_harness_switched" {
+		t.Fatalf("expected session_harness_switched task history, got %+v err=%v", hist, err)
+	}
+}
+
+func TestMCPSwitchSessionHarnessToolCallsSwitchEndpoint(t *testing.T) {
+	var gotPath string
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"session":{"id":"sess-mcp-1","backend":"antigravity"}}`))
+	}))
+	defer srv.Close()
+
+	client := mcp.NewAPIClient(srv.URL)
+	out, err := mcp.ExecuteTool(client, "openpoet_switch_session_harness",
+		json.RawMessage(`{"backend":"antigravity","model":"gemini-4-neon","reason":"quota"}`),
+		"sess-mcp-1", "")
+	if err != nil {
+		t.Fatalf("ExecuteTool: %v", err)
+	}
+	if gotPath != "/api/sessions/sess-mcp-1/switch-harness" {
+		t.Fatalf("unexpected path: %q", gotPath)
+	}
+	if gotBody["backend"] != "antigravity" || gotBody["model"] != "gemini-4-neon" {
+		t.Fatalf("unexpected request body: %+v", gotBody)
+	}
+	if !strings.Contains(out, `"antigravity"`) {
+		t.Fatalf("unexpected tool output: %s", out)
+	}
+}
+
+type httpBusySwitchMgr struct {
+	busy bool
+}
+
+func (m *httpBusySwitchMgr) StartSession(_ context.Context, _ *database.Project, _ map[string]string) (*database.Session, error) {
+	return nil, nil
+}
+func (m *httpBusySwitchMgr) StartRemoteSession(_ context.Context, _ *database.Project, _ map[string]string, _ func(string, string) (string, error)) (*database.Session, error) {
+	return nil, nil
+}
+func (m *httpBusySwitchMgr) ReopenSession(_ context.Context, _ *database.Session, _ *database.Project, _ map[string]string, _ func(string, string) (string, error)) error {
+	return nil
+}
+func (m *httpBusySwitchMgr) StopSession(_ context.Context, _ string) error { return nil }
+func (m *httpBusySwitchMgr) IsSessionRunning(_ string) bool                { return true }
+func (m *httpBusySwitchMgr) WriteToSession(_ string, _ []byte) error       { return nil }
+func (m *httpBusySwitchMgr) GetSessionOutput(_ string) ([]byte, error)     { return nil, nil }
+func (m *httpBusySwitchMgr) IsSessionBusy(_ string) bool                   { return m.busy }
+func (m *httpBusySwitchMgr) SwitchSessionHarness(_ context.Context, req session.SwitchHarnessManagerRequest) (*session.SwitchHarnessManagerResult, error) {
+	if !req.Force && m.busy {
+		return nil, session.ErrSessionBusy
+	}
+	return nil, context.DeadlineExceeded
+}
+
+func TestSwitchSessionHarnessHTTPEndpointBusy409AndSegmentsList(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "http.db")
+	db, err := database.New(dbPath)
+	if err != nil {
+		t.Fatalf("database.New: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	proj := &database.Project{Name: "demo", Path: t.TempDir(), Type: "local", Backend: "claude_code"}
+	if err := db.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	sess := &database.Session{
+		ID: "sess-http-1", ProjectID: proj.ID, Status: "running",
+		Backend: "claude_code", Harness: "claude_code", Model: "opus", StartTime: time.Now(),
+	}
+	if err := db.CreateSession(ctx, sess); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	busyMgr := &httpBusySwitchMgr{busy: true}
+	sessSvc := application.NewSessionService(db, busyMgr, nil, nil, nil, nil, nil, nil)
+	sessSvc.SetHarnessSwitchSupport(busyMgr, db, nil)
+	api := &API{
+		db:                   db,
+		platformCapabilities: &automation.PlatformCapabilityRegistry{},
+		platformServices: &PlatformApplicationServices{
+			Execution: automation.ExecutionPlatformServices{
+				Sessions: sessSvc,
+			},
+		},
+	}
+	router := chi.NewRouter()
+	router.Get("/api/sessions/{id}/segments", api.ListSessionSegments)
+	router.Post("/api/sessions/{id}/switch-harness", api.SwitchSessionHarness)
+
+	// 1. GET /segments
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sessions/sess-http-1/segments", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /segments status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		SessionID    string `json:"session_id"`
+		SegmentCount int    `json:"segment_count"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal /segments: %v", err)
+	}
+	if resp.SessionID != "sess-http-1" || resp.SegmentCount != 1 {
+		t.Fatalf("unexpected /segments response: %+v", resp)
+	}
+
+	// 2. POST /switch-harness while busy -> HTTP 409 Conflict
+	busyRec := httptest.NewRecorder()
+	body := bytes.NewBufferString(`{"backend":"antigravity","model":"gemini-4-neon","effort":"high"}`)
+	router.ServeHTTP(busyRec, httptest.NewRequest(http.MethodPost, "/api/sessions/sess-http-1/switch-harness", body))
+	if busyRec.Code != http.StatusConflict {
+		t.Fatalf("expected HTTP 409 Conflict when busy, got %d body=%s", busyRec.Code, busyRec.Body.String())
+	}
+	if !strings.Contains(busyRec.Body.String(), "session_busy") {
+		t.Fatalf("expected session_busy code in 409 response, got %s", busyRec.Body.String())
+	}
+}

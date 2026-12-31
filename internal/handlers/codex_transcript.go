@@ -25,10 +25,22 @@ const codexTranscriptReadLimit = 2 * database.DefaultCodexTranscriptMaxEvents
 // session recorded as antigravity/cli runs over ACP too). The Codex TUI
 // records nothing there: reason is unsupported_backend for it.
 func (h *StructuredViewHandler) readCodexTranscript(ctx context.Context, sess *database.Session) ([]*jsonlview.SessionEvent, string, error) {
+	return h.readCodexTranscriptAfterRowID(ctx, sess, 0)
+}
+
+func (h *StructuredViewHandler) readCodexTranscriptAfterRowID(ctx context.Context, sess *database.Session, afterRowID int64) ([]*jsonlview.SessionEvent, string, error) {
 	if strings.EqualFold(strings.TrimSpace(sess.Harness), "codex/tui") {
 		return nil, "unsupported_backend", nil
 	}
-	rows, err := h.db.ListCodexTranscriptEvents(ctx, sess.ID, codexTranscriptReadLimit)
+	var (
+		rows []database.CodexTranscriptEvent
+		err  error
+	)
+	if afterRowID > 0 {
+		rows, err = h.db.ListCodexTranscriptEventsAfterRowID(ctx, sess.ID, afterRowID, codexTranscriptReadLimit)
+	} else {
+		rows, err = h.db.ListCodexTranscriptEvents(ctx, sess.ID, codexTranscriptReadLimit)
+	}
 	if err != nil {
 		return nil, "", err
 	}

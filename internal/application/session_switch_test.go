@@ -1,0 +1,483 @@
+package application
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"openpoet/internal/database"
+	"openpoet/internal/jsonlview"
+	runtime "openpoet/internal/session"
+)
+
+type fakeSwitchStore struct {
+	mu       sync.Mutex
+	projects map[int64]*database.Project
+	sessions map[string]*database.Session
+	tasks    map[string]*database.ProjectTask
+	segments map[string][]database.SessionSegment
+	maxRowID int64
+	written  []string
+}
+
+func newFakeSwitchStore() *fakeSwitchStore {
+	return &fakeSwitchStore{
+		projects: map[int64]*database.Project{},
+		sessions: map[string]*database.Session{},
+		tasks:    map[string]*database.ProjectTask{},
+		segments: map[string][]database.SessionSegment{},
+	}
+}
+
+func (s *fakeSwitchStore) GetProject(_ context.Context, id int64) (*database.Project, error) {
+	if p, ok := s.projects[id]; ok {
+		cp := *p
+		return &cp, nil
+	}
+	return nil, sql.ErrNoRows
+}
+func (s *fakeSwitchStore) GetSession(_ context.Context, id string) (*database.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sess, ok := s.sessions[id]; ok {
+		cp := *sess
+		return &cp, nil
+	}
+	return nil, sql.ErrNoRows
+}
+func (s *fakeSwitchStore) GetTask(_ context.Context, id int64) (*database.ProjectTask, error) {
+	return nil, sql.ErrNoRows
+}
+func (s *fakeSwitchStore) GetTaskForSession(_ context.Context, id string) (*database.ProjectTask, error) {
+	return s.tasks[id], nil
+}
+func (s *fakeSwitchStore) EndSession(_ context.Context, id, status string) error { return nil }
+func (s *fakeSwitchStore) UpdateSessionLineage(_ context.Context, _, _, _ string) error {
+	return nil
+}
+func (s *fakeSwitchStore) UpdateSessionWorkspace(_ context.Context, _, _, _ string) error {
+	return nil
+}
+func (s *fakeSwitchStore) SessionWriteFootprint(_ context.Context, _ string) ([]string, error) {
+	return s.written, nil
+}
+func (s *fakeSwitchStore) ProjectIDsForTags(_ context.Context, _ []int64) ([]int64, error) {
+	return nil, nil
+}
+func (s *fakeSwitchStore) ListSessionSegments(_ context.Context, id string) ([]database.SessionSegment, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]database.SessionSegment(nil), s.segments[id]...), nil
+}
+func (s *fakeSwitchStore) GetActiveSessionSegment(_ context.Context, id string) (*database.SessionSegment, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	segs := s.segments[id]
+	if len(segs) == 0 {
+		return nil, nil
+	}
+	cp := segs[len(segs)-1]
+	return &cp, nil
+}
+func (s *fakeSwitchStore) GetMaxCodexTranscriptRowID(_ context.Context, _ string) (int64, error) {
+	return s.maxRowID, nil
+}
+
+type fakeSwitchMgr struct {
+	mu           sync.Mutex
+	store        *fakeSwitchStore
+	running      map[string]bool
+	busy         bool
+	switchErr    error
+	lastReq      *runtime.SwitchHarnessManagerRequest
+	calls        int
+	seqBySession map[string]int
+}
+
+func (m *fakeSwitchMgr) StartSession(_ context.Context, _ *database.Project, _ map[string]string) (*database.Session, error) {
+	return nil, nil
+}
+func (m *fakeSwitchMgr) StartRemoteSession(_ context.Context, _ *database.Project, _ map[string]string, _ func(string, string) (string, error)) (*database.Session, error) {
+	return nil, nil
+}
+func (m *fakeSwitchMgr) ReopenSession(_ context.Context, _ *database.Session, _ *database.Project, _ map[string]string, _ func(string, string) (string, error)) error {
+	return nil
+}
+func (m *fakeSwitchMgr) StopSession(_ context.Context, _ string) error { return nil }
+func (m *fakeSwitchMgr) IsSessionRunning(id string) bool               { return m.running[id] }
+func (m *fakeSwitchMgr) WriteToSession(_ string, _ []byte) error       { return nil }
+func (m *fakeSwitchMgr) GetSessionOutput(_ string) ([]byte, error)     { return nil, nil }
+func (m *fakeSwitchMgr) IsSessionBusy(_ string) bool                   { return m.busy }
+
+func (m *fakeSwitchMgr) SwitchSessionHarness(_ context.Context, req runtime.SwitchHarnessManagerRequest) (*runtime.SwitchHarnessManagerResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	cp := req
+	m.lastReq = &cp
+	if !req.Force && m.busy {
+		return nil, runtime.ErrSessionBusy
+	}
+	if m.switchErr != nil {
+		return nil, m.switchErr
+	}
+	if m.seqBySession == nil {
+		m.seqBySession = map[string]int{}
+	}
+	prevSeq := m.seqBySession[req.Session.ID]
+	if prevSeq == 0 {
+		prevSeq = 1
+	}
+	nextSeq := prevSeq + 1
+	m.seqBySession[req.Session.ID] = nextSeq
+
+	now := time.Now()
+	closed := &database.SessionSegment{
+		SessionID:              req.Session.ID,
+		Seq:                    prevSeq,
+		Backend:                req.Session.Backend,
+		Harness:                req.Session.Harness,
+		ProviderSessionID:      req.Session.ProviderSessionID,
+		Model:                  req.Session.Model,
+		Effort:                 req.Session.Effort,
+		StartedAt:              req.Session.StartTime,
+		EndedAt:                sql.NullTime{Time: now, Valid: true},
+		TranscriptSnapshotJSON: req.OutgoingSnapshotJSON,
+	}
+	harness := req.TargetBackend
+	if req.TargetBackend == "codex" {
+		harness = "codex/app-server"
+	}
+	opened := &database.SessionSegment{
+		SessionID:         req.Session.ID,
+		Seq:               nextSeq,
+		Backend:           req.TargetBackend,
+		Harness:           harness,
+		ProviderSessionID: fmt.Sprintf("%s-native-%d", req.TargetBackend, nextSeq),
+		Model:             req.TargetModel,
+		RequestedModel:    req.TargetModel,
+		Effort:            req.TargetEffort,
+		StartedAt:         now,
+		SwitchReason:      req.Reason,
+		SwitchedBy:        req.SwitchedBy,
+		HandoffChars:      req.HandoffChars,
+		HandoffMessages:   req.HandoffMessages,
+		HandoffTruncated:  req.HandoffTruncated,
+	}
+	updated := *req.Session
+	updated.Backend = req.TargetBackend
+	updated.Harness = harness
+	updated.ProviderSessionID = opened.ProviderSessionID
+	updated.Model = req.TargetModel
+	updated.RequestedModel = req.TargetModel
+	updated.Effort = req.TargetEffort
+	updated.Status = "running"
+
+	m.store.mu.Lock()
+	m.store.sessions[updated.ID] = &updated
+	segs := m.store.segments[updated.ID]
+	if len(segs) == 0 {
+		segs = append(segs, *closed)
+	} else {
+		segs[len(segs)-1] = *closed
+	}
+	segs = append(segs, *opened)
+	m.store.segments[updated.ID] = segs
+	m.store.mu.Unlock()
+	m.running[updated.ID] = true
+
+	return &runtime.SwitchHarnessManagerResult{
+		Session:       &updated,
+		ClosedSegment: closed,
+		OpenedSegment: opened,
+	}, nil
+}
+
+type fakeSwitchTranscriptReader struct {
+	full    []*jsonlview.SessionEvent
+	current []*jsonlview.SessionEvent
+}
+
+func (f *fakeSwitchTranscriptReader) SessionTranscript(_ context.Context, _ string) ([]*jsonlview.SessionEvent, string, error) {
+	return f.full, "", nil
+}
+func (f *fakeSwitchTranscriptReader) CurrentSegmentTranscript(_ context.Context, _ string) ([]*jsonlview.SessionEvent, string, error) {
+	return f.current, "", nil
+}
+
+type recordingSwitchEffects struct {
+	changes []SessionChange
+	records []SessionHarnessSwitchRecord
+}
+
+func (r *recordingSwitchEffects) PublishSessionChange(_ context.Context, change SessionChange) {
+	r.changes = append(r.changes, change)
+}
+func (r *recordingSwitchEffects) RecordSessionHarnessSwitch(_ context.Context, rec SessionHarnessSwitchRecord) {
+	r.records = append(r.records, rec)
+}
+
+type fakeInitialInputCapture struct {
+	mu      sync.Mutex
+	prompts []string
+	ch      chan string
+}
+
+func (f *fakeInitialInputCapture) SubmitInitialSessionPrompt(_ context.Context, _ string, prompt string) error {
+	f.mu.Lock()
+	f.prompts = append(f.prompts, prompt)
+	f.mu.Unlock()
+	if f.ch != nil {
+		f.ch <- prompt
+	}
+	return nil
+}
+
+func TestSwitchHarnessBidirectionalAllPairsClaudeAntigravityCodex(t *testing.T) {
+	pairs := [][2]string{
+		{"claude_code", "antigravity"},
+		{"antigravity", "claude_code"},
+		{"claude_code", "codex"},
+		{"codex", "claude_code"},
+		{"antigravity", "codex"},
+		{"codex", "antigravity"},
+	}
+
+	for _, pair := range pairs {
+		from, to := pair[0], pair[1]
+		t.Run(from+"_to_"+to, func(t *testing.T) {
+			store := newFakeSwitchStore()
+			workDir := t.TempDir()
+			store.projects[1] = &database.Project{ID: 1, Name: "demo", Path: workDir, Type: "local", Backend: from}
+			store.sessions["s-1"] = &database.Session{
+				ID: "s-1", ProjectID: 1, Status: "running", Backend: from, Harness: from,
+				ProviderSessionID: from + "-orig", Model: "model-a", Effort: "high",
+				WorkDir: workDir, StartTime: time.Now().Add(-time.Hour),
+			}
+			store.tasks["s-1"] = &database.ProjectTask{ID: 7, Title: "Test bidirectional", Status: "in_progress"}
+
+			mgr := &fakeSwitchMgr{store: store, running: map[string]bool{"s-1": true}}
+			effects := &recordingSwitchEffects{}
+			initInput := &fakeInitialInputCapture{ch: make(chan string, 2)}
+			reader := &fakeSwitchTranscriptReader{
+				full: []*jsonlview.SessionEvent{
+					makeTextEvent("u1111111", "user", "", "Check /plan and implement handler", time.Now().Add(-5*time.Minute)),
+					makeTextEvent("a1111111", "assistant", "model-a", "Implemented initial handler.", time.Now().Add(-4*time.Minute)),
+				},
+			}
+			reader.current = reader.full
+
+			svc := NewSessionService(store, mgr, nil, nil, nil, nil, nil, effects, SessionCreationCollaborators{
+				InitialInput: initInput,
+			})
+			svc.SetHarnessSwitchSupport(mgr, store, reader)
+
+			res, err := svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
+				SessionID:     "s-1",
+				Backend:       to,
+				Model:         "model-b",
+				Effort:        "medium",
+				Reason:        "testing " + from + " to " + to,
+				Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
+			})
+			if err != nil {
+				t.Fatalf("SwitchHarness(%s -> %s): %v", from, to, err)
+			}
+			if res.Session.ID != "s-1" || res.From.Backend != from || res.To.Backend != to {
+				t.Fatalf("unexpected switch result: from=%+v to=%+v", res.From, res.To)
+			}
+			if to == "codex" && res.To.Harness != "codex/app-server" {
+				t.Fatalf("codex target must always use codex/app-server, got %q", res.To.Harness)
+			}
+			if !strings.Contains(mgr.lastReq.HandoffPrompt, "Implemented initial handler.") {
+				t.Fatalf("handoff did not carry conversation history")
+			}
+			if to == "antigravity" && !strings.Contains(mgr.lastReq.HandoffPrompt, "/\u2060plan") {
+				t.Fatalf("antigravity handoff must neutralize /plan with word joiner")
+			}
+			// D1: idle_with_optional_prompt must NOT auto-deliver any prompt when Prompt == "".
+			time.Sleep(30 * time.Millisecond)
+			initInput.mu.Lock()
+			sent := len(initInput.prompts)
+			initInput.mu.Unlock()
+			if sent != 0 {
+				t.Fatalf("D1 violation: auto-sent %d prompt(s) when none requested", sent)
+			}
+			if len(effects.records) != 1 || effects.records[0].ToBackend != to {
+				t.Fatalf("expected harness switch audit record, got %+v", effects.records)
+			}
+		})
+	}
+}
+
+func TestSwitchHarnessBusyReturnsConflict409AndForceSucceeds(t *testing.T) {
+	store := newFakeSwitchStore()
+	workDir := t.TempDir()
+	store.projects[1] = &database.Project{ID: 1, Name: "demo", Path: workDir, Type: "local", Backend: "claude_code"}
+	store.sessions["s-busy"] = &database.Session{
+		ID: "s-busy", ProjectID: 1, Status: "running", Backend: "claude_code", Harness: "claude_code",
+		WorkDir: workDir, StartTime: time.Now(),
+	}
+	mgr := &fakeSwitchMgr{store: store, running: map[string]bool{"s-busy": true}, busy: true}
+	svc := NewSessionService(store, mgr, nil, nil, nil, nil, nil, &recordingSwitchEffects{})
+	svc.SetHarnessSwitchSupport(mgr, store, &fakeSwitchTranscriptReader{})
+
+	_, err := svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
+		SessionID:     "s-busy",
+		Backend:       "antigravity",
+		Model:         "gemini-4-neon",
+		Effort:        "high",
+		Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
+	})
+	var appErr *Error
+	if !errors.As(err, &appErr) || appErr.Kind != ErrorConflict || appErr.Code != "session_busy" {
+		t.Fatalf("expected Conflict session_busy error, got %v", err)
+	}
+	if mgr.calls != 0 {
+		t.Fatalf("expected preflight busy rejection before calling SwitchSessionHarness, calls=%d", mgr.calls)
+	}
+
+	// Passing Force=true overrides the busy guard.
+	res, err := svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
+		SessionID:     "s-busy",
+		Backend:       "antigravity",
+		Model:         "gemini-4-neon",
+		Effort:        "high",
+		Force:         true,
+		Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
+	})
+	if err != nil || res.To.Backend != "antigravity" {
+		t.Fatalf("expected forced switch to succeed, res=%+v err=%v", res, err)
+	}
+}
+
+func TestSwitchHarnessBootFailurePreservesSessionAndHistory(t *testing.T) {
+	store := newFakeSwitchStore()
+	workDir := t.TempDir()
+	store.projects[1] = &database.Project{ID: 1, Name: "demo", Path: workDir, Type: "local", Backend: "claude_code"}
+	store.sessions["s-fail"] = &database.Session{
+		ID: "s-fail", ProjectID: 1, Status: "running", Backend: "claude_code", Harness: "claude_code",
+		ProviderSessionID: "orig-claude-id", Model: "opus", WorkDir: workDir, StartTime: time.Now(),
+	}
+	mgr := &fakeSwitchMgr{
+		store:     store,
+		running:   map[string]bool{"s-fail": true},
+		switchErr: errors.New("target CLI failed to authenticate"),
+	}
+	effects := &recordingSwitchEffects{}
+	svc := NewSessionService(store, mgr, nil, nil, nil, nil, nil, effects)
+	svc.SetHarnessSwitchSupport(mgr, store, &fakeSwitchTranscriptReader{})
+
+	_, err := svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
+		SessionID:     "s-fail",
+		Backend:       "codex",
+		Model:         "gpt-5.3-codex",
+		Effort:        "high",
+		Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "previous session and history left intact") {
+		t.Fatalf("expected safe failure error, got %v", err)
+	}
+	sess, _ := store.GetSession(context.Background(), "s-fail")
+	if sess.Backend != "claude_code" || sess.ProviderSessionID != "orig-claude-id" {
+		t.Fatalf("session was mutated on boot failure: %+v", sess)
+	}
+	if len(effects.records) != 0 {
+		t.Fatalf("no switch audit should be recorded on failed switch")
+	}
+}
+
+func TestSwitchHarnessUnansweredQuotaMessageAndOptionalPromptDelivery(t *testing.T) {
+	store := newFakeSwitchStore()
+	workDir := t.TempDir()
+	store.projects[1] = &database.Project{ID: 1, Name: "demo", Path: workDir, Type: "local", Backend: "claude_code"}
+	store.sessions["s-quota"] = &database.Session{
+		ID: "s-quota", ProjectID: 1, Status: "error", ErrorReason: "usage limit reached",
+		Backend: "claude_code", Harness: "claude_code", WorkDir: workDir, StartTime: time.Now(),
+	}
+	mgr := &fakeSwitchMgr{store: store, running: map[string]bool{}}
+	initInput := &fakeInitialInputCapture{ch: make(chan string, 1)}
+	reader := &fakeSwitchTranscriptReader{
+		full: []*jsonlview.SessionEvent{
+			makeTextEvent("u0000001", "user", "", "Run migration audit", time.Now().Add(-3*time.Minute)),
+			makeTextEvent("a0000002", "assistant", "claude-opus-4-6", "Audit passed.", time.Now().Add(-2*time.Minute)),
+			makeTextEvent("u0000003", "user", "", "NOW_APPLY_FINAL_PATCH: update billing retries", time.Now().Add(-time.Minute)),
+		},
+	}
+	reader.current = reader.full
+
+	svc := NewSessionService(store, mgr, nil, nil, nil, nil, nil, &recordingSwitchEffects{}, SessionCreationCollaborators{
+		InitialInput: initInput,
+	})
+	svc.SetHarnessSwitchSupport(mgr, store, reader)
+
+	res, err := svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
+		SessionID:     "s-quota",
+		Backend:       "antigravity",
+		Model:         "gemini-4-neon",
+		Effort:        "high",
+		Prompt:        "Please pick up the pending billing retry patch.",
+		Reason:        "claude quota exhausted",
+		Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
+	})
+	if err != nil {
+		t.Fatalf("SwitchHarness on quota-errored session failed: %v", err)
+	}
+	if !strings.Contains(res.Handoff.UnansweredUserPrompt, "NOW_APPLY_FINAL_PATCH") {
+		t.Fatalf("expected unanswered prompt surfaced in result, got %q", res.Handoff.UnansweredUserPrompt)
+	}
+	if !strings.Contains(mgr.lastReq.HandoffPrompt, "## Pending Unanswered User Request") {
+		t.Fatalf("expected pending unanswered request section in handoff prompt")
+	}
+
+	select {
+	case delivered := <-initInput.ch:
+		if delivered != "Please pick up the pending billing retry patch." {
+			t.Fatalf("unexpected optional prompt delivered: %q", delivered)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("expected explicit optional prompt to be delivered")
+	}
+}
+
+func TestSwitchHarnessTier2BestEffortWarnings(t *testing.T) {
+	store := newFakeSwitchStore()
+	workDir := t.TempDir()
+	store.projects[1] = &database.Project{ID: 1, Name: "demo", Path: workDir, Type: "local", Backend: "claude_code"}
+	store.sessions["s-t2"] = &database.Session{
+		ID: "s-t2", ProjectID: 1, Status: "running", Backend: "claude_code", Harness: "claude_code",
+		WorkDir: workDir, StartTime: time.Now(),
+	}
+	mgr := &fakeSwitchMgr{store: store, running: map[string]bool{"s-t2": true}}
+	svc := NewSessionService(store, mgr, nil, nil, nil, nil, nil, &recordingSwitchEffects{})
+	svc.SetHarnessSwitchSupport(mgr, store, &fakeSwitchTranscriptReader{})
+
+	// Entering Tier 2 (opencode) emits an explicit warning (D2).
+	res1, err := svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
+		SessionID: "s-t2", Backend: "opencode", Model: "local-32k", Effort: "medium",
+		Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
+	})
+	if err != nil {
+		t.Fatalf("entering opencode failed: %v", err)
+	}
+	if len(res1.Warnings) == 0 || !strings.Contains(res1.Warnings[0], "no structured transcript") {
+		t.Fatalf("expected Tier 2 entry warning, got %+v", res1.Warnings)
+	}
+
+	// Exiting Tier 2 back to Claude emits a gap warning while keeping earlier history.
+	res2, err := svc.SwitchHarness(context.Background(), SwitchHarnessCommand{
+		SessionID: "s-t2", Backend: "claude_code", Model: "opus", Effort: "high",
+		Authorization: ActionAuthorization{Actor: Actor{Type: "user", ID: "dev"}},
+	})
+	if err != nil {
+		t.Fatalf("exiting opencode failed: %v", err)
+	}
+	if len(res2.Warnings) == 0 || !strings.Contains(res2.Warnings[0], "Previous segment ran on opencode") {
+		t.Fatalf("expected Tier 2 exit warning, got %+v", res2.Warnings)
+	}
+}

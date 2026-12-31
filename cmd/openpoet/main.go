@@ -343,6 +343,15 @@ func main() {
 	svHandler.SetEffectiveModelRecorder(sessionMgr.RecordEffectiveModel)
 	api.SetStructuredView(svHandler)
 	sessionMgr.OnProviderSessionIDChange = svHandler.HandleSessionSourceChange
+	sessionMgr.IsTurnActiveFunc = func(sessionID string) bool {
+		if hookHandler.HasPendingPermission(sessionID) {
+			return true
+		}
+		if turn, known := hookHandler.SessionTurnState(sessionID); known && turn.Open {
+			return true
+		}
+		return false
+	}
 	hookHandler.OnReconcileEffectiveModel = func(sessionID string) {
 		svHandler.ReconcileEffectiveModel(context.Background(), sessionID)
 	}
@@ -941,6 +950,8 @@ func main() {
 		r.Get("/sessions/{id}/documents", api.ListSessionDocuments)
 		r.Delete("/sessions/{id}", api.DeleteSession)
 		r.Post("/sessions/{id}/reopen", api.ReopenSession)
+		r.Post("/sessions/{id}/switch-harness", api.SwitchSessionHarness)
+		r.Get("/sessions/{id}/segments", api.ListSessionSegments)
 
 		// Session input
 		r.Post("/sessions/{id}/input", api.SendSessionInput)
