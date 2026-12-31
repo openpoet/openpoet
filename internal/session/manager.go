@@ -70,12 +70,25 @@ type Manager struct {
 	execPath      string // Resolved path to this binary (for MCP subprocess)
 	secretDecrypt secretvalue.DecryptFunc
 
-	mu           sync.RWMutex
-	settingsMu   sync.Mutex
-	sessions     map[string]*runningSession
-	clientSizes  map[string]map[string]TermSize // sessionID -> clientID -> size
-	ptySizes     map[string]TermSize            // sessionID -> last size applied to PTY
-	shuttingDown bool                           // true during graceful shutdown for restart
+	mu            sync.RWMutex
+	settingsMu    sync.Mutex
+	switchLocksMu sync.Mutex
+	switchLocks   map[string]*sync.Mutex
+	sessions      map[string]*runningSession
+	clientSizes   map[string]map[string]TermSize // sessionID -> clientID -> size
+	ptySizes      map[string]TermSize            // sessionID -> last size applied to PTY
+	shuttingDown  bool                           // true during graceful shutdown for restart
+
+	// IsTurnActiveFunc optionally reports whether a session (e.g. Claude Code
+	// tracked via TurnTracker) currently has a turn in progress.
+	IsTurnActiveFunc func(sessionID string) bool
+
+	// switchRunnerFactory overrides runner creation in SwitchSessionHarness for
+	// deterministic tests without spawning real CLIs. Nil uses production runners.
+	switchRunnerFactory func(project *database.Project, backend BackendStrategy, envVars map[string]string, outputHandler func([]byte), cliArgs []string, cfg *SessionConfig, decryptFunc func(string, string) (string, error)) (Runner, error)
+	// switchEarlyHealthWait bounds the post-Start health probe for PTY runners
+	// during harness switching (0 uses the default 250ms; negative disables).
+	switchEarlyHealthWait time.Duration
 
 	// Callbacks for AI session evaluation
 	OnSessionStart        func(sessionID string)
@@ -157,6 +170,7 @@ type runningSession struct {
 	output       chan []byte
 	outputBuffer *OutputBuffer
 	userStopped  bool // set when user explicitly stops the session
+	switching    bool // set when replaced by a newer harness runner during SwitchSessionHarness
 	remote       bool // remote (SSH) runner — transport drops get a reconnect shot
 	// inputMu serializes writes into this session's PTY so concurrent writers
 	// (WS client, hook automation, platform send_input) never interleave bytes
@@ -190,6 +204,7 @@ func NewManager(db *database.DB, hub *websocket.Hub, serverAddr string) *Manager
 		hub:         hub,
 		serverAddr:  clientAddr,
 		execPath:    execPath,
+		switchLocks: make(map[string]*sync.Mutex),
 		sessions:    make(map[string]*runningSession),
 		clientSizes: make(map[string]map[string]TermSize),
 		ptySizes:    make(map[string]TermSize),
@@ -427,14 +442,19 @@ func (m *Manager) ReopenSession(ctx context.Context, session *database.Session, 
 	}
 
 	// Build backend-agnostic session config
+	var transcriptAfterRowID int64
+	if activeSeg, segErr := m.db.GetActiveSessionSegment(ctx, sessionID); segErr == nil && activeSeg != nil {
+		transcriptAfterRowID = activeSeg.CodexRowIDStart
+	}
 	cfg := &SessionConfig{
-		SessionID:           sessionID,
-		ProviderSessionID:   session.ProviderSessionID,
-		ServerAddr:          m.serverAddr,
-		ExecPath:            m.execPath,
-		IsReopen:            true,
-		BackendConfig:       sessionmeta.ApplyRuntimeValues(project.BackendConfig, settings.Model, settings.Effort),
-		OnEffectiveSettings: m.effectiveSettingsRecorder(sessionID),
+		SessionID:            sessionID,
+		ProviderSessionID:    session.ProviderSessionID,
+		ServerAddr:           m.serverAddr,
+		ExecPath:             m.execPath,
+		IsReopen:             true,
+		BackendConfig:        sessionmeta.ApplyRuntimeValues(project.BackendConfig, settings.Model, settings.Effort),
+		TranscriptAfterRowID: transcriptAfterRowID,
+		OnEffectiveSettings:  m.effectiveSettingsRecorder(sessionID),
 	}
 
 	// Extract special env vars set by API handler
@@ -1668,11 +1688,19 @@ func (m *Manager) monitorSession(sessionID string, rs *runningSession) {
 	err := rs.runner.Wait()
 
 	// If we're shutting down for restart, keep sessions as "running" in DB
-	// so they can be auto-restored on next startup.
+	// so they can be auto-restored on next startup. If this runner was
+	// replaced during a harness switch, leave the live replacement untouched.
 	m.mu.Lock()
 	shuttingDown := m.shuttingDown
-	delete(m.sessions, sessionID)
+	switching := rs.switching
+	isCurrent := m.sessions[sessionID] == rs
+	if isCurrent {
+		delete(m.sessions, sessionID)
+	}
 	m.mu.Unlock()
+	if switching || !isCurrent {
+		return
+	}
 	claudeEffortLastScan.Delete(sessionID)
 	cleanupAntigravityTempDir(rs.session, sessionID)
 	if m.attention != nil {

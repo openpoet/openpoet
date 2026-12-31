@@ -204,8 +204,15 @@ func (cs *ConfigSyncer) syncToLocal(ctx context.Context, project *database.Proje
 }
 
 func (cs *ConfigSyncer) syncToLocalMode(ctx context.Context, project *database.Project, materializeOnly bool) error {
-	// Backend-specific sync paths never run materialize-only (workspace lanes
-	// are claude-style only in the MVP; WorkspaceService enforces that).
+	// Codex and Antigravity support materialize-only for worktree lanes (zero
+	// DB writes) so switching a lane session to Codex or Antigravity provisions
+	// .agents/skills, .agents/mcp_config.json / .codex/config.toml and AGENTS.md.
+	if project.Backend == "codex" {
+		return cs.syncToLocalCodexMode(ctx, project, materializeOnly)
+	}
+	if project.Backend == "antigravity" {
+		return cs.syncToLocalAntigravityMode(ctx, project, materializeOnly)
+	}
 	if !materializeOnly {
 		// Copilot projects use a different sync path
 		if project.Backend == "copilot" {
@@ -215,14 +222,8 @@ func (cs *ConfigSyncer) syncToLocalMode(ctx context.Context, project *database.P
 		if project.Backend == "acp" {
 			return cs.syncToLocalACP(ctx, project)
 		}
-		if project.Backend == "codex" {
-			return cs.syncToLocalCodex(ctx, project)
-		}
 		if project.Backend == "opencode" {
 			return cs.syncToLocalOpenCode(ctx, project)
-		}
-		if project.Backend == "antigravity" {
-			return cs.syncToLocalAntigravity(ctx, project)
 		}
 	}
 
@@ -1522,6 +1523,10 @@ func (cs *ConfigSyncer) syncToLocalACP(ctx context.Context, project *database.Pr
 // Codex uses AGENTS.md for durable repo instructions, .agents/skills for
 // repo-scoped skills, and .codex/config.toml for project-scoped settings.
 func (cs *ConfigSyncer) syncToLocalCodex(ctx context.Context, project *database.Project) error {
+	return cs.syncToLocalCodexMode(ctx, project, false)
+}
+
+func (cs *ConfigSyncer) syncToLocalCodexMode(ctx context.Context, project *database.Project, materializeOnly bool) error {
 	projectPath := project.Path
 	agentsSkillsDir := filepath.Join(projectPath, ".agents", "skills")
 	codexDir := filepath.Join(projectPath, ".codex")
@@ -1534,20 +1539,32 @@ func (cs *ConfigSyncer) syncToLocalCodex(ctx context.Context, project *database.
 	}
 
 	cs.reportProgress(project.ID, "skills", "running", "Syncing skills to .agents/skills...")
-	cs.importSkillsFromDisk(ctx, agentsSkillsDir, project)
-	if err := cs.syncSkillsToLocal(ctx, agentsSkillsDir, project, false); err != nil {
+	if !materializeOnly {
+		cs.importSkillsFromDisk(ctx, agentsSkillsDir, project)
+	}
+	if err := cs.syncSkillsToLocal(ctx, agentsSkillsDir, project, materializeOnly); err != nil {
 		cs.reportProgress(project.ID, "skills", "error", err.Error())
 		return fmt.Errorf("failed to sync Codex skills: %w", err)
 	}
 	cs.reportProgress(project.ID, "skills", "done", "Skills synced to .agents/skills")
 
-	cs.importMCPsFromDisk(ctx, projectPath, project)
+	if !materializeOnly {
+		cs.importMCPsFromDisk(ctx, projectPath, project)
+	}
 	cs.reportProgress(project.ID, "mcps", "running", "Writing .codex/config.toml...")
 	if err := cs.writeCodexConfigLocal(ctx, filepath.Join(codexDir, "config.toml"), project); err != nil {
 		cs.reportProgress(project.ID, "mcps", "error", err.Error())
 		return err
 	}
 	cs.reportProgress(project.ID, "mcps", "done", "Codex MCP config written")
+
+	if materializeOnly {
+		// DB -> disk only so workspace lanes never ping-pong memory docs into DB.
+		if doc, docErr := cs.db.GetMemoryDoc(ctx, project.ID); docErr == nil {
+			_ = os.WriteFile(filepath.Join(projectPath, "AGENTS.md"), []byte(doc.Content), 0644)
+		}
+		return nil
+	}
 
 	cs.reportProgress(project.ID, "memory_doc", "running", "Syncing AGENTS.md...")
 	source, err := cs.syncCodexMemoryDocLocal(ctx, project)

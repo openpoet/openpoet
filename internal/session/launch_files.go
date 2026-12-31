@@ -64,6 +64,55 @@ func writeLocalMCPConfigFile(args []string) ([]string, string, error) {
 	return out, name, nil
 }
 
+// inlineAppendSystemPromptIndex returns the index of an inline
+// --append-system-prompt value in args that should be moved into a 0600 file
+// (large payloads or harness handoff prompts) to avoid argv limits and ps
+// exposure, or -1 when there is none.
+func inlineAppendSystemPromptIndex(args []string) int {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--append-system-prompt" {
+			v := args[i+1]
+			if len(v) > 2048 || strings.Contains(v, "# OpenPoet Harness Handoff Context") {
+				return i + 1
+			}
+		}
+	}
+	return -1
+}
+
+// writeLocalAppendSystemPromptFile moves a large or handoff
+// --append-system-prompt value into a 0600 temporary file and rewrites the
+// flag to --append-system-prompt-file. The caller removes the returned file.
+func writeLocalAppendSystemPromptFile(args []string) ([]string, string, error) {
+	idx := inlineAppendSystemPromptIndex(args)
+	if idx < 0 {
+		return args, "", nil
+	}
+	f, err := os.CreateTemp("", "openpoet-sysprompt-*.md")
+	if err != nil {
+		return args, "", fmt.Errorf("create system prompt file: %w", err)
+	}
+	name := f.Name()
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		os.Remove(name)
+		return args, "", fmt.Errorf("protect system prompt file: %w", err)
+	}
+	if _, err := f.WriteString(args[idx]); err != nil {
+		f.Close()
+		os.Remove(name)
+		return args, "", fmt.Errorf("write system prompt file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(name)
+		return args, "", fmt.Errorf("close system prompt file: %w", err)
+	}
+	out := append([]string(nil), args...)
+	out[idx-1] = "--append-system-prompt-file"
+	out[idx] = name
+	return out, name, nil
+}
+
 // remoteLaunchDir is where a POSIX remote host keeps a session's launch
 // files, relative to the SSH user's home. It is created 0700.
 const remoteLaunchDir = ".openpoet/run"
@@ -136,9 +185,10 @@ func buildPOSIXLauncherScript(envVars map[string]string, workDir, backendCommand
 
 // remoteLaunchFiles are the files a POSIX remote session was started with.
 type remoteLaunchFiles struct {
-	Launcher   string // absolute path of the launcher script (it removes itself)
-	MCPConfig  string // absolute path of the MCP config file, "" when none
-	LaunchArgs []string
+	Launcher     string // absolute path of the launcher script (it removes itself)
+	MCPConfig    string // absolute path of the MCP config file, "" when none
+	SystemPrompt string // absolute path of the 0600 system prompt file, "" when none
+	LaunchArgs   []string
 }
 
 // launchFileWriter writes a 0600 file called name into remoteLaunchDir and
@@ -192,11 +242,26 @@ func writePOSIXLaunchFiles(w launchFileWriter, envVars map[string]string, workDi
 		files.MCPConfig = config
 		launchArgs[idx] = config
 	}
+	if idx := inlineAppendSystemPromptIndex(launchArgs); idx >= 0 {
+		spPath, err := w.write("sysprompt-"+suffix+".md", []byte(launchArgs[idx]))
+		if err != nil {
+			if files.MCPConfig != "" {
+				w.remove(files.MCPConfig)
+			}
+			return remoteLaunchFiles{}, err
+		}
+		files.SystemPrompt = spPath
+		launchArgs[idx-1] = "--append-system-prompt-file"
+		launchArgs[idx] = spPath
+	}
 	script := buildPOSIXLauncherScript(envVars, workDir, backendCommand, launchArgs, claudeResume)
 	launcher, err := w.write("launch-"+suffix+".sh", []byte(script))
 	if err != nil {
 		if files.MCPConfig != "" {
 			w.remove(files.MCPConfig)
+		}
+		if files.SystemPrompt != "" {
+			w.remove(files.SystemPrompt)
 		}
 		return remoteLaunchFiles{}, err
 	}

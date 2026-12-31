@@ -56,26 +56,30 @@ type AntigravityACPRunner struct {
 	remote bool
 	// mcpRelay serves this host's stdio MCP servers (OpenPoet's own) to agy
 	// on an SSH host; nil for a local session or when the tunnel failed.
-	mcpRelay          *mcpStdioRelay
-	proc              *agyProcess
-	stdin             io.WriteCloser
-	conn              *acp.Conn
-	ctx               context.Context
-	cancel            context.CancelFunc
-	done              chan struct{}
-	exitErr           error
-	exitReason        string
-	initialized       bool
-	shuttingDown      bool
-	replaying         bool
-	providerSessionID string
-	agentVersion      string
-	configOptions     []acp.ConfigOption
-	modes             *acp.SessionModes
-	currentMode       string
-	commands          []agyCommand
-	sessionTitle      string
-	pendingPreamble   string
+	mcpRelay               *mcpStdioRelay
+	proc                   *agyProcess
+	stdin                  io.WriteCloser
+	conn                   *acp.Conn
+	ctx                    context.Context
+	cancel                 context.CancelFunc
+	done                   chan struct{}
+	exitErr                error
+	exitReason             string
+	initialized            bool
+	shuttingDown           bool
+	replaying              bool
+	providerSessionID      string
+	agentVersion           string
+	configOptions          []acp.ConfigOption
+	modes                  *acp.SessionModes
+	currentMode            string
+	commands               []agyCommand
+	sessionTitle           string
+	pendingPreamble        string
+	inflightPreamble       string
+	inflightPreambleTurnID string
+	staging                bool
+	stagingEvents          []codexTranscriptEvent
 
 	// Turn state. A turn is open while prompts are in flight (a second
 	// prompt steers the running turn) or while the agent works on its own
@@ -177,7 +181,35 @@ func newAntigravityACPRunner(workDir string, envVars map[string]string, outputHa
 		done:          make(chan struct{}),
 		asks:          make(map[string]*agyPendingAsk),
 		tools:         make(map[string]*agyToolState),
+		staging:       cfg != nil && cfg.Staging,
 	}
+}
+
+// IsTurnActive reports whether Antigravity currently has an active turn or
+// pending approval/question request.
+func (r *AntigravityACPRunner) IsTurnActive() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.activeTurnID != "" || r.inflight > 0 || len(r.asks) > 0
+}
+
+// CommitStaging transitions a staged Antigravity runner to live mode, flushing
+// buffered transcript rows and publishing its state.
+func (r *AntigravityACPRunner) CommitStaging() {
+	r.mu.Lock()
+	if !r.staging {
+		r.mu.Unlock()
+		return
+	}
+	r.staging = false
+	buffered := append([]codexTranscriptEvent(nil), r.stagingEvents...)
+	r.stagingEvents = nil
+	r.mu.Unlock()
+	for _, ev := range buffered {
+		r.persistTranscriptEvent(ev)
+		r.publishTranscript(ev)
+	}
+	r.publishState()
 }
 
 // ---------------------------------------------------------------------------
@@ -598,7 +630,7 @@ func (r *AntigravityACPRunner) openSession(ctx context.Context, init acp.Initial
 				})
 			} else {
 				r.mu.Lock()
-				r.pendingPreamble = prompt
+				r.pendingPreamble = neutralizeAgySlashCommands(prompt)
 				r.mu.Unlock()
 			}
 		}
@@ -624,8 +656,9 @@ func (r *AntigravityACPRunner) openSession(ctx context.Context, init acp.Initial
 	if mode, ok := acp.FindConfigOption(r.configOptions, "", "mode"); ok && mode.Current() != "" {
 		r.currentMode = mode.Current()
 	}
+	staging := r.staging
 	r.mu.Unlock()
-	if r.db != nil && r.cfg != nil {
+	if !staging && r.db != nil && r.cfg != nil {
 		if err := r.db.UpdateSessionProviderSessionID(context.Background(), r.cfg.SessionID, opened); err != nil {
 			log.Printf("[antigravity] %s: persist provider session id: %v", r.sessionLabel(), err)
 		}
@@ -976,8 +1009,13 @@ func (r *AntigravityACPRunner) submit(text string) error {
 	r.background = false
 	r.inflight++
 	turnID := r.activeTurnID
-	preamble := r.pendingPreamble
-	r.pendingPreamble = ""
+	preamble := ""
+	if r.pendingPreamble != "" && !isBareAgySlashCommand(text) {
+		preamble = r.pendingPreamble
+		r.pendingPreamble = ""
+		r.inflightPreamble = preamble
+		r.inflightPreambleTurnID = turnID
+	}
 	r.lastActivity = time.Now()
 	r.mu.Unlock()
 
@@ -1057,6 +1095,16 @@ func (r *AntigravityACPRunner) finishPrompt(turnID string, result acp.PromptResu
 	r.inflight = 0
 	interrupted := r.cancelRequested || result.StopReason == "cancelled"
 	failed := r.turnFailed && !interrupted
+	if r.inflightPreambleTurnID == turnID {
+		// If the prompt failed before the agent emitted any output (e.g. 429 /
+		// rate limit / rejected before prompt), keep the handoff preamble
+		// pending so the retry still receives prior context.
+		if failed && strings.TrimSpace(r.agentTail) == "" && r.pendingPreamble == "" {
+			r.pendingPreamble = r.inflightPreamble
+		}
+		r.inflightPreamble = ""
+		r.inflightPreambleTurnID = ""
+	}
 	r.mu.Unlock()
 
 	if err != nil && !stopping && !interrupted {

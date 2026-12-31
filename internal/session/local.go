@@ -21,7 +21,8 @@ type LocalRunner struct {
 	cliArgs       []string
 	backend       BackendStrategy
 
-	mcpConfigPath string // 0600 MCP config file, removed when the process ends
+	mcpConfigPath    string // 0600 MCP config file, removed when the process ends
+	systemPromptPath string // 0600 --append-system-prompt-file, removed when the process ends
 
 	mu     sync.Mutex
 	cmd    *exec.Cmd
@@ -116,6 +117,12 @@ func (r *LocalRunner) Start(ctx context.Context) error {
 		} else {
 			args, r.mcpConfigPath = fileArgs, configPath
 		}
+		spArgs, spPath, sperr := writeLocalAppendSystemPromptFile(args)
+		if sperr != nil {
+			log.Printf("[local] system prompt file failed, passing it inline: %v", sperr)
+		} else {
+			args, r.systemPromptPath = spArgs, spPath
+		}
 	}
 
 	// Create command using full path (avoids needing PATH in env)
@@ -152,6 +159,10 @@ func (r *LocalRunner) Start(ctx context.Context) error {
 			_ = os.Remove(r.mcpConfigPath)
 			r.mcpConfigPath = ""
 		}
+		if r.systemPromptPath != "" {
+			_ = os.Remove(r.systemPromptPath)
+			r.systemPromptPath = ""
+		}
 		return fmt.Errorf("failed to start PTY: %w", err)
 	}
 	r.ptmx = ptmx
@@ -187,14 +198,19 @@ func (r *LocalRunner) readOutput() {
 	}
 }
 
-// removeMCPConfigFile deletes the session's MCP config file, if any.
+// removeMCPConfigFile deletes the session's temporary launch files, if any.
 func (r *LocalRunner) removeMCPConfigFile() {
 	r.mu.Lock()
 	configPath := r.mcpConfigPath
 	r.mcpConfigPath = ""
+	spPath := r.systemPromptPath
+	r.systemPromptPath = ""
 	r.mu.Unlock()
 	if configPath != "" {
 		_ = os.Remove(configPath)
+	}
+	if spPath != "" {
+		_ = os.Remove(spPath)
 	}
 }
 

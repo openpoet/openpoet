@@ -91,6 +91,8 @@ type CodexRunner struct {
 	turnPrompt           string // last user input not yet reported by a turn start
 	turnHooksOnce        sync.Once
 	turnHooks            chan map[string]interface{}
+	staging              bool
+	stagingEvents        []codexTranscriptEvent
 }
 
 // codexServerRequest is a request of the app-server still being answered.
@@ -226,7 +228,42 @@ func newCodexRunner(workDir string, envVars map[string]string, outputHandler fun
 		interruptedTurns:  make(map[string]bool),
 		commandProcesses:  make(map[string]map[string]codexCommandProcess),
 		modelDefaultsByID: make(map[string]codexModelDefaults),
+		staging:           cfg != nil && cfg.Staging,
 	}, nil
+}
+
+// IsTurnActive reports whether Codex currently has an active turn or pending
+// approval/question request.
+func (r *CodexRunner) IsTurnActive() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.activeTurnID != "" || len(r.serverRequests) > 0
+}
+
+// ProviderSessionID returns the native Codex thread ID once started.
+func (r *CodexRunner) ProviderSessionID() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.providerThreadID
+}
+
+// CommitStaging transitions a staged Codex runner to live mode, flushing any
+// buffered transcript rows and publishing its current state.
+func (r *CodexRunner) CommitStaging() {
+	r.mu.Lock()
+	if !r.staging {
+		r.mu.Unlock()
+		return
+	}
+	r.staging = false
+	buffered := append([]codexTranscriptEvent(nil), r.stagingEvents...)
+	r.stagingEvents = nil
+	r.mu.Unlock()
+	for _, ev := range buffered {
+		r.persistCodexTranscriptEvent(ev)
+		r.publishCodexTranscript(ev)
+	}
+	r.publishCodexState()
 }
 
 func (r *CodexRunner) Start(ctx context.Context) error {
@@ -737,8 +774,9 @@ func (r *CodexRunner) openThread(ctx context.Context) error {
 
 	r.mu.Lock()
 	r.providerThreadID = threadID
+	staging := r.staging
 	r.mu.Unlock()
-	if r.db != nil && r.cfg != nil {
+	if !staging && r.db != nil && r.cfg != nil {
 		_ = r.db.UpdateSessionProviderSessionID(context.Background(), r.cfg.SessionID, threadID)
 	}
 	r.write([]byte(fmt.Sprintf("\x1b[90mCodex thread: %s\x1b[0m\r\n\r\n", threadID)))
@@ -2825,7 +2863,10 @@ func (r *CodexRunner) setCodexPhase(phase, detail string) {
 }
 
 func (r *CodexRunner) publishCodexState() {
-	if r.hub == nil || r.cfg == nil || r.cfg.SessionID == "" {
+	r.mu.Lock()
+	staging := r.staging
+	r.mu.Unlock()
+	if staging || r.hub == nil || r.cfg == nil || r.cfg.SessionID == "" {
 		return
 	}
 	r.hub.BroadcastToChannel("session:"+r.cfg.SessionID, &websocket.Message{
@@ -3399,7 +3440,10 @@ func (r *CodexRunner) appendCodexTranscriptLocked(event codexTranscriptEvent) {
 }
 
 func (r *CodexRunner) publishCodexTranscript(event codexTranscriptEvent) {
-	if r.hub == nil || r.cfg == nil || r.cfg.SessionID == "" {
+	r.mu.Lock()
+	staging := r.staging
+	r.mu.Unlock()
+	if staging || r.hub == nil || r.cfg == nil || r.cfg.SessionID == "" {
 		return
 	}
 	r.hub.BroadcastToChannel("session:"+r.cfg.SessionID, &websocket.Message{
@@ -3412,7 +3456,15 @@ func (r *CodexRunner) loadPersistedCodexTranscript(ctx context.Context) {
 	if r.db == nil || r.cfg == nil || r.cfg.SessionID == "" {
 		return
 	}
-	events, err := r.db.ListCodexTranscriptEvents(ctx, r.cfg.SessionID, 4000)
+	var (
+		events []database.CodexTranscriptEvent
+		err    error
+	)
+	if r.cfg.TranscriptAfterRowID > 0 {
+		events, err = r.db.ListCodexTranscriptEventsAfterRowID(ctx, r.cfg.SessionID, r.cfg.TranscriptAfterRowID, 4000)
+	} else {
+		events, err = r.db.ListCodexTranscriptEvents(ctx, r.cfg.SessionID, 4000)
+	}
 	if err != nil || len(events) == 0 {
 		if err != nil {
 			log.Printf("[Codex] failed to load transcript history for session %s: %v", r.cfg.SessionID, err)
@@ -3454,6 +3506,13 @@ func (r *CodexRunner) loadPersistedCodexTranscript(ctx context.Context) {
 }
 
 func (r *CodexRunner) persistCodexTranscriptEvent(event codexTranscriptEvent) {
+	r.mu.Lock()
+	if r.staging {
+		r.stagingEvents = append(r.stagingEvents, event)
+		r.mu.Unlock()
+		return
+	}
+	r.mu.Unlock()
 	if r.db == nil || r.cfg == nil || r.cfg.SessionID == "" || event.ID <= 0 {
 		return
 	}

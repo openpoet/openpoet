@@ -46,6 +46,7 @@ type RemoteRunner struct {
 	isWindows              bool
 	launcherPath           string // remote path of uploaded launcher, deleted on Stop
 	mcpConfigPath          string // remote path of the 0600 MCP config file, deleted on Stop
+	systemPromptPath       string // remote path of the 0600 system prompt file, deleted on Stop
 }
 
 // RemoteProviderTunnelEnv is an internal launch marker. It is consumed by the
@@ -188,6 +189,7 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 		// carries only the launcher's path.
 		r.launcherPath = files.Launcher
 		r.mcpConfigPath = files.MCPConfig
+		r.systemPromptPath = files.SystemPrompt
 		cmd = "sh " + shellQuote(files.Launcher)
 	} else {
 		// Never fall back to an inline command: the environment and the
@@ -205,6 +207,7 @@ func (r *RemoteRunner) Start(ctx context.Context) error {
 		session.Close()
 		removeRemoteFile(client, r.launcherPath)
 		removeRemoteFile(client, r.mcpConfigPath)
+		removeRemoteFile(client, r.systemPromptPath)
 		client.Close()
 		return fmt.Errorf("failed to start command: %w", err)
 	}
@@ -850,13 +853,14 @@ func (r *RemoteRunner) Stop() error {
 // holds r.mu.
 func (r *RemoteRunner) takeLaunchFiles() (*ssh.Client, []string) {
 	var paths []string
-	for _, p := range []string{r.launcherPath, r.mcpConfigPath} {
+	for _, p := range []string{r.launcherPath, r.mcpConfigPath, r.systemPromptPath} {
 		if p != "" {
 			paths = append(paths, p)
 		}
 	}
 	r.launcherPath = ""
 	r.mcpConfigPath = ""
+	r.systemPromptPath = ""
 	return r.client, paths
 }
 

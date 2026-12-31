@@ -3,11 +3,36 @@ package session
 import "openpoet/internal/database"
 
 // ProjectForReopen keeps the session's backend when the project default differs
-// (including sessions created with an override). Use the copy for both config
-// synchronization and runner selection; never change the saved project default.
+// (including sessions created with an override or switched to another harness).
+// Use the copy for both config synchronization and runner selection; never
+// change the saved project default. When the session's backend differs from
+// the project's default backend, foreign BackendConfig JSON is sanitized so
+// backend-specific settings (e.g. Antigravity's {"runtime":"acp"}) cannot leak
+// into another backend (e.g. Codex).
 func ProjectForReopen(project *database.Project, sess *database.Session) *database.Project {
 	copy := *project
-	copy.Backend = string(GetBackend(sess.Backend).Type())
+	origBackend := string(GetBackend(project.Backend).Type())
+	targetBackend := string(GetBackend(sess.Backend).Type())
+	copy.Backend = targetBackend
+	if targetBackend != origBackend {
+		if targetBackend == string(BackendCodex) {
+			switch sess.Harness {
+			case "codex/tui":
+				copy.BackendConfig = `{"runtime":"tui"}`
+			case "codex/app-server":
+				copy.BackendConfig = `{"runtime":"app-server"}`
+			default:
+				// Legacy override without recorded harness: keep valid codex
+				// runtime ("tui"/"app-server"), drop foreign values like "acp".
+				rt := parseCodexConfig(project.BackendConfig).Runtime
+				if rt != "tui" && rt != "app-server" {
+					copy.BackendConfig = `{"runtime":"app-server"}`
+				}
+			}
+		} else {
+			copy.BackendConfig = ""
+		}
+	}
 	return &copy
 }
 
@@ -41,9 +66,17 @@ type SessionConfig struct {
 	HookToken string
 
 	// Env var passthrough from API handler
-	AppendSystemPrompt         string // task context prompt
-	DangerouslySkipPermissions bool   // whether to skip permission prompts
-	BackendConfig              string // JSON blob with backend-specific settings; carries the resolved model and effort
+	AppendSystemPrompt           string // task context or harness handoff prompt
+	AppendSystemPromptFile       string // optional 0600 file path for --append-system-prompt-file
+	PreferAppendSystemPromptFile bool   // hint to launch_files to materialize AppendSystemPrompt as a 0600 file
+	DangerouslySkipPermissions   bool   // whether to skip permission prompts
+	BackendConfig                string // JSON blob with backend-specific settings; carries the resolved model and effort
+	// TranscriptAfterRowID scopes codex_transcript_events loading to rows
+	// strictly newer than the previous segment's watermark (A -> B -> A safety).
+	TranscriptAfterRowID int64
+	// Staging suppresses direct DB/WS mutations during two-phase harness switch
+	// boot until CommitStaging() is invoked after atomic commit.
+	Staging bool
 
 	// OnEffectiveSettings receives the model and/or effort the runtime itself
 	// reports (Codex app-server thread responses). Optional.

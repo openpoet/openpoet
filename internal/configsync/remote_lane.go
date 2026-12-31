@@ -40,9 +40,9 @@ func (cs *ConfigSyncer) dialRemote(project *database.Project) (*ssh.Client, *sft
 	return client, sftpClient, nil
 }
 
-// materializeToRemoteLane provisions a REMOTE lane's .claude layer over SFTP.
-// laneProject is the shallow Project copy whose Path is the lane directory on
-// the remote host.
+// materializeToRemoteLane provisions a REMOTE lane's agent config layer over
+// SFTP with zero DB writes (DB -> SFTP only). Supports Claude (.claude/),
+// Antigravity (.agents/) and Codex (.agents/ + .codex/).
 func (cs *ConfigSyncer) materializeToRemoteLane(ctx context.Context, laneProject *database.Project) error {
 	client, sftpClient, err := cs.dialRemote(laneProject)
 	if err != nil {
@@ -50,6 +50,65 @@ func (cs *ConfigSyncer) materializeToRemoteLane(ctx context.Context, laneProject
 	}
 	defer client.Close()
 	defer sftpClient.Close()
+
+	if laneProject.Backend == "antigravity" || laneProject.Backend == "codex" {
+		agentsDir := filepath.Join(laneProject.Path, ".agents")
+		skillsDir := filepath.Join(agentsDir, "skills")
+		if err := sftpClient.MkdirAll(skillsDir); err != nil {
+			return fmt.Errorf("create remote lane .agents/skills dir: %w", err)
+		}
+		skills, err := cs.getSkillsForProject(ctx, laneProject)
+		if err != nil {
+			return err
+		}
+		for _, skill := range skills {
+			dir := filepath.Join(skillsDir, skill.Name)
+			if err := sftpClient.MkdirAll(dir); err != nil {
+				return err
+			}
+			f, err := sftpClient.Create(filepath.Join(dir, "SKILL.md"))
+			if err != nil {
+				return err
+			}
+			_, writeErr := f.Write([]byte(buildSkillMD(skill.Name, skill.Content)))
+			f.Close()
+			if writeErr != nil {
+				return writeErr
+			}
+		}
+		if laneProject.Backend == "antigravity" {
+			entries, err := cs.antigravityMCPEntries(ctx, laneProject)
+			if err != nil {
+				return err
+			}
+			mcpPath := filepath.Join(laneProject.Path, antigravityMCPRelPath)
+			var existing []byte
+			if f, openErr := sftpClient.Open(mcpPath); openErr == nil {
+				existing, _ = io.ReadAll(f)
+				f.Close()
+			}
+			mcpJSON, err := buildAntigravityMCPConfigRemote(existing, entries)
+			if err != nil {
+				return err
+			}
+			f, err := sftpClient.Create(mcpPath)
+			if err != nil {
+				return err
+			}
+			_, writeErr := f.Write(mcpJSON)
+			f.Close()
+			if writeErr != nil {
+				return writeErr
+			}
+		}
+		if doc, docErr := cs.db.GetMemoryDoc(ctx, laneProject.ID); docErr == nil {
+			if mf, createErr := sftpClient.Create(filepath.Join(laneProject.Path, "AGENTS.md")); createErr == nil {
+				_, _ = mf.Write([]byte(doc.Content))
+				mf.Close()
+			}
+		}
+		return nil
+	}
 
 	claudeDir := filepath.Join(laneProject.Path, ".claude")
 	skillsDir := filepath.Join(claudeDir, "skills")

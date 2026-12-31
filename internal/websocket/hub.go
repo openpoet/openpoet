@@ -58,6 +58,7 @@ const (
 	// Structured view (JSONL event stream)
 	MsgTypeSessionEvent                MessageType = "session_event"
 	MsgTypeStructuredViewSourceChanged MessageType = "structured_view_source_changed"
+	MsgTypeSessionHarnessSwitched      MessageType = "session_harness_switched"
 )
 
 type Message struct {
