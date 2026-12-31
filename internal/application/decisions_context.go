@@ -744,6 +744,8 @@ type RefreshDecisionCommand struct {
 	Options     []DecisionOptionInput
 	Recommended *string
 	OriginRef   *string
+	// Monitor has the meaning it has in CreateDecisionCommand.
+	Monitor bool
 }
 
 // RefreshOpenByKey rewrites, in place, the open card of an owner with a
@@ -760,6 +762,7 @@ func (s *DecisionService) RefreshOpenByKey(ctx context.Context, owner DecisionOw
 	if err := requireActionActor(authorization); err != nil {
 		return false, err
 	}
+	limits := decisionLimitsFor(command.Monitor, authorization.Actor)
 	found := false
 	var changes []DecisionChange
 	err := s.store.WithDecisionTx(ctx, func(tx *database.DecisionTx) error {
@@ -783,7 +786,7 @@ func (s *DecisionService) RefreshOpenByKey(ctx context.Context, owner DecisionOw
 			}
 		}
 		if command.Context != nil {
-			text, err := decisionText(*command.Context, "context", minDecisionContextRunes, maxDecisionContextRunes)
+			text, err := decisionText(*command.Context, "context", minDecisionContextRunes, limits.context)
 			if err != nil {
 				return err
 			}
@@ -797,7 +800,7 @@ func (s *DecisionService) RefreshOpenByKey(ctx context.Context, owner DecisionOw
 			if card.Kind != "choice" {
 				return validationError("decision_options_invalid", "only a choice card has options to rewrite")
 			}
-			normalized, err := decisionOptions(card.Kind, command.Options)
+			normalized, err := decisionOptions(card.Kind, command.Options, limits)
 			if err != nil {
 				return err
 			}

@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"regexp"
 	"strconv"
@@ -146,7 +145,7 @@ func (a *API) createTurnDecision(ctx context.Context, session *database.Session,
 		return
 	}
 	projectName := a.projectName(ctx, session.ProjectID)
-	command := decisionTurnCard(session.Name, sessionID, projectName, question, paragraph)
+	command := decisionTurnCard(sessionID, projectName, question, paragraph)
 	command.Owner = owner
 	command.Authorization = application.ActionAuthorization{Actor: application.Actor{Type: "system", ID: "turn-question-monitor"}, Reason: "turn question monitor"}
 	if session.ProjectID > 0 {
@@ -194,26 +193,21 @@ func (a *API) decisionTurnMode(ctx context.Context, projectID int64) string {
 }
 
 // decisionTurnCard builds the card of a question that ended a turn.
-func decisionTurnCard(sessionName, sessionID, projectName, question, paragraph string) application.CreateDecisionCommand {
-	name := strings.TrimSpace(sessionName)
-	if name == "" {
-		name = sessionID
+func decisionTurnCard(sessionID, projectName, question, paragraph string) application.CreateDecisionCommand {
+	title, _ := decisionTitle(question, decisionTitleLimit)
+	details := ""
+	if title != "" {
+		details = fitDetails(paragraph, title, decisionPromptBudget, decisionPromptMore(0))
+	} else {
+		title = "Responder à pergunta que a sessão fez no chat?"
+		details = fitQuestion(paragraph, decisionPromptBudget, decisionPromptMore(0))
 	}
-	var context strings.Builder
-	if paragraph != question {
-		context.WriteString(paragraph)
-		context.WriteString("\n\n")
-	}
-	fmt.Fprintf(&context, "Session %q", name)
-	if projectName != "" {
-		fmt.Fprintf(&context, " in project %q", projectName)
-	}
-	context.WriteString(" ended its turn asking you this in the chat, without a card. Your answer is typed into the session.")
 	return application.CreateDecisionCommand{
-		Front: projectName, Question: truncateRunes(question, 200), Context: truncateRunes(context.String(), 700),
-		Kind: "open", Urgency: "today", Effort: "quick",
+		Front: projectName, Question: title, Monitor: true,
+		Context: joinParagraphs(details, "A sessão perguntou isto no chat, ao terminar o turno. A sua resposta é digitada nela."),
+		Kind:    "open", Urgency: "today", Effort: "quick",
 		OriginRef: "session:" + sessionID, DedupeKey: decisionTurnPrefix + sessionID, Source: decisionTurnSource,
-		Authorizes: "only the answer to this question",
+		Authorizes: "só a resposta a esta pergunta",
 	}
 }
 

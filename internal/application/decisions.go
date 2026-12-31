@@ -55,7 +55,7 @@ const (
 	DecisionOwnerSession          = "session"
 	DecisionOwnerUser             = "user"
 
-	maxDecisionQuestionRunes  = 200
+	maxDecisionQuestionRunes  = MaxDecisionQuestionRunes
 	minDecisionContextRunes   = 40
 	maxDecisionContextRunes   = 700
 	maxDecisionFrontRunes     = 80
@@ -298,6 +298,25 @@ type DecisionOptionInput struct {
 	Consequence string `json:"consequence,omitempty"`
 }
 
+const (
+	// MaxDecisionQuestionRunes is the title of every card.
+	MaxDecisionQuestionRunes = 200
+	// MaxDecisionMonitorContextRunes is the context of a card OpenPoet writes
+	// itself. Who asks writes for the card and stays within 700; a monitor
+	// carries texts written elsewhere, which must not arrive cut.
+	MaxDecisionMonitorContextRunes     = 4000
+	MaxDecisionMonitorLabelRunes       = 300
+	MaxDecisionMonitorConsequenceRunes = 1000
+)
+
+// decisionLimits are the lengths that depend on who writes the card.
+type decisionLimits struct{ context, label, consequence int }
+
+var (
+	decisionLimitsAsked   = decisionLimits{maxDecisionContextRunes, maxDecisionLabelRunes, maxDecisionConsequence}
+	decisionLimitsMonitor = decisionLimits{MaxDecisionMonitorContextRunes, MaxDecisionMonitorLabelRunes, MaxDecisionMonitorConsequenceRunes}
+)
+
 type CreateDecisionCommand struct {
 	Owner       DecisionOwner
 	ProjectID   *int64
@@ -331,6 +350,11 @@ type CreateDecisionCommand struct {
 	// OriginLabel is an origin line the client's platform derives (e.g. its
 	// own task), shown with the card's origin. Never the asker's free text.
 	OriginLabel string
+	// Monitor marks a card OpenPoet itself writes from texts that already
+	// exist (an artifact's questions, a session's prompt): it takes the longer
+	// limits, so those texts arrive whole. Honored only for the system actor;
+	// no API exposes it.
+	Monitor bool
 	// AfterDecline makes the card although the person deleted one with the
 	// same dedupe key. It is for the server's own card of an artifact, whose
 	// key stays the same while its questions change: the caller has already
@@ -1450,6 +1474,14 @@ func (s *DecisionService) appendEvent(ctx context.Context, tx *database.Decision
 	return err
 }
 
+// decisionLimitsFor gives the longer limits to a monitor of the server only.
+func decisionLimitsFor(monitor bool, actor Actor) decisionLimits {
+	if monitor && actor.Type == "system" {
+		return decisionLimitsMonitor
+	}
+	return decisionLimitsAsked
+}
+
 func (s *DecisionService) validateNewCard(command CreateDecisionCommand) (*database.DecisionCard, error) {
 	owner := command.Owner
 	owner.Type = strings.TrimSpace(owner.Type)
@@ -1466,11 +1498,12 @@ func (s *DecisionService) validateNewCard(command CreateDecisionCommand) (*datab
 	if owner.Agent != "" && !decisionAgentPattern.MatchString(owner.Agent) {
 		return nil, validationError("decision_agent_invalid", "agent must be a slug (lowercase letters, digits, . _ -, up to 64)")
 	}
+	limits := decisionLimitsFor(command.Monitor, command.Authorization.Actor)
 	question, err := decisionText(command.Question, "question", 1, maxDecisionQuestionRunes)
 	if err != nil {
 		return nil, err
 	}
-	contextText, err := decisionText(command.Context, "context", minDecisionContextRunes, maxDecisionContextRunes)
+	contextText, err := decisionText(command.Context, "context", minDecisionContextRunes, limits.context)
 	if err != nil {
 		return nil, err
 	}
@@ -1510,7 +1543,7 @@ func (s *DecisionService) validateNewCard(command CreateDecisionCommand) (*datab
 	if err != nil {
 		return nil, err
 	}
-	options, err := decisionOptions(kind, command.Options)
+	options, err := decisionOptions(kind, command.Options, limits)
 	if err != nil {
 		return nil, err
 	}
@@ -1572,7 +1605,7 @@ func validateDecisionUrgency(urgency string, due sql.NullTime, blocks string, no
 	return validationError("decision_urgency_not_justified", "urgency now needs a due date within 24 hours or blocked work (blocks)")
 }
 
-func decisionOptions(kind string, inputs []DecisionOptionInput) ([]DecisionOption, error) {
+func decisionOptions(kind string, inputs []DecisionOptionInput, limits decisionLimits) ([]DecisionOption, error) {
 	if len(inputs) == 0 {
 		switch kind {
 		case "choice":
@@ -1589,11 +1622,11 @@ func decisionOptions(kind string, inputs []DecisionOptionInput) ([]DecisionOptio
 	options := make([]DecisionOption, len(inputs))
 	seen := make(map[string]bool, len(inputs))
 	for i, input := range inputs {
-		label, err := decisionText(input.Label, "option label", 1, maxDecisionLabelRunes)
+		label, err := decisionText(input.Label, "option label", 1, limits.label)
 		if err != nil {
 			return nil, err
 		}
-		consequence, err := decisionText(input.Consequence, "option consequence", 0, maxDecisionConsequence)
+		consequence, err := decisionText(input.Consequence, "option consequence", 0, limits.consequence)
 		if err != nil {
 			return nil, err
 		}

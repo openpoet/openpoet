@@ -80,14 +80,14 @@ func TestDecisionPromptCardGroupsSeveralQuestionsAndMultiSelect(t *testing.T) {
 	if !fits || command.Kind != "open" || len(command.Options) != 0 {
 		t.Fatalf("several questions = %+v fits=%v", command, fits)
 	}
-	if !strings.Contains(command.Question, "2 questions") ||
-		!strings.Contains(command.Context, "1. Which database? [Postgres / SQLite]") || !strings.Contains(command.Context, "2. Which region? [us-east / eu-west]") {
+	if command.Question != "Responder às 2 perguntas desta sessão" ||
+		!strings.Contains(command.Context, "1. Which database?\n   - Postgres\n   - SQLite\n2. Which region?\n   - us-east\n   - eu-west") {
 		t.Fatalf("grouped card = %q / %q", command.Question, command.Context)
 	}
 	multi := &sessionprompt.Question{ID: "h_2", Kind: sessionprompt.KindAskUserQuestion, AcceptsText: true,
 		Questions: []sessionprompt.SubQuestion{{Text: "Which checks?", MultiSelect: true, Options: []sessionprompt.Option{{Index: 1, Label: "lint"}, {Index: 2, Label: "test"}}}}}
 	command, fits = decisionPromptCard(session, "web", multi)
-	if !fits || command.Kind != "open" || !strings.Contains(command.Question, "one or more") || !strings.Contains(command.Context, "[lint / test]") {
+	if !fits || command.Kind != "open" || command.Question != "Which checks? (pode escolher mais de uma)" || !strings.Contains(command.Context, "Opções:\n- lint\n- test") {
 		t.Fatalf("multi-select card = %+v fits=%v", command, fits)
 	}
 }
@@ -240,17 +240,15 @@ func TestArtifactQuestionsBecomeOneCardPerArtifact(t *testing.T) {
 		card.Kind != "choice" || card.Authorizes != decisionArtifactAuthorizes || !card.AllowCustomAnswer {
 		t.Fatalf("artifact card = %+v", card)
 	}
-	if card.Question != "«Rollout plan»: 2 decisões esperando você" {
+	if card.Question != "Ship it today? (e mais 1 decisão)" {
 		t.Fatalf("question = %q", card.Question)
 	}
 	if len(card.Options) != 2 || card.Options[0].ID != decisionArtifactOptionAnswerThere || card.Options[0].Label != "Vou responder no Artifact" ||
 		card.Options[1].ID != decisionArtifactOptionFollow || card.Options[1].Label != "Seguir com as recomendações" || card.Recommended != decisionArtifactOptionFollow {
 		t.Fatalf("options = %+v recommended %q", card.Options, card.Recommended)
 	}
-	for _, want := range []string{"Artifact «Rollout plan»: Plano de rollout da versão nova", "Ship it today? → recomendado: Yes", "Which region? → recomendado: EU", "Abra o Artifact"} {
-		if !strings.Contains(card.Context, want) {
-			t.Fatalf("context lacks %q: %s", want, card.Context)
-		}
+	if want := "→ recomendado: Yes\n\nMais 1 decisão:\n- Which region? → recomendado: EU\n\nPlano de rollout da versão nova"; card.Context != want {
+		t.Fatalf("context = %q, want %q", card.Context, want)
 	}
 	if strings.Contains(card.Context, "Anything else?") {
 		t.Fatalf("a free-text question beside choices is listed: %s", card.Context)
@@ -266,7 +264,7 @@ func TestArtifactQuestionsBecomeOneCardPerArtifact(t *testing.T) {
 	answerInArtifact(t, api, artifact.ID, "Q1", "y")
 	api.syncArtifactDecision(ctx, artifact)
 	updated := openArtifactCard(t, api)
-	if updated.ID != card.ID || updated.Number != card.Number || updated.Question != "«Rollout plan»: 1 decisão esperando você" ||
+	if updated.ID != card.ID || updated.Number != card.Number || updated.Question != "Which region?" ||
 		strings.Contains(updated.Context, "Ship it today?") || updated.Version <= card.Version {
 		t.Fatalf("after answering Q1 the card = %+v", updated)
 	}
@@ -324,7 +322,7 @@ func TestNewQuestionUpdatesTheOpenArtifactCard(t *testing.T) {
 	artifact = republishArtifact(t, api, artifact, artifactPage(artifactQ1+","+artifactQ2+","+artifactQ3))
 	api.syncArtifactDecision(ctx, artifact)
 	updated := openArtifactCard(t, api)
-	if updated.ID != card.ID || updated.Question != "«Rollout plan»: 3 decisões esperando você" || updated.OriginRef != decisionArtifactOrigin(artifact.ID, 2) ||
+	if updated.ID != card.ID || updated.Question != "Ship it today? (e mais 2 decisões)" || updated.OriginRef != decisionArtifactOrigin(artifact.ID, 2) ||
 		!strings.Contains(updated.Context, "Which triggers? → recomendado: Form + Chat") || !strings.Contains(updated.Options[1].Consequence, "3 decisões") {
 		t.Fatalf("after a new version the card = %+v", updated)
 	}
@@ -401,8 +399,8 @@ func TestQuestionsWithoutARecommendationAreLeftToTheSession(t *testing.T) {
 	}
 	api.syncArtifactDecision(ctx, artifact)
 	card := openArtifactCard(t, api)
-	if !strings.Contains(card.Context, "• Ship it today?\n") && !strings.HasSuffix(strings.Split(card.Context, "\nAbra")[0], "Ship it today?") {
-		t.Fatalf("context = %q", card.Context)
+	if card.Question != "Ship it today?" || strings.Contains(card.Context, "recomendado") {
+		t.Fatalf("card = %q / %q", card.Question, card.Context)
 	}
 	answered, err := services.Collaboration.Decisions.Answer(ctx, application.AnswerDecisionCommand{Ref: application.DecisionRef{ID: card.ID}, OptionID: decisionArtifactOptionFollow, Authorization: artifactPerson})
 	if err != nil {
@@ -448,7 +446,7 @@ func TestAnsweringInTheArtifactTakesTheCardOutUntilANewQuestion(t *testing.T) {
 	artifact = republishArtifact(t, api, artifact, artifactPage(artifactQ1+","+artifactQ2+","+artifactQ3))
 	api.syncArtifactDecision(ctx, artifact)
 	back := openArtifactCard(t, api)
-	if back.ID == card.ID || back.Question != "«Rollout plan»: 2 decisões esperando você" || !strings.Contains(back.Context, "Which triggers?") {
+	if back.ID == card.ID || !strings.HasSuffix(back.Question, "(e mais 1 decisão)") || !strings.Contains(back.Question+back.Context, "Which triggers?") {
 		t.Fatalf("card after a new question = %+v", back)
 	}
 }
@@ -482,8 +480,7 @@ func TestDeclinedArtifactQuestionDoesNotComeBack(t *testing.T) {
 	artifact = republishArtifact(t, api, artifact, artifactPage(artifactQ1+","+artifactQ2))
 	api.syncArtifactDecision(ctx, artifact)
 	back := openArtifactCard(t, api)
-	if back.ID == card.ID || back.Question != "«Rollout plan»: 1 decisão esperando você" ||
-		!strings.Contains(back.Context, "Which region?") || strings.Contains(back.Context, "Ship it today?") {
+	if back.ID == card.ID || back.Question != "Which region?" || strings.Contains(back.Context, "Ship it today?") {
 		t.Fatalf("card after a new question = %+v", back)
 	}
 	// Syncing again keeps it as it is.
@@ -529,7 +526,7 @@ func TestCancelledArtifactCardDoesNotBlockANewOne(t *testing.T) {
 	}
 	artifact = republishArtifact(t, api, artifact, artifactPage(artifactQ2))
 	api.syncArtifactDecision(ctx, artifact)
-	if back := openArtifactCard(t, api); back.ID == card.ID || !strings.Contains(back.Context, "Which region?") {
+	if back := openArtifactCard(t, api); back.ID == card.ID || back.Question != "Which region?" {
 		t.Fatalf("card after a cancelled one = %+v", back)
 	}
 }
@@ -559,7 +556,7 @@ func TestArtifactCardBelongsToTheSessionThatPublishedTheVersion(t *testing.T) {
 		t.Fatalf("the former owner kept a card: %+v", open)
 	}
 	open := sessionCards(t, api, "sess-next", "queued", "on_desk")
-	if len(open) != 1 || open[0].ID == first.ID || open[0].Question != "«Rollout plan»: 2 decisões esperando você" {
+	if len(open) != 1 || open[0].ID == first.ID || open[0].Question != "Ship it today? (e mais 1 decisão)" {
 		t.Fatalf("cards of the new owner = %+v", open)
 	}
 
@@ -615,7 +612,7 @@ func TestVersionsPublishedBeforeGetNoCardAfterTheFact(t *testing.T) {
 	}
 	answerInArtifact(t, api, artifact.ID, "Q1", "y")
 	api.syncArtifactDecision(ctx, artifact)
-	if kept := openArtifactCard(t, api); kept.ID != card.ID || kept.Question != "«Rollout plan»: 1 decisão esperando você" {
+	if kept := openArtifactCard(t, api); kept.ID != card.ID || kept.Question != "Which region?" {
 		t.Fatalf("card of an old version = %+v", kept)
 	}
 }
@@ -652,7 +649,7 @@ func TestTextOnlyArtifactCardOffersToGoOn(t *testing.T) {
 	api.syncArtifactDecision(ctx, artifact)
 	card := openArtifactCard(t, api)
 	if len(card.Options) != 2 || card.Options[1].ID != decisionArtifactOptionProceed || card.Recommended != "" ||
-		!strings.Contains(card.Context, "Anything else? (resposta em texto)") {
+		card.Question != "Anything else?" || !strings.Contains(card.Context, "resposta é em texto livre") {
 		t.Fatalf("text-only card = %+v", card)
 	}
 }
@@ -665,10 +662,10 @@ func TestArtifactCardTextIsPortugueseAndFits(t *testing.T) {
 			Options: []application.ArtifactQuestionOption{{ID: "a", Label: "A"}, {ID: "b", Label: "B"}}, Recommended: []string{"a"}})
 	}
 	card := decisionArtifactCard(artifact, pending, "web")
-	if n := len([]rune(card.Question)); n > 200 || !strings.HasSuffix(card.Question, ": 40 decisões esperando você") {
+	if n := len([]rune(card.Question)); n > 200 || card.Question != "40 decisões deste Artifact esperam a sua resposta" {
 		t.Fatalf("question (%d runes) = %q", n, card.Question)
 	}
-	if n := len([]rune(card.Context)); n > 700 || !strings.Contains(card.Context, "… e mais") || !strings.HasSuffix(card.Context, "prós e contras de cada uma.") {
+	if n := len([]rune(card.Context)); n > decisionContextLimit || strings.Contains(card.Context, "…") || !strings.Contains(card.Context, "\nHá mais ") {
 		t.Fatalf("context (%d runes) = %q", n, card.Context)
 	}
 	for _, english := range []string{"Approve", "artifact's", "open question", "Answer each", "Decide the"} {
@@ -712,7 +709,7 @@ func TestLegacyQuestionCardsAreMergedIntoOneCard(t *testing.T) {
 			}
 		}
 		card := openArtifactCard(t, api)
-		if card.DedupeKey != decisionArtifactKey(artifact.ID) || card.Question != "«Rollout plan»: 2 decisões esperando você" {
+		if card.DedupeKey != decisionArtifactKey(artifact.ID) || card.Question != "Ship it today? (e mais 1 decisão)" {
 			t.Fatalf("merged card = %+v", card)
 		}
 	}

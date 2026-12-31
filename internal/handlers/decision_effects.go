@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -353,26 +355,27 @@ func decisionPromptCard(session *database.Session, projectName string, q *sessio
 		return application.CreateDecisionCommand{}, false
 	}
 	text, options := q.Text, q.Options
-	grouped := ""
+	var title, details string
 	if len(q.Questions) > 1 || (len(q.Questions) == 1 && q.Questions[0].MultiSelect) {
 		// Several questions at once, or a multi-select: one open card that
 		// lists them; the person answers them all in its text.
 		if !q.AcceptsText {
 			return application.CreateDecisionCommand{}, false
 		}
-		text, options = decisionPromptGroupedTitle(q), nil
-		grouped = decisionPromptGroupedContext(q)
-	} else if len(q.Questions) == 1 {
-		text, options = q.Questions[0].Text, q.Questions[0].Options
-	}
-	text = oneLine(text)
-	if text == "" {
-		text = "The session is waiting for an answer"
+		options = nil
+		title, details = decisionPromptGrouped(q)
+	} else {
+		if len(q.Questions) == 1 {
+			text, options = q.Questions[0].Text, q.Questions[0].Options
+		}
+		if q.Kind == sessionprompt.KindPlanApproval {
+			title, details = decisionPromptPlan(text)
+		} else {
+			title, details = decisionPromptText(text)
+		}
 	}
 	kind := "choice"
 	switch {
-	case grouped != "":
-		kind = "open"
 	case len(options) >= 2 && len(options) <= 5:
 	case len(options) == 0 && q.AcceptsText:
 		kind = "open"
@@ -386,84 +389,349 @@ func decisionPromptCard(session *database.Session, projectName string, q *sessio
 		AllowCustomAnswer: &customAnswer,
 		NoContextRequest:  !decisionPromptTakesContextRequest(q),
 		Owner:             application.DecisionOwner{Type: application.DecisionOwnerSession, ID: session.ID},
-		Front:             projectName, Question: truncateRunes(text, 200), Kind: kind,
+		Front:             projectName, Question: title, Kind: kind,
 		Urgency: "today", Effort: "quick", OriginRef: "session:" + session.ID,
 		DedupeKey: decisionPromptPrefix + q.ID, Source: decisionPromptSource,
-		Authorizes: "only this answer to the session's question",
+		Authorizes: "só esta resposta à pergunta da sessão", Monitor: true,
+		Context: joinParagraphs(details, decisionPromptStopped),
 	}
 	if session.ProjectID > 0 {
 		pid := session.ProjectID
 		command.ProjectID = &pid
 	}
-	for _, option := range options {
-		command.Options = append(command.Options, application.DecisionOptionInput{
-			ID: strconv.Itoa(option.Index), Label: truncateRunes(oneLine(option.Label), 120),
-			Consequence: truncateRunes(oneLine(option.Description), 300),
-		})
-	}
-	name := strings.TrimSpace(session.Name)
-	if name == "" {
-		name = session.ID
-	}
-	var context strings.Builder
-	// The question is capped at 200 runes; a longer one goes whole as the
-	// context's first paragraph, which the web card shows as its title.
-	if utf8.RuneCountInString(text) > 200 {
-		context.WriteString(text)
-		context.WriteString("\n\n")
-	}
-	if grouped != "" {
-		context.WriteString(grouped)
-		context.WriteString("\n\n")
-	}
-	fmt.Fprintf(&context, "Session %q", name)
-	if projectName != "" {
-		fmt.Fprintf(&context, " in project %q", projectName)
-	}
-	context.WriteString(" is stopped waiting for this answer.")
-	if q.ToolName != "" {
-		fmt.Fprintf(&context, " Tool: %s", q.ToolName)
-		if input := oneLine(q.ToolInput); input != "" {
-			fmt.Fprintf(&context, " %s", input)
+	buttons := decisionPromptButtons(options)
+	var long []sessionprompt.Option
+	for _, b := range buttons {
+		if b.cut() {
+			long = append(long, b.option)
 		}
-		context.WriteString(".")
-		command.Authorizes = "only this call of " + q.ToolName
 	}
-	command.Context = truncateRunes(context.String(), 700)
+	if len(long) > 0 {
+		// An option longer than its button is whole in the context, after the
+		// question.
+		const heading = "Opções por extenso:\n"
+		budget := decisionPromptBudget - utf8.RuneCountInString(heading) - 2 // the blank line
+		fit := func(limit int) string {
+			if q.Kind == sessionprompt.KindPlanApproval {
+				return fitRest(details, limit, decisionPromptMore(0))
+			}
+			return decisionPromptDetails(text, title, limit)
+		}
+		room := budget / 2
+		if title == decisionPromptUntitled {
+			// The question is only here: its room comes before the options'.
+			room = max(room, requestRoom(text, budget-lineSize(decisionPromptMore(0)), decisionPromptMore(0)))
+		}
+		asked := utf8.RuneCountInString(fit(room))
+		list := fitBlocks(decisionPromptOptions(long, ""), budget-asked, decisionPromptMore)
+		shown := fit(budget - utf8.RuneCountInString(list))
+		if strings.HasSuffix(list, decisionPromptMore(0)) { // said once, at the end
+			shown = strings.TrimSuffix(shown, decisionPromptMore(0))
+		}
+		command.Context = joinParagraphs(shown, heading+list, decisionPromptStopped)
+	}
+	lines := strings.Split(command.Context, "\n")
+	for i, b := range buttons {
+		command.Options = append(command.Options, b.input(slices.Delete(slices.Clone(buttons), i, i+1), lines))
+	}
 	return command, true
 }
 
-// decisionPromptGroupedTitle is the question of the one card made from a
-// prompt that asks several questions, or a multi-select.
-func decisionPromptGroupedTitle(q *sessionprompt.Question) string {
-	if len(q.Questions) == 1 {
-		return q.Questions[0].Text + " (choose one or more)"
-	}
-	return fmt.Sprintf("The session asks %d questions: answer them all in the text", len(q.Questions))
+// decisionPromptButton is an option of a prompt as a button of a card.
+type decisionPromptButton struct {
+	option             sessionprompt.Option // its label as the context shows it, numbered like the button
+	whole              string               // the label without the number
+	number             string               // "" when the button needs none
+	label, consequence string               // what the button shows, without the number
 }
 
-// decisionPromptGroupedContext lists the questions of a grouped prompt and
-// their options, one per line, so the card can be answered without the
-// terminal.
-func decisionPromptGroupedContext(q *sessionprompt.Question) string {
-	var sb strings.Builder
-	for i, sub := range q.Questions {
-		if i > 0 {
-			sb.WriteString("\n")
-		}
-		if len(q.Questions) > 1 {
-			fmt.Fprintf(&sb, "%d. ", i+1)
-		}
-		sb.WriteString(oneLine(sub.Text))
-		if len(sub.Options) > 0 {
-			labels := make([]string, 0, len(sub.Options))
-			for _, option := range sub.Options {
-				labels = append(labels, oneLine(option.Label))
-			}
-			fmt.Fprintf(&sb, " [%s]", strings.Join(labels, " / "))
+// decisionPromptButtons makes the buttons of a prompt's options. The ones that
+// read the same have numbers, which tell them apart.
+func decisionPromptButtons(options []sessionprompt.Option) []decisionPromptButton {
+	buttons := make([]decisionPromptButton, len(options))
+	for i, option := range options {
+		buttons[i] = newDecisionPromptButton(option)
+	}
+	same := make([]bool, len(buttons))
+	for i, b := range buttons {
+		for j, other := range buttons {
+			same[i] = same[i] || i != j && b.label == other.label && b.consequence == other.consequence
 		}
 	}
-	return sb.String()
+	for i := range buttons {
+		if same[i] && buttons[i].number == "" {
+			buttons[i].setNumber()
+		}
+	}
+	return buttons
+}
+
+func newDecisionPromptButton(option sessionprompt.Option) decisionPromptButton {
+	b := decisionPromptButton{option: option, whole: oneLine(option.Label)}
+	b.label = b.whole
+	if utf8.RuneCountInString(b.label) > application.MaxDecisionMonitorLabelRunes {
+		b.setNumber()
+	}
+	b.consequence = fitWords(oneLine(option.Description), application.MaxDecisionMonitorConsequenceRunes)
+	return b
+}
+
+// setNumber puts the option's number before its label. It tells which whole
+// text in the context is this button's.
+func (b *decisionPromptButton) setNumber() {
+	b.number = fmt.Sprintf("%d. ", b.option.Index)
+	b.option.Label = b.number + b.whole
+	b.label = fitWords(b.whole, application.MaxDecisionMonitorLabelRunes-utf8.RuneCountInString(b.number))
+}
+
+func (b decisionPromptButton) cutLabel() bool { return b.label != b.whole }
+
+func (b decisionPromptButton) cutConsequence() bool {
+	return b.consequence != oneLine(b.option.Description)
+}
+
+func (b decisionPromptButton) cut() bool { return b.cutLabel() || b.cutConsequence() }
+
+// input is the button for the card. A cut text that reads the same as another
+// button's says where the whole one is: in a line of the context, when it is there.
+func (b decisionPromptButton) input(others []decisionPromptButton, context []string) application.DecisionOptionInput {
+	where := " (texto inteiro na sessão)"
+	if b.cut() && slices.Contains(context, decisionPromptOptions([]sessionprompt.Option{b.option}, "")[0]) {
+		where = " (texto inteiro no card)"
+	}
+	size := utf8.RuneCountInString(where)
+	label, consequence := b.label, b.consequence
+	for _, other := range others {
+		if other.label != b.label {
+			continue
+		}
+		if b.cutLabel() {
+			label = fitWords(b.whole, application.MaxDecisionMonitorLabelRunes-utf8.RuneCountInString(b.number)-size) + where
+		} else if b.cutConsequence() && other.consequence == b.consequence {
+			consequence = fitWords(oneLine(b.option.Description), application.MaxDecisionMonitorConsequenceRunes-size) + where
+		}
+	}
+	return application.DecisionOptionInput{ID: strconv.Itoa(b.option.Index), Label: b.number + label, Consequence: consequence}
+}
+
+// decisionPromptBudget leaves room in the context for the line that says the
+// session is stopped.
+const (
+	decisionPromptStopped = "A sessão está parada e só continua quando você responder."
+	decisionPromptBudget  = decisionContextLimit - 100
+	// decisionPromptUntitled is the title when the question does not fit one:
+	// the question is in the context.
+	decisionPromptUntitled = "Responder à pergunta desta sessão?"
+)
+
+// decisionPromptText is the title and the details of the card of one
+// question. When it is longer than a title, the title is the question proper
+// and the rest is in the details; a text that asks more than one thing goes
+// whole in the details, under a title that takes no side.
+func decisionPromptText(text string) (title, details string) {
+	title, whole := decisionTitle(text, decisionTitleLimit)
+	switch {
+	case title == "" && whole:
+		return "A sessão espera uma resposta sua", ""
+	case title == "":
+		title = decisionPromptUntitled
+	}
+	return title, decisionPromptDetails(text, title, decisionPromptBudget)
+}
+
+// decisionPromptDetails is what a question says under its title, in limit
+// characters.
+func decisionPromptDetails(text, title string, limit int) string {
+	if title == decisionPromptUntitled {
+		return fitQuestion(text, limit, decisionPromptMore(0))
+	}
+	return fitDetails(text, title, limit, decisionPromptMore(0))
+}
+
+// planStep matches the start of a list item.
+var planStep = regexp.MustCompile(`^\s*(?:[-*•]|\(?\d{1,3}[.)])\s`)
+
+// decisionPromptPlan is the title and the details of the card of a plan to
+// approve: the plan's own title and, line by line, the plan.
+func decisionPromptPlan(plan string) (title, details string) {
+	title = "Aprovar o plano desta sessão?"
+	var lines []string
+	blank := true   // nothing but empty lines so far
+	headed := false // the first line with something is a heading
+	fence := ""     // inside a fence a "#" is a comment, not a heading
+	for _, line := range strings.Split(strings.ReplaceAll(plan, "\r\n", "\n"), "\n") {
+		line = strings.TrimRight(line, " \t")
+		mark := strings.TrimSpace(line)
+		switch {
+		case fence == "" && (strings.HasPrefix(mark, "```") || strings.HasPrefix(mark, "~~~")):
+			fence = mark[:len(mark)-len(strings.TrimLeft(mark, mark[:1]))]
+		case fence != "" && strings.HasPrefix(mark, fence) && strings.Trim(mark, fence[:1]) == "":
+			fence = ""
+		}
+		if heading := strings.TrimLeft(line, "#"); fence == "" && heading != line && strings.HasPrefix(heading, " ") {
+			line = strings.TrimSpace(heading) // a card draws no headings
+			headed = headed || (blank && line != "")
+		} else if fence == "" && heading == "" {
+			line = "" // nor empty ones
+		}
+		blank = blank && strings.TrimSpace(line) == ""
+		lines = append(lines, line)
+	}
+	for len(lines) > 0 && strings.TrimSpace(lines[0]) == "" {
+		lines = lines[1:]
+	}
+	if len(lines) == 0 {
+		return title, ""
+	}
+	name := oneLine(lines[0])
+	// A heading, or a first line that says something whole, names the plan; its first step does not.
+	titled := headed || !planStep.MatchString(lines[0]) && splitSentences(strings.Join(lines, "\n"))[0] == strings.TrimSpace(lines[0])
+	for _, prefix := range []string{"Plano:", "Plan:"} {
+		name = strings.TrimSpace(strings.TrimPrefix(name, prefix))
+	}
+	if named := "Aprovar o plano «" + name + "»?"; titled && name != "" && !strings.HasPrefix(name, "```") && !strings.HasPrefix(name, "~~~") && utf8.RuneCountInString(named) <= decisionTitleLimit {
+		title, lines = named, lines[1:]
+	}
+	for len(lines) > 0 && strings.TrimSpace(lines[0]) == "" {
+		lines = lines[1:]
+	}
+	return title, fitRest(strings.Join(lines, "\n"), decisionPromptBudget, "O plano continua na sessão.")
+}
+
+// decisionPromptGrouped is the title and the details of the one card made
+// from a prompt that asks several questions, or a multi-select: every
+// question and its options, so the card can be answered without the terminal.
+func decisionPromptGrouped(q *sessionprompt.Question) (title, details string) {
+	if len(q.Questions) == 1 {
+		const many = " (pode escolher mais de uma)"
+		text := q.Questions[0].Text
+		title, whole := decisionTitle(text, decisionTitleLimit-utf8.RuneCountInString(many))
+		const heading = "Opções:"
+		rest := ""
+		if !whole {
+			// The options and the question come before the explanation.
+			all, _ := decisionPromptOptionList(q.Questions[0].Options, "", decisionPromptBudget)
+			room := max(decisionPromptBudget-utf8.RuneCountInString(heading+all+decisionPromptMore(0))-2, decisionPromptBudget/2)
+			if title != "" {
+				rest = fitDetails(text, title, room, decisionPromptMore(0))
+			} else {
+				// What it asks comes before what its options mean, not before their names.
+				names := 0
+				for _, option := range q.Questions[0].Options {
+					names += utf8.RuneCountInString("\n- " + oneLine(option.Label))
+				}
+				limit := decisionPromptBudget - utf8.RuneCountInString(heading+decisionPromptMore(0)) - names - 2
+				rest = fitQuestion(text, max(room, requestRoom(text, limit, decisionPromptMore(0))), decisionPromptMore(0))
+			}
+		}
+		left := decisionPromptBudget - utf8.RuneCountInString(rest+heading+decisionPromptMore(0)) - 2
+		options, complete := decisionPromptOptionList(q.Questions[0].Options, "", left)
+		rest, more := strings.CutSuffix(rest, decisionPromptMore(0))
+		lines := []string{strings.TrimSpace(rest), heading + options}
+		if more || !complete { // said once, at the end
+			lines = append(lines, decisionPromptMore(0))
+		}
+		if title == "" {
+			title = "Escolha uma ou mais opções"
+		} else {
+			title += many
+		}
+		return title, strings.TrimSpace(strings.Join(lines, "\n"))
+	}
+	title = fmt.Sprintf("Responder às %d perguntas desta sessão", len(q.Questions))
+	var headers []string
+	for _, sub := range q.Questions {
+		if header := oneLine(sub.Header); header != "" {
+			headers = append(headers, header)
+		}
+	}
+	if named := fmt.Sprintf("Responder a %d perguntas: %s", len(q.Questions), strings.Join(headers, ", ")); len(headers) == len(q.Questions) &&
+		utf8.RuneCountInString(named) <= decisionTitleLimit {
+		title = named
+	}
+	return title, "Responda a todas no mesmo texto:\n" + decisionPromptQuestions(q.Questions, decisionPromptBudget-40)
+}
+
+// decisionPromptQuestions lists questions with their options in limit
+// characters. Every question is there; when not everything fits, a question
+// loses what its options mean, and then its options.
+func decisionPromptQuestions(questions []sessionprompt.SubQuestion, limit int) string {
+	limit -= utf8.RuneCountInString(decisionPromptMore(0)) + 1
+	const many = " (pode escolher mais de uma)"
+	// What goes around each question and the names of the options have their
+	// room kept, unless the names leave the questions without it.
+	texts, names := make([]string, len(questions)), make([]int, len(questions))
+	asked, size := 0, 0
+	for i, sub := range questions {
+		texts[i] = sub.Text // its lines tell the sentences apart
+		limit -= utf8.RuneCountInString(fmt.Sprintf("%d. ", i+1))
+		if sub.MultiSelect {
+			limit -= utf8.RuneCountInString(many)
+		}
+		asked += utf8.RuneCountInString(texts[i]) + 1
+		for _, option := range sub.Options {
+			names[i] += utf8.RuneCountInString("\n   - " + oneLine(option.Label))
+		}
+		size += names[i]
+	}
+	if size > limit/2 && size+asked > limit {
+		names, size = make([]int, len(questions)), 0
+	}
+	whole := true
+	blocks := fitShares(texts, limit-size)
+	for i, block := range blocks {
+		whole = whole && block == oneLine(texts[i])
+		size += utf8.RuneCountInString(block) + 1
+		blocks[i] = fmt.Sprintf("%d. %s", i+1, block)
+		if questions[i].MultiSelect {
+			blocks[i] += many
+		}
+	}
+	for i, sub := range questions {
+		list, complete := decisionPromptOptionList(sub.Options, "   ", limit-size+names[i])
+		blocks[i] += list
+		size += utf8.RuneCountInString(list) - names[i]
+		whole = whole && complete
+	}
+	if !whole {
+		blocks = append(blocks, decisionPromptMore(0))
+	}
+	return strings.Join(blocks, "\n")
+}
+
+// decisionPromptOptionList lists options in limit characters, each on a line
+// of its own after a line break: with what each one means, only their names,
+// or nothing. It says whether everything is there.
+func decisionPromptOptionList(options []sessionprompt.Option, indent string, limit int) (string, bool) {
+	labels := make([]sessionprompt.Option, len(options))
+	for i, option := range options {
+		labels[i] = sessionprompt.Option{Label: option.Label}
+	}
+	for i, shown := range [][]sessionprompt.Option{options, labels} {
+		list := ""
+		for _, line := range decisionPromptOptions(shown, indent) {
+			list += "\n" + line
+		}
+		if utf8.RuneCountInString(list) <= limit {
+			return list, i == 0
+		}
+	}
+	return "", len(options) == 0
+}
+
+func decisionPromptMore(int) string { return "O restante está na sessão." }
+
+// decisionPromptOptions lists options with what each one means.
+func decisionPromptOptions(options []sessionprompt.Option, indent string) []string {
+	lines := make([]string, 0, len(options))
+	for _, option := range options {
+		line := indent + "- " + oneLine(option.Label)
+		if description := oneLine(option.Description); description != "" {
+			line += ": " + description
+		}
+		lines = append(lines, line)
+	}
+	return lines
 }
 
 // decisionPromptTakesContextRequest reports whether a pending question can

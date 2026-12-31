@@ -56,7 +56,7 @@ type decisionCreatePayload struct {
 	OriginLabel       string                  `json:"origin_label,omitempty" doc:"an origin line the client's platform derives, such as its own task (up to 120); shown with the card's origin, never the asker's free text"`
 	Front             string                  `json:"front,omitempty" doc:"front / project the card belongs to (up to 80)"`
 	Question          string                  `json:"question" doc:"ONE short question (up to 200 characters)"`
-	Context           string                  `json:"context" doc:"self-contained context, 40 to 700 characters"`
+	Context           string                  `json:"context" doc:"self-contained context, 40 to 700 characters: what is at stake first, short lines and - items, without repeating the question"`
 	Kind              string                  `json:"kind" doc:"choice|yes_no|open|read (or escolha|sim_nao|aberta|leitura)"`
 	Options           []decisionOptionPayload `json:"options,omitempty" doc:"2 to 5 options; required for choice, default Sim/Não for yes_no"`
 	Recommended       flexibleText            `json:"recommended,omitempty" doc:"recommended option: its id or its position 1..n"`
