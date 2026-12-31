@@ -131,6 +131,62 @@ func RunMigrations(db *sqlx.DB) error {
 	return runMigrations(db, migrations)
 }
 
+// firstLedgerMigration is the first migration that only ever ships in builds
+// that keep schema_migrations. A database already at or above it without a
+// ledger was written by a development build that skipped earlier versions, and
+// nothing in it says which ones are missing.
+const firstLedgerMigration = 137
+
+// reconcileMigrationLedger makes the ledger agree with schema_version, which
+// builds without the ledger still move, and updates applied in place:
+//
+//   - empty ledger: every version up to schema_version ran in sequence, so all
+//     of them are recorded, not only the ones this binary carries;
+//   - schema_version ahead of the ledger: an older build applied the versions
+//     in between; running them again would fail on objects that exist;
+//   - schema_version behind the ledger: somebody undid a migration by hand and
+//     lowered schema_version (the documented rollback), so it has to run again.
+func reconcileMigrationLedger(db *sqlx.DB, applied map[int]bool, currentVersion int, hasVersionRow bool) error {
+	highest := 0
+	for v := range applied {
+		if v > highest {
+			highest = v
+		}
+	}
+	if !hasVersionRow || highest == currentVersion {
+		return nil
+	}
+	if highest == 0 && currentVersion >= firstLedgerMigration {
+		return fmt.Errorf("schema version %d has no migration ledger: it was written by a development build that skipped earlier versions and cannot be upgraded; restore a backup or recreate the database", currentVersion)
+	}
+
+	tx, err := db.Beginx()
+	if err != nil {
+		return fmt.Errorf("failed to begin schema_migrations reconciliation: %w", err)
+	}
+	defer tx.Rollback()
+	for v := highest + 1; v <= currentVersion; v++ {
+		if _, err := tx.Exec("INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)", v); err != nil {
+			return fmt.Errorf("failed to backfill schema_migrations version %d: %w", v, err)
+		}
+	}
+	if _, err := tx.Exec("DELETE FROM schema_migrations WHERE version > ?", currentVersion); err != nil {
+		return fmt.Errorf("failed to drop rolled back versions from schema_migrations: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit schema_migrations reconciliation: %w", err)
+	}
+	for v := highest + 1; v <= currentVersion; v++ {
+		applied[v] = true
+	}
+	for v := range applied {
+		if v > currentVersion {
+			delete(applied, v)
+		}
+	}
+	return nil
+}
+
 func runMigrations(db *sqlx.DB, list []Migration) error {
 	// Keep schema_version for compatibility with older binaries (e.g. rollback
 	// to pre-ledger builds that only read SELECT version FROM schema_version).
@@ -193,39 +249,8 @@ func runMigrations(db *sqlx.DB, list []Migration) error {
 		applied[v] = true
 	}
 
-	// Initial backfill for databases upgraded from pre-ledger builds: mark ALL
-	// versions 1..currentVersion as applied, not just those present in this
-	// binary's migrations slice. Otherwise a DB already at e.g. V134 from main
-	// opened on a branch carrying 1..104+137 would omit 105..134 from
-	// schema_migrations and re-apply them when reopened on main.
-	if len(applied) == 0 && currentVersion > 0 {
-		tx, err := db.Beginx()
-		if err != nil {
-			return fmt.Errorf("failed to begin schema_migrations backfill transaction: %w", err)
-		}
-		var existingCount int
-		if err := tx.Get(&existingCount, "SELECT COUNT(*) FROM schema_migrations"); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("failed to check schema_migrations count: %w", err)
-		}
-		if existingCount == 0 {
-			for v := 1; v <= currentVersion; v++ {
-				if _, err := tx.Exec("INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)", v); err != nil {
-					tx.Rollback()
-					return fmt.Errorf("failed to backfill schema_migrations version %d: %w", v, err)
-				}
-			}
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("failed to commit schema_migrations backfill: %w", err)
-		}
-		appliedVersions = nil
-		if err := db.Select(&appliedVersions, "SELECT version FROM schema_migrations"); err != nil {
-			return fmt.Errorf("failed to reload schema_migrations: %w", err)
-		}
-		for _, v := range appliedVersions {
-			applied[v] = true
-		}
+	if err := reconcileMigrationLedger(db, applied, currentVersion, hasVersionRow); err != nil {
+		return err
 	}
 
 	// Apply every migration not yet recorded in schema_migrations.

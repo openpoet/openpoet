@@ -614,3 +614,90 @@ func TestMigrationLedgerRejectsDuplicateOrNonPositiveVersion(t *testing.T) {
 		t.Fatalf("expected duplicate migration version error, got %v", err)
 	}
 }
+
+// An older build without the ledger can still open the database and apply the
+// migrations it knows; the ledger has to learn about them instead of running
+// them a second time.
+func TestMigrationLedgerLearnsVersionsAppliedByOlderBuild(t *testing.T) {
+	db, _ := openRawSyntheticDB(t)
+	if err := runMigrations(db, makeRangeMigrations(1, 130, nil)); err != nil {
+		t.Fatalf("ledger build at 130: %v", err)
+	}
+	if err := runLegacyCF936FBMigrations(db, makeRangeMigrations(1, 134, nil)); err != nil {
+		t.Fatalf("older build at 134: %v", err)
+	}
+	var executed []int
+	if err := runMigrations(db, makeRangeMigrations(1, 136, &executed)); err != nil {
+		t.Fatalf("ledger build again: %v", err)
+	}
+	if want := []int{135, 136}; !reflect.DeepEqual(executed, want) {
+		t.Fatalf("executed %v, want %v", executed, want)
+	}
+	if got, want := readLedgerVersions(t, db), intRange(1, 136); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ledger = %v, want %v", got, want)
+	}
+}
+
+// A gap below the ledger's highest version stays pending when an older build
+// moves schema_version further.
+func TestMigrationLedgerKeepsGapPendingAfterOlderBuildAdvances(t *testing.T) {
+	db, _ := openRawSyntheticDB(t)
+	feature := append(makeRangeMigrations(1, 104, nil), makeStrictMarkerMigration(137, nil))
+	if err := runMigrations(db, feature); err != nil {
+		t.Fatalf("feature build: %v", err)
+	}
+	older := append(append([]Migration{}, feature...), makeStrictMarkerMigration(138, nil))
+	if err := runLegacyCF936FBMigrations(db, older); err != nil {
+		t.Fatalf("older build at 138: %v", err)
+	}
+	var executed []int
+	if err := runMigrations(db, makeRangeMigrations(1, 138, &executed)); err != nil {
+		t.Fatalf("full build: %v", err)
+	}
+	if want := intRange(105, 136); !reflect.DeepEqual(executed, want) {
+		t.Fatalf("executed %v, want %v", executed, want)
+	}
+}
+
+// The documented rollback undoes the objects by hand and sets schema_version to
+// N-1; the migration must run again on the next upgrade.
+func TestMigrationLedgerRerunsMigrationAfterDocumentedRollback(t *testing.T) {
+	db, _ := openRawSyntheticDB(t)
+	if err := runMigrations(db, makeRangeMigrations(1, 134, nil)); err != nil {
+		t.Fatalf("first run: %v", err)
+	}
+	if _, err := db.Exec(`DROP TABLE m_134; UPDATE schema_version SET version = 133`); err != nil {
+		t.Fatalf("manual rollback: %v", err)
+	}
+	var executed []int
+	if err := runMigrations(db, makeRangeMigrations(1, 134, &executed)); err != nil {
+		t.Fatalf("run after rollback: %v", err)
+	}
+	if want := []int{134}; !reflect.DeepEqual(executed, want) {
+		t.Fatalf("executed %v, want %v", executed, want)
+	}
+	if !tableExists(t, db, "m_134") {
+		t.Fatal("m_134 was not recreated")
+	}
+	if got := readSchemaVersion(t, db); got != 134 {
+		t.Fatalf("schema_version = %d, want 134", got)
+	}
+}
+
+// A development database that got V137 from a build without the ledger misses
+// 105..136 and nothing in it says so: refuse to open instead of hiding it.
+func TestMigrationLedgerRefusesPreLedgerDatabaseWithSkippedVersions(t *testing.T) {
+	db, _ := openRawSyntheticDB(t)
+	feature := append(makeRangeMigrations(1, 104, nil), makeStrictMarkerMigration(137, nil))
+	if err := runLegacyCF936FBMigrations(db, feature); err != nil {
+		t.Fatalf("pre-ledger feature build: %v", err)
+	}
+	var executed []int
+	err := runMigrations(db, makeRangeMigrations(1, 137, &executed))
+	if err == nil || !strings.Contains(err.Error(), "schema version 137 has no migration ledger") {
+		t.Fatalf("expected a refusal, got %v", err)
+	}
+	if len(executed) != 0 || len(readLedgerVersions(t, db)) != 0 {
+		t.Fatalf("refused database was changed: executed %v", executed)
+	}
+}
