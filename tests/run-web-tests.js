@@ -29,6 +29,7 @@ const GROUPS = {
     'tests/url-state-unit.js',
   ],
   browser: [
+    'tests/harness-switch-entry-smoke.js',
     'tests/harness-switch-smoke.js',
     'tests/automation-clients-smoke.js',
     'tests/structured-view-session-status-smoke.js',
