@@ -5854,6 +5854,7 @@ class OpenPoet {
         if (activeTab === 'settings') {
             this.loadDeciQueueConnections();
             this.loadDecisionAgentNames();
+            this.loadAutomationClients?.();
         }
         this._restoreScrollTop('config-content', this._viewState['config']?.scrollTop);
     }
@@ -6481,6 +6482,17 @@ class OpenPoet {
                         </div>
                     </div>
                     <button class="btn btn-primary btn-sm" onclick="withLoading(this, () => app.saveMCPHTTPSettings())">Save</button>
+                </div>
+            </div>
+            <div class="card" style="margin-top: 16px;">
+                <div class="card-header">
+                    <div class="card-title">Automation Clients</div>
+                </div>
+                <div class="card-body">
+                    <p style="margin-bottom: 12px; color: var(--text-secondary, #999); font-size: 13px;">
+                        Programs that use OpenPoet through the automation API, and what each one may do. A change applies to the client's next request: no new token and no restart.
+                    </p>
+                    <div id="automation-clients-list" class="ac-list"><div class="ac-muted">Loading...</div></div>
                 </div>
             </div>
             <div class="card" style="margin-top: 16px;">

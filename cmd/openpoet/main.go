@@ -1037,6 +1037,11 @@ func main() {
 		r.Put("/config/settings", api.UpdateSettings)
 		r.Post("/config/sync-all", api.SyncAllConfig)
 
+		// Config - Automation clients (only the signed-in person)
+		r.Get("/config/automation-clients", api.ListAutomationClients)
+		r.Get("/config/automation-clients/{id}", api.GetAutomationClient)
+		r.Put("/config/automation-clients/{id}/scopes", api.SetAutomationClientScopes)
+
 		// Config - MCP Tools list (all available tool names per context)
 		r.Get("/config/mcp-tools", func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.URL.Query().Get("context")

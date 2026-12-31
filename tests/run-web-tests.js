@@ -5,7 +5,8 @@
 //
 // Three groups, because they need different things:
 //   unit    — node + vm only, no browser
-//   browser — Playwright, but the page content is built in-process (no server)
+//   browser — Playwright, but the page content is built in-process (no server);
+//             automation-clients builds and starts a throwaway server itself
 //   server  — Playwright against a running OpenPoet dev instance
 //
 // Usage:
@@ -29,6 +30,7 @@ const GROUPS = {
   ],
   browser: [
     'tests/harness-switch-smoke.js',
+    'tests/automation-clients-smoke.js',
     'tests/structured-view-session-status-smoke.js',
     'tests/url-state-browser-smoke.js',
     'tests/voice-chunked-upload-smoke.js',

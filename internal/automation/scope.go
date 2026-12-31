@@ -80,76 +80,15 @@ const (
 	ScopeDecisionsAnswer    Scope = "decisions:answer"
 )
 
-var knownScopes = map[Scope]struct{}{
-	ScopeProjectsRead:       {},
-	ScopeProjectsWrite:      {},
-	ScopeTasksRead:          {},
-	ScopeTasksWrite:         {},
-	ScopeSessionsRead:       {},
-	ScopeSessionsControl:    {},
-	ScopeSessionsUnsafe:     {},
-	ScopeNotificationsRead:  {},
-	ScopeNotificationsAck:   {},
-	ScopeEventsRead:         {},
-	ScopeConflictsRead:      {},
-	ScopeWorkspacesRead:     {},
-	ScopeWorkspacesWrite:    {},
-	ScopeReportsRead:        {},
-	ScopeWorkRunsRead:       {},
-	ScopeWorkRunsWrite:      {},
-	ScopePlansRead:          {},
-	ScopePlansWrite:         {},
-	ScopeApprovalsGrant:     {},
-	ScopeApprovalsSelf:      {},
-	ScopeApprovalsWaived:    {},
-	ScopeAgentsRead:         {},
-	ScopeAgentsWrite:        {},
-	ScopeAIUse:              {},
-	ScopeAIRead:             {},
-	ScopeAIWrite:            {},
-	ScopeAIConfigsRead:      {},
-	ScopeAIConfigsWrite:     {},
-	ScopeConfigWrite:        {},
-	ScopeCredentialsRead:    {},
-	ScopeCredentialsUse:     {},
-	ScopeCredentialsWrite:   {},
-	ScopeDocumentsRead:      {},
-	ScopeDocumentsWrite:     {},
-	ScopeFilesRead:          {},
-	ScopeFilesWrite:         {},
-	ScopeGitRead:            {},
-	ScopeGitWrite:           {},
-	ScopeHooksRespond:       {},
-	ScopeMCPRead:            {},
-	ScopeMCPWrite:           {},
-	ScopeNotificationsWrite: {},
-	ScopeSettingsRead:       {},
-	ScopeSettingsWrite:      {},
-	ScopeSkillsRead:         {},
-	ScopeSkillsWrite:        {},
-	ScopeTagsRead:           {},
-	ScopeTagsWrite:          {},
-	ScopeGroupsRead:         {},
-	ScopeBlackboardRead:     {},
-	ScopeDecisionsRead:      {},
-	ScopeDecisionsWrite:     {},
-	ScopeDecisionsAnswer:    {},
-	ScopeBlackboardWrite:    {},
-	ScopeEnvironmentsManage: {},
-	ScopeEnvironmentsRead:   {},
-	ScopeTokenUsageRead:     {},
-	ScopeTokenUsageWrite:    {},
-	ScopeToolsExecute:       {},
-	ScopeToolsPolicy:        {},
-	ScopeToolsRead:          {},
-	ScopeToolsWrite:         {},
-	ScopeTunnelRead:         {},
-	ScopeTunnelAdmin:        {},
-	ScopeUpdateRead:         {},
-	ScopeUpdateExecute:      {},
-	ScopeVoiceUse:           {},
-	ScopeSessionsWrite:      {},
-}
+// knownScopes is the set of scopes a client can hold: exactly the ones the
+// catalog describes.
+var knownScopes = func() map[Scope]struct{} {
+	known := make(map[Scope]struct{}, len(scopeCatalog))
+	for _, info := range scopeCatalog {
+		known[info.Name] = struct{}{}
+	}
+	return known
+}()
 
 type ScopeSet map[Scope]struct{}
 

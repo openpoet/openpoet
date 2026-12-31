@@ -162,9 +162,11 @@ func validateUIActionManifest(t *testing.T, manifest uiActionManifest) (map[stri
 	// 6 once the three dq/1 routes were retired; 7 with naming the agents
 	// that ask on decision cards; 8 with the person deleting a card from the
 	// queue without answering (decline: only the person, never a client); 7
-	// once hooks.ingest_antigravity left with the agy CLI runtime.
-	if implemented != 154 || internal != 7 {
-		t.Errorf("manifest convergence = %d implemented/%d internal, want 154/7", implemented, internal)
+	// once hooks.ingest_antigravity left with the agy CLI runtime; 8 with
+	// changing the scopes of an automation client (only the person, never a
+	// client).
+	if implemented != 154 || internal != 8 {
+		t.Errorf("manifest convergence = %d implemented/%d internal, want 154/8", implemented, internal)
 	}
 	allowlist := make(map[string]struct{}, len(manifest.Allowlist))
 	for _, item := range manifest.Allowlist {

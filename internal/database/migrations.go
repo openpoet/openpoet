@@ -125,6 +125,7 @@ var migrations = []Migration{
 	{Version: 104, Description: "artifacts: what a publisher stated to publish a version whose text seems to leave decisions open (artifact_decision_exemptions)", Up: migrateV104},
 	{Version: 137, Description: "session harness switching: per-segment history snapshots, handoff metadata, and transcript row-id watermarks (session_segments)", Up: migrateV137},
 	{Version: 138, Description: "track the SSH launch whose exit must be confirmed across restarts", Up: migrateV138},
+	{Version: 139, Description: "automation clients: who changed the scopes of a client, when, and the scopes before and after (automation_client_scope_changes)", Up: migrateV139},
 }
 
 // RunMigrations applies all pending migrations to the database.
@@ -3217,6 +3218,32 @@ func migrateV104(tx *sqlx.Tx) error {
 	}
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO settings (key, value) VALUES (?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`, SettingArtifactCardsSince); err != nil {
 		return fmt.Errorf("migrateV104 failed: %w", err)
+	}
+	return nil
+}
+
+// migrateV139 adds the record of every change to the scopes of an automation
+// client. It has no foreign key: the record outlives the client. It is a table
+// of its own, so a binary rolled back is not affected by it.
+func migrateV139(tx *sqlx.Tx) error {
+	for _, statement := range []string{
+		`CREATE TABLE IF NOT EXISTS automation_client_scope_changes (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			client_id TEXT NOT NULL,
+			client_name TEXT NOT NULL,
+			actor_type TEXT NOT NULL,
+			actor_id TEXT NOT NULL,
+			actor_name TEXT NOT NULL DEFAULT '',
+			scopes_before TEXT NOT NULL CHECK(json_valid(scopes_before)),
+			scopes_after TEXT NOT NULL CHECK(json_valid(scopes_after)),
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_automation_client_scope_changes_client
+			ON automation_client_scope_changes(client_id, id)`,
+	} {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("migrateV139 failed: %w", err)
+		}
 	}
 	return nil
 }
