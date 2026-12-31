@@ -1076,7 +1076,8 @@ class DecisionQueue {
             window.notifBadge?._navigateToLink(card.link);
             return;
         }
-        window.open(card.link, '_blank', 'noopener');
+        const url = window.SafeHTML?.webURL(card.link);
+        if (url) window.open(url, '_blank', 'noopener');
     }
 
     async togglePrompts() {

@@ -147,7 +147,7 @@ class NotifBadge {
             const time = this._relativeTime(n.created_at);
             const typeIcon = this._typeIcon(n.type);
             return `
-                <div class="notification-item unread" data-id="${n.id}" data-session="${n.session_id || ''}" data-link="${this._escapeHtml(n.link || '')}">
+                <div class="notification-item unread" data-id="${n.id}" data-session="${this._escapeHtml(n.session_id || '')}" data-link="${this._escapeHtml(n.link || '')}">
                     <div class="notification-item-title">${typeIcon} ${this._escapeHtml(n.title)}</div>
                     <div class="notification-item-body">${this._escapeHtml(n.body)}</div>
                     <div class="notification-item-time">${time}</div>

@@ -32,6 +32,7 @@ const GROUPS = {
     'tests/harness-switch-entry-smoke.js',
     'tests/harness-switch-smoke.js',
     'tests/automation-clients-smoke.js',
+    'tests/render-markup-smoke.js',
     'tests/structured-view-session-status-smoke.js',
     'tests/url-state-browser-smoke.js',
     'tests/voice-chunked-upload-smoke.js',
