@@ -25,6 +25,7 @@ async function main() {
           <div id="terminal-containers-wrapper" style="position:relative;width:360px;height:400px;"></div>
           <div id="mobile-input-state" class="mobile-input-state"></div>
           <textarea id="mobile-terminal-input"></textarea>
+          <button id="mobile-terminal-send" title="Send"></button>
         </body>
       </html>
     `);
@@ -66,6 +67,13 @@ async function main() {
             if (returnBusy && !payload.force) {
               const err = new Error('session_busy: active turn in progress');
               err.status = 409;
+              err.code = 'session_busy';
+              throw err;
+            }
+            if (!payload.allow_missing_history) {
+              const err = new Error('the conversation of its current agent was not found');
+              err.status = 409;
+              err.code = 'history_not_found';
               throw err;
             }
             return {
@@ -99,7 +107,16 @@ async function main() {
       const forceHiddenAfter409 = document.querySelector('#hs-force-row').hidden;
       const errTextAfter409 = document.querySelector('#hs-error-banner').textContent.trim();
 
+      const missingHiddenAfterBusy = document.querySelector('#hs-missing-history-row').hidden;
+
       document.querySelector('#hs-force-checkbox').checked = true;
+      document.querySelector('.hs-submit-btn').click();
+      await new Promise(r => setTimeout(r, 30));
+
+      // A conversation that was not found needs its own confirmation: force is
+      // not consent to losing the history.
+      const missingHiddenAfter409 = document.querySelector('#hs-missing-history-row').hidden;
+      document.querySelector('#hs-missing-history-checkbox').checked = true;
       document.querySelector('.hs-submit-btn').click();
       await new Promise(r => setTimeout(r, 30));
       const modalClosedAfterForce = !document.querySelector('.harness-switch-overlay');
@@ -111,6 +128,8 @@ async function main() {
         submitRect: { left: submitRect.left, right: submitRect.right, top: submitRect.top, bottom: submitRect.bottom, width: submitRect.width, height: submitRect.height },
         modalRect: { left: modalRect.left, right: modalRect.right, top: modalRect.top, bottom: modalRect.bottom },
         forceHiddenAfter409,
+        missingHiddenAfterBusy,
+        missingHiddenAfter409,
         errTextAfter409,
         modalClosedAfterForce,
         switchedCalls,
@@ -153,8 +172,12 @@ async function main() {
     assert.equal(modalChecks.forceHiddenAfter409, false, '409 busy must reveal force checkbox');
     assert.match(modalChecks.errTextAfter409, /session_busy/i);
     assert.equal(modalChecks.modalClosedAfterForce, true, 'modal should close after forced switch');
-    assert.equal(modalChecks.postCalls.length, 2);
+    assert.equal(modalChecks.missingHiddenAfterBusy, true, 'busy must not offer to drop the history');
+    assert.equal(modalChecks.missingHiddenAfter409, false, 'history_not_found must reveal its own checkbox');
+    assert.equal(modalChecks.postCalls.length, 3);
     assert.equal(modalChecks.postCalls[1].payload.force, true);
+    assert.equal(modalChecks.postCalls[1].payload.allow_missing_history, undefined);
+    assert.equal(modalChecks.postCalls[2].payload.allow_missing_history, true);
     assert.equal(modalChecks.switchedCalls, 1);
 
     // Item 13 + continuous timeline assertions:
@@ -244,8 +267,109 @@ async function main() {
     assert.ok(timelineChecks.agyHtml.indexOf('PRIOR_SEG1_PROMPT') < timelineChecks.agyHtml.indexOf('LIVE_AGY_REPLY'),
       'prior segment must render chronologically before live Antigravity events');
 
+    // Text written while the session switches harnesses is never lost: blocked
+    // in the page, and put back when the server refuses what was on its way.
+    await page.setViewportSize({ width: 360, height: 640 });
+    await page.addScriptTag({ path: 'web/static/js/terminal.js' });
     assert.deepEqual(consoleErrors, [], `browser console errors:\n${consoleErrors.join('\n')}`);
-    console.log('Harness switch UI smoke passed (360px modal, disabled targets, 409 force, stitched reload)');
+    // Only its methods are used: starting the whole app needs a server, and
+    // about:blank has neither storage nor cookies.
+    await page.addScriptTag({ path: 'web/static/js/app.js' });
+    await page.waitForTimeout(50);
+    consoleErrors.length = 0;
+    const inputChecks = await page.evaluate(async () => {
+      const sid = 'sess-input-smoke';
+      const wait = ms => new Promise(r => setTimeout(r, ms));
+      const sent = [];
+      const toasts = [];
+      const tm = new TerminalManager();
+      window.terminalManager = tm;
+      tm.activeSessionId = sid;
+      tm.terminals.set(sid, { backend: 'claude_code', ws: { readyState: WebSocket.OPEN, send: raw => sent.push(JSON.parse(raw)) } });
+      const app = Object.create(OpenPoet.prototype);
+      app.showToast = (title, message, level) => toasts.push({ title, message, level });
+      window.app = app;
+      app.setupMobileTerminalInput();
+      const bar = document.getElementById('mobile-terminal-input');
+      const type = async (text) => { bar.value = text; bar.dispatchEvent(new Event('input')); await wait(10); };
+      const take = () => sent.splice(0).map(m => `${m.type}:${m.type === 'complex_edit' ? `${m.data.backspaces}/${m.data.text}` : m.data}`);
+      const out = {};
+
+      await type('before');
+      out.synced = take();
+
+      // Mobile bar: typing and Enter during the switch keep the text.
+      tm.setSessionSwitching(sid, true);
+      await type('before after');
+      app.sendMobileTerminalInput();
+      out.duringSwitch = { sent: take(), bar: bar.value, toasts: toasts.length, level: toasts[0]?.level };
+
+      // The old agent stays (failed switch): only the difference follows.
+      tm.setSessionSwitching(sid, false);
+      await wait(10);
+      out.afterFailedSwitch = take();
+
+      // The new agent's prompt is empty: the whole text goes with Enter.
+      tm.setSessionSwitching(sid, true);
+      await type('before after more');
+      await tm.handleHarnessSwitched(sid, { to: { backend: 'claude_code', model: 'x' } });
+      app.sendMobileTerminalInput();
+      out.stillSwitching = { sent: take(), bar: bar.value };
+      tm._switchingSessions.delete(sid);
+      app.sendMobileTerminalInput();
+      out.afterSwitch = { sent: take(), bar: bar.value };
+
+      // Refused by the server after it left the page.
+      await type('late text');
+      app.sendMobileTerminalInput();
+      take();
+      out.barAfterSend = bar.value;
+      tm.handleInputRejected(sid, { kind: 'input', text: '\r', code: 'session_switching', message: 'not sent' });
+      out.barAfterRejectedEnter = bar.value;
+      bar.value = '';
+      tm.handleInputRejected(sid, { kind: 'submit_line', text: 'rejected line', message: 'not sent' });
+      out.barAfterRejectedLine = bar.value;
+      bar.value = '';
+      bar._lastSyncedValue = '';
+      window.__takeInput = take;
+      return out;
+    });
+    await page.setViewportSize({ width: 1024, height: 700 });
+    const svChecks = await page.evaluate(() => {
+      const sid = 'sess-input-smoke';
+      const tm = window.terminalManager;
+      const take = window.__takeInput;
+      const out = {};
+      const view = window.structuredView.createView(sid);
+      tm.structuredViewActive.set(sid, true);
+      tm.setSessionSwitching(sid, true);
+      view.textarea.value = 'structured text';
+      out.svSent = view.sendToTerminal();
+      out.svDuring = { sent: take(), text: view.textarea.value };
+      tm.setSessionSwitching(sid, false);
+      take();
+      out.svSentAfter = view.sendToTerminal();
+      out.svAfter = { sent: take(), text: view.textarea.value, cards: view.messagesEl.querySelectorAll('.sv-optimistic').length };
+      tm.handleInputRejected(sid, { kind: 'submit_line', text: 'structured text', message: 'not sent' });
+      out.svRejected = { text: view.textarea.value, cards: view.messagesEl.querySelectorAll('.sv-optimistic').length };
+      return out;
+    });
+    assert.deepEqual(inputChecks.synced, ['input:before']);
+    assert.deepEqual(inputChecks.duringSwitch, { sent: [], bar: 'before after', toasts: 1, level: 'warning' });
+    assert.deepEqual(inputChecks.afterFailedSwitch, ['input: after']);
+    assert.deepEqual(inputChecks.stillSwitching, { sent: [], bar: 'before after more' });
+    assert.deepEqual(inputChecks.afterSwitch, { sent: ['submit_line:before after more'], bar: '' });
+    assert.equal(inputChecks.barAfterSend, '');
+    assert.equal(inputChecks.barAfterRejectedEnter, 'late text');
+    assert.equal(inputChecks.barAfterRejectedLine, 'rejected line');
+    assert.equal(svChecks.svSent, false);
+    assert.deepEqual(svChecks.svDuring, { sent: [], text: 'structured text' });
+    assert.equal(svChecks.svSentAfter, true);
+    assert.deepEqual(svChecks.svAfter, { sent: ['submit_line:structured text'], text: '', cards: 1 });
+    assert.deepEqual(svChecks.svRejected, { text: 'structured text', cards: 0 });
+
+    assert.deepEqual(consoleErrors, [], `browser console errors:\n${consoleErrors.join('\n')}`);
+    console.log('Harness switch UI smoke passed (360px modal, disabled targets, 409 force, missing history, stitched reload, input kept during a switch)');
   } finally {
     await browser.close();
   }

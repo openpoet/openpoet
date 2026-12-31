@@ -414,13 +414,12 @@ class FileBrowser {
         // Send text AFTER modal close so the focus-in event settles first.
         if (message && window.terminalManager && sessionId) {
             setTimeout(() => {
-                if (!userPrompt) {
-                    // Auto-generated text must be "typed" char-by-char to avoid
-                    // readline paste detection which turns \r into a newline.
-                    window.terminalManager.typeAndSubmitLine(sessionId, message);
-                } else {
-                    window.terminalManager.submitTerminalLine(sessionId, message);
-                }
+                // Auto-generated text must be "typed" char-by-char to avoid
+                // readline paste detection which turns \r into a newline.
+                const sent = userPrompt
+                    ? window.terminalManager.submitTerminalLine(sessionId, message)
+                    : window.terminalManager.typeAndSubmitLine(sessionId, message);
+                if (!sent) window.terminalManager.keepUnsentInput(sessionId, message);
             }, 200);
         }
     }

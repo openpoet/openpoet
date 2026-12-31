@@ -162,7 +162,12 @@ class HarnessSwitchModal {
 
                         <label class="hs-force-row" id="hs-force-row" hidden>
                             <input type="checkbox" id="hs-force-checkbox" name="force">
-                            <span>Force switch even though a turn or approval is active</span>
+                            <span>Stop the active turn and switch now. If the switch then fails, the session stays stopped with its history kept.</span>
+                        </label>
+
+                        <label class="hs-force-row" id="hs-missing-history-row" hidden>
+                            <input type="checkbox" id="hs-missing-history-checkbox" name="allow_missing_history">
+                            <span>Switch anyway: the new agent starts without the conversation that was not found</span>
                         </label>
 
                         <div id="hs-error-banner" class="hs-alert hs-alert-danger" hidden></div>
@@ -186,6 +191,8 @@ class HarnessSwitchModal {
         const reasonInput = overlay.querySelector('#hs-reason-input');
         const forceRow = overlay.querySelector('#hs-force-row');
         const forceCheckbox = overlay.querySelector('#hs-force-checkbox');
+        const missingRow = overlay.querySelector('#hs-missing-history-row');
+        const missingCheckbox = overlay.querySelector('#hs-missing-history-checkbox');
         const errorBanner = overlay.querySelector('#hs-error-banner');
         const submitBtn = overlay.querySelector('.hs-submit-btn');
         const form = overlay.querySelector('.harness-switch-form');
@@ -264,6 +271,7 @@ class HarnessSwitchModal {
             if (promptVal) payload.prompt = promptVal;
             if (reasonVal) payload.reason = reasonVal;
             if (forceVal) payload.force = true;
+            if (missingCheckbox.checked) payload.allow_missing_history = true;
 
             submitBtn.disabled = true;
             const prevText = submitBtn.textContent;
@@ -277,8 +285,8 @@ class HarnessSwitchModal {
                 const msgCount = res?.handoff?.included_messages ?? 0;
                 const toName = this._backendLabel(res?.to?.backend || targetBackend);
                 window.app.showToast?.('Harness switched', `Now running on ${toName} (${msgCount} msgs carried)`, 'success');
-                if (Array.isArray(res?.warnings) && res.warnings.length > 0) {
-                    window.app.showToast?.('Notice', res.warnings[0], 'warning');
+                for (const warning of (Array.isArray(res?.warnings) ? res.warnings : [])) {
+                    window.app.showToast?.('Notice', warning, 'warning');
                 }
 
                 if (opts.openAfterSwitch && res?.session) {
@@ -297,9 +305,8 @@ class HarnessSwitchModal {
                 const msg = err?.message || 'Harness switch failed';
                 errorBanner.textContent = msg;
                 errorBanner.hidden = false;
-                if (err?.status === 409 || /session_busy|active turn|pending approval/i.test(msg)) {
-                    forceRow.hidden = false;
-                }
+                if (err?.code === 'session_busy') forceRow.hidden = false;
+                if (err?.code === 'history_not_found') missingRow.hidden = false;
             } finally {
                 submitBtn.disabled = false;
                 submitBtn.textContent = prevText;

@@ -7,6 +7,7 @@ class TerminalManager {
         this.terminals = new Map(); // sessionId -> { terminal, container, ws, sessionName, fitAddon, status }
         this.activeSessionId = null;
         this.structuredViewActive = new Map(); // sessionId -> boolean
+        this._switchingSessions = new Set(); // sessions switching harnesses: they take no input
         this._knownInput = new Map(); // sessionId -> string — trusted source of what's in the terminal prompt
         this._codexCommandSeq = 1;
         this._codexCommandPending = new Map();
@@ -605,6 +606,10 @@ class TerminalManager {
                 window.structuredView?.handleSourceChange?.(sessionId, msg.data || {});
             } else if (msg.type === 'session_harness_switched' && msg.data) {
                 this.handleHarnessSwitched(sessionId, msg.data);
+            } else if (msg.type === 'session_switching') {
+                this.setSessionSwitching(sessionId, !!msg.data?.active);
+            } else if (msg.type === 'input_rejected') {
+                this.handleInputRejected(sessionId, msg.data || {});
             }
         };
 
@@ -636,7 +641,7 @@ class TerminalManager {
                 if (this._handleCodexInterruptInput(sessionId, data)) return;
                 if (this._handleCodexSlashInput(sessionId, data)) return;
                 data = this._sanitizeTerminalClientInput(data);
-                if (!data) return;
+                if (!data || this.inputBlocked(sessionId)) return;
                 if (ws.readyState === WebSocket.OPEN) {
                     ws.send(JSON.stringify({ type: 'input', data: data }));
                     this._trackInput(sessionId, data);
@@ -818,6 +823,8 @@ class TerminalManager {
 
             const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
             const ws = new WebSocket(`${protocol}//${window.location.host}/ws/session/${sessionId}`);
+            // The server repeats the state to whoever connects during a switch.
+            this._switchingSessions.delete(sessionId);
 
             ws.onopen = async () => {
 	                console.log(`Reconnected WebSocket for session: ${sessionId}`);
@@ -873,6 +880,10 @@ class TerminalManager {
                     window.structuredView?.appendCodexTranscriptEvent?.(sessionId, msg.data);
                 } else if (msg.type === 'session_harness_switched' && msg.data) {
                     this.handleHarnessSwitched(sessionId, msg.data);
+                } else if (msg.type === 'session_switching') {
+                    this.setSessionSwitching(sessionId, !!msg.data?.active);
+                } else if (msg.type === 'input_rejected') {
+                    this.handleInputRejected(sessionId, msg.data || {});
                 } else if (msg.type && msg.type.startsWith('hook_')) {
                     if (window.hookManager) {
                         window.hookManager.handleMessage(msg);
@@ -905,7 +916,7 @@ class TerminalManager {
                     if (this._handleCodexInterruptInput(sessionId, data)) return;
                     if (this._handleCodexSlashInput(sessionId, data)) return;
                     data = this._sanitizeTerminalClientInput(data);
-                    if (!data) return;
+                    if (!data || this.inputBlocked(sessionId)) return;
                     if (ws.readyState === WebSocket.OPEN) {
                         ws.send(JSON.stringify({ type: 'input', data: data }));
                         this._trackInput(sessionId, data);
@@ -1048,7 +1059,7 @@ class TerminalManager {
                 const svOriginal = this._svOriginalValue ?? '';
                 flog('SV-TOGGLE', `SV->Terminal (mobile): svText="${svText}" (len=${svText.length}), svOriginal="${svOriginal}" (len=${svOriginal.length}), wsOpen=${wsOpen}`);
 
-                if (svText !== svOriginal && wsOpen) {
+                if (svText !== svOriginal && wsOpen && !this.inputBlocked(sessionId)) {
                     flog('SV-TOGGLE', `SV->Terminal (mobile): text changed, atomic replaceTerminalLine`);
                     this.suppressMobileSync(800);
                     this.replaceTerminalLine(sessionId, svText, svOriginal.length);
@@ -1061,7 +1072,7 @@ class TerminalManager {
                 const svOriginal = svView?._originalValue ?? '';
                 flog('SV-TOGGLE', `SV->Terminal (desktop): svText="${svText}" (len=${svText.length}), svOriginal="${svOriginal}" (len=${svOriginal.length}), wsOpen=${wsOpen}`);
 
-                if (svText !== svOriginal && wsOpen) {
+                if (svText !== svOriginal && wsOpen && !this.inputBlocked(sessionId)) {
                     flog('SV-TOGGLE', `SV->Terminal (desktop): text changed, atomic replaceTerminalLine`);
                     this.suppressMobileSync(800);
                     this.replaceTerminalLine(sessionId, svText, svOriginal.length);
@@ -1501,6 +1512,11 @@ class TerminalManager {
         }
         this._lastHarnessSwitch.set(sessionId, { key: dedupKey, ts: now });
 
+        // The new agent's prompt is empty: nothing typed so far is in it.
+        this._knownInput.delete(sessionId);
+        const mobileInput = document.getElementById('mobile-terminal-input');
+        if (mobileInput && sessionId === this.activeSessionId) mobileInput._lastSyncedValue = '';
+
         const termData = this.terminals.get(sessionId);
         if (termData && targetBackend) {
             termData.backend = targetBackend;
@@ -1580,6 +1596,93 @@ class TerminalManager {
         }
     }
 
+    // ---- Input while the session switches harnesses ----
+    // The server refuses input during a switch. Every sender below returns
+    // whether the text went out, and whoever holds the text keeps it if not.
+
+    setSessionSwitching(sessionId, active) {
+        const was = this._switchingSessions.has(sessionId);
+        if (active) this._switchingSessions.add(sessionId);
+        else this._switchingSessions.delete(sessionId);
+        const input = document.getElementById('mobile-terminal-input');
+        if (was && !active && sessionId === this.activeSessionId && input && input.value !== (input._lastSyncedValue || '')) {
+            // What was typed on the mobile bar meanwhile is still to be synced.
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+    }
+
+    inputBlocked(sessionId) {
+        if (!this._switchingSessions.has(sessionId)) return false;
+        this._warnInput('Switching harness', 'Not sent: wait for the switch to finish. Your text was kept.');
+        return true;
+    }
+
+    _warnInput(title, message) {
+        const now = Date.now();
+        if (now - (this._lastInputWarning || 0) < 4000) return;
+        this._lastInputWarning = now;
+        window.app?.showToast?.(title, message, 'warning');
+    }
+
+    // Puts text that did not reach the agent back where the user can resend it.
+    keepUnsentInput(sessionId, text) {
+        if (!text) return;
+        const isMobile = window.innerWidth <= 768;
+        const mobileInput = document.getElementById('mobile-terminal-input');
+        const svTextarea = window.structuredView?.views?.get(sessionId)?.textarea;
+        const mobileHere = isMobile && mobileInput && sessionId === this.activeSessionId;
+        const field = mobileHere ? mobileInput : svTextarea;
+        if (field) {
+            if (field.value !== text) field.value = field.value ? `${text}\n${field.value}` : text;
+            if (field === mobileInput) field._lastSyncedValue = '';
+            if (field === mobileInput || this.structuredViewActive.get(sessionId)) return;
+        }
+        // The terminal has no field to put it back in.
+        const box = document.createElement('div');
+        box.className = 'confirm-modal-overlay unsent-input-overlay';
+        box.innerHTML = `
+            <div class="confirm-modal" role="dialog" aria-modal="true" aria-label="Text not sent">
+                <div class="confirm-modal-title">Text not sent</div>
+                <div class="confirm-modal-message">The session did not receive this text. Copy it and send it again.</div>
+                <textarea class="form-input unsent-input-text" rows="4" readonly></textarea>
+                <div class="confirm-modal-actions">
+                    <button type="button" class="confirm-modal-cancel">Close</button>
+                </div>
+            </div>`;
+        const area = box.querySelector('textarea');
+        area.value = text;
+        box.querySelector('button').addEventListener('click', () => box.remove());
+        document.body.appendChild(box);
+        area.select();
+    }
+
+    // The server refused something already sent (a switch began on the way).
+    handleInputRejected(sessionId, data) {
+        const text = data.text || '';
+        const kind = data.kind || 'input';
+        const typed = text.replace(/\x1b\[[0-9;?<>]*[A-Za-z~]/g, '');
+        if (kind === 'input' && !typed) return; // scrolling and other sequences nobody typed
+        this._warnInput('Text not sent', data.message || 'The session did not receive your text.');
+        if (kind === 'submit_line' || kind === 'type_line') {
+            window.structuredView?.removeOptimisticUserMessage?.(sessionId, text);
+            this._knownInput.set(sessionId, '');
+            this.keepUnsentInput(sessionId, text);
+            return;
+        }
+        const input = document.getElementById('mobile-terminal-input');
+        if (!input || window.innerWidth > 768 || sessionId !== this.activeSessionId) return;
+        const sent = this._lastMobileSubmit;
+        if (text === '\r' && sent?.sessionId === sessionId && Date.now() - sent.at < 10000) {
+            this._lastMobileSubmit = null;
+            this.keepUnsentInput(sessionId, sent.text);
+            input._lastSyncedValue = sent.text; // the old agent's prompt still has it
+            return;
+        }
+        // The bar still shows the text; only what was synced goes back.
+        const synced = input._lastSyncedValue || '';
+        if (text && synced.endsWith(text)) input._lastSyncedValue = synced.slice(0, synced.length - text.length);
+    }
+
     // Send input to active terminal.
     // Blocks input if a session transition is in progress (pendingSessionOpen)
     // to prevent stray input from reaching the wrong session.
@@ -1605,8 +1708,11 @@ class TerminalManager {
         text = this._sanitizeTerminalClientInput(text);
         flog('TERM-INPUT', `sendComplexEdit: sessionId=${sessionId}, backspaces=${backspaces}, text="${text}", wsOpen=${wsOpen}`);
         if (termData && termData.ws && wsOpen) {
+            if (this.inputBlocked(sessionId)) return false;
             termData.ws.send(JSON.stringify({ type: 'complex_edit', data: { backspaces, text } }));
+            return true;
         }
+        return false;
     }
 
     // Replace terminal input line: clear with backspaces then type new text, all server-side (atomic).
@@ -1620,12 +1726,13 @@ class TerminalManager {
         const bsCount = Math.max(knownLen, bufLen, hintLen) * 2;
         flog('TERM-INPUT', `replaceTerminalLine: sessionId=${sessionId}, knownLen=${knownLen}, bufLen=${bufLen}, hintLen=${hintLen}, bsCount=${bsCount}, newText="${newText}" (len=${newText.length})`);
         if (bsCount > 0 || newText) {
-            this.sendComplexEdit(sessionId, bsCount, newText);
+            if (!this.sendComplexEdit(sessionId, bsCount, newText)) return false;
             // Update tracker: if text contains \r, line was submitted → empty
             const trackedValue = newText.includes('\r') || newText.includes('\n') ? '' : newText;
             this._knownInput.set(sessionId, trackedValue);
             flog('TERM-TRACK', `_knownInput[${sessionId.slice(0,8)}] = "${trackedValue}" (len=${trackedValue.length})`);
         }
+        return true;
     }
 
     // Submit text to terminal: server bulk-writes text, sleeps, then writes \r.
@@ -1634,6 +1741,7 @@ class TerminalManager {
         flog('TERM-INPUT', `submitTerminalLine: sessionId=${sessionId}, text="${text}" (len=${text.length})`);
         const termData = this.terminals.get(sessionId);
         if (termData && termData.ws && termData.ws.readyState === WebSocket.OPEN) {
+            if (this.inputBlocked(sessionId)) return false;
             termData.ws.send(JSON.stringify({ type: 'submit_line', data: text }));
             this._trackInput(sessionId, text + '\r');
             // Optimistic echo on SV — show the user card immediately instead of
@@ -1641,9 +1749,11 @@ class TerminalManager {
             if (text && !this.isCodexAppServerSession(sessionId) && this.structuredViewActive.get(sessionId) && window.structuredView) {
                 window.structuredView.addOptimisticUserMessage?.(sessionId, text);
             }
-        } else {
-            flog('TERM-INPUT', `submitTerminalLine SKIPPED: no open WS`);
+            return true;
         }
+        flog('TERM-INPUT', `submitTerminalLine SKIPPED: no open WS`);
+        this._warnInput('Not connected', 'Not sent: the session is not connected. Your text was kept.');
+        return false;
     }
 
     // Type text char-by-char then submit: server writes each char with 1ms spacing
@@ -1654,11 +1764,14 @@ class TerminalManager {
         flog('TERM-INPUT', `typeAndSubmitLine: sessionId=${sessionId}, text="${text}" (len=${text.length})`);
         const termData = this.terminals.get(sessionId);
         if (termData && termData.ws && termData.ws.readyState === WebSocket.OPEN) {
+            if (this.inputBlocked(sessionId)) return false;
             termData.ws.send(JSON.stringify({ type: 'type_line', data: text }));
             this._trackInput(sessionId, text + '\r');
-        } else {
-            flog('TERM-INPUT', `typeAndSubmitLine SKIPPED: no open WS`);
+            return true;
         }
+        flog('TERM-INPUT', `typeAndSubmitLine SKIPPED: no open WS`);
+        this._warnInput('Not connected', 'Not sent: the session is not connected. Your text was kept.');
+        return false;
     }
 
     // Clear the terminal input line (no new text). Legacy wrapper.
@@ -1671,15 +1784,18 @@ class TerminalManager {
         const termData = this.terminals.get(sessionId);
         const wsOpen = termData?.ws?.readyState === WebSocket.OPEN;
         data = this._sanitizeTerminalClientInput(data);
-        if (!data) return;
+        if (!data) return true; // nothing left to send
         // Log control chars as escape notation
         const displayData = data.replace(/[\x00-\x1f]/g, c => `\\x${c.charCodeAt(0).toString(16).padStart(2,'0')}`);
         flog('TERM-INPUT', `sendInputToSession: sessionId=${sessionId}, data="${displayData}" (len=${data.length}), wsOpen=${wsOpen}`);
         if (termData && termData.ws && wsOpen) {
+            if (this.inputBlocked(sessionId)) return false;
             termData.ws.send(JSON.stringify({ type: 'input', data: data }));
             // Update _knownInput tracker
             this._trackInput(sessionId, data);
+            return true;
         }
+        return false;
     }
 
     _sanitizeTerminalClientInput(data) {
@@ -1912,6 +2028,7 @@ class TerminalManager {
     sendShiftTab(sessionId) {
         const termData = this.terminals.get(sessionId);
         if (!termData?.ws || termData.ws.readyState !== WebSocket.OPEN) return;
+        if (this.inputBlocked(sessionId)) return;
         termData.ws.send(JSON.stringify({ type: 'input', data: '\x1b[Z' }));
     }
 

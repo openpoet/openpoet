@@ -943,8 +943,7 @@ class VoiceInput {
                 codexInput.dispatchEvent(new Event('input', { bubbles: true }));
                 if (submit) {
                     if (isMobile) {
-                        tm.submitTerminalLine?.(sessionId, codexInput.value);
-                        codexInput.value = '';
+                        if (tm.submitTerminalLine(sessionId, codexInput.value)) codexInput.value = '';
                     } else {
                         svView?.sendToTerminal?.();
                     }
@@ -969,7 +968,7 @@ class VoiceInput {
                 // which doesn't fire for programmatic value changes)
                 if (sessionId) {
                     const fullText = mobileInput.value;
-                    window.terminalManager.submitTerminalLine(sessionId, fullText);
+                    if (!window.terminalManager.submitTerminalLine(sessionId, fullText)) return; // the text stays in the bar
                 }
                 mobileInput.value = '';
                 mobileInput._lastSyncedValue = '';
@@ -989,6 +988,10 @@ class VoiceInput {
             // session if the active session changes during async delays.
             const targetSessionId = window.terminalManager.activeSessionId;
             if (!targetSessionId) return;
+            if (window.terminalManager.inputBlocked(targetSessionId)) {
+                window.terminalManager.keepUnsentInput(targetSessionId, text);
+                return;
+            }
 
             if (submit) {
                 const delays = window.app

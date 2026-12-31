@@ -1390,9 +1390,7 @@ class HookManager {
         } catch (err) {
             console.error('Failed to send task prompt via API:', err);
             const tm = window.terminalManager;
-            if (tm?.submitTerminalLine) {
-                tm.submitTerminalLine(sessionId, prompt);
-            } else if (window.app) {
+            if (!tm?.submitTerminalLine(sessionId, prompt) && window.app) {
                 window.app.showToast?.('Error', 'Failed to send task prompt', 'error');
             }
         }

@@ -139,15 +139,15 @@ class StructuredViewManager {
 
                 flog('SV-SEND', `sendToTerminal: sessionId=${sessionId}, text="${text}" (len=${text.length})`);
                 // Send button: text and Enter must be separate writes for Claude Code
-                if (text) {
-                    tm.submitTerminalLine(sessionId, text);
-                } else {
-                    tm.sendInputToSession(sessionId, '\r');
-                }
+                const sent = text
+                    ? tm.submitTerminalLine(sessionId, text)
+                    : tm.sendInputToSession(sessionId, '\r');
+                if (!sent) return false; // the text stays in the field
 
                 textarea.value = '';
                 textarea.style.height = 'auto';
                 flog('SV-SEND', `sendToTerminal: textarea cleared`);
+                return true;
             };
 
             // Auto-resize textarea
@@ -440,6 +440,13 @@ class StructuredViewManager {
         if (view.messagesEl.lastElementChild !== sp.cardEl) {
             view.messagesEl.appendChild(sp.cardEl);
         }
+    }
+
+    // Removes the card of a message the agent did not receive.
+    removeOptimisticUserMessage(sessionId, text) {
+        const cards = this.views.get(sessionId)?.messagesEl.querySelectorAll('.sv-optimistic') || [];
+        const card = Array.from(cards).reverse().find((el) => el.dataset.optimisticText === (text || '').trim());
+        card?.remove();
     }
 
     /**
@@ -812,8 +819,8 @@ class StructuredViewManager {
         if (!view) return [];
         try {
             const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/events`);
-            if (!resp.ok) return view.priorSegmentEvents || [];
-            const data = await resp.json();
+            const data = resp.ok ? await resp.json() : { reason: 'read_failed' };
+            if (data?.reason === 'read_failed') throw new Error(`events unavailable (${resp.status})`);
             const events = Array.isArray(data) ? data : (Array.isArray(data?.events) ? data.events : []);
             let lastSwitchIdx = -1;
             for (let i = events.length - 1; i >= 0; i--) {
@@ -826,7 +833,13 @@ class StructuredViewManager {
             return view.priorSegmentEvents;
         } catch (err) {
             console.warn('[StructuredView] Failed to load prior segments:', err);
-            return view.priorSegmentEvents || [];
+            if (!view.priorSegmentEvents?.length) {
+                view.priorSegmentEvents = [{
+                    type: 'notice', level: 'error', uuid: 'history-unreadable', timestamp: new Date().toISOString(),
+                    title: 'History unavailable', text: this._reasonMessage('read_failed'),
+                }];
+            }
+            return view.priorSegmentEvents;
         }
     }
 
@@ -2389,6 +2402,8 @@ class StructuredViewManager {
         switch (reason) {
             case 'unsupported_backend':
                 return 'Structured view is only available for Claude Code sessions';
+            case 'read_failed':
+                return 'The history of this session could not be read. Reload to try again.';
             default:
                 return 'Structured view is not available for this session';
         }
