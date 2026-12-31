@@ -3,6 +3,7 @@ package websocket
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"sync"
@@ -26,7 +27,7 @@ type Client struct {
 
 	mu                sync.Mutex
 	channels          map[string]bool
-	inputHandler      func(data []byte)
+	inputHandler      func(data []byte) error
 	codexCommand      func(ctx context.Context, data json.RawMessage) (interface{}, error)
 	resizeHandler     func(rows, cols uint16)
 	resizeRelease     func()
@@ -43,7 +44,34 @@ func NewClient(hub *Hub, conn *websocket.Conn) *Client {
 	}
 }
 
-func (c *Client) SetInputHandler(handler func(data []byte)) {
+// InputError is a refusal of terminal input the client can act on.
+type InputError struct {
+	Code    string
+	Message string
+}
+
+func (e *InputError) Error() string { return e.Message }
+
+// rejectInput tells the client that a message it sent did not reach the agent,
+// with the message's text so the user does not lose it.
+func (c *Client) rejectInput(ctx context.Context, kind, text string, err error) {
+	code := "input_failed"
+	var inputErr *InputError
+	if errors.As(err, &inputErr) {
+		code = inputErr.Code
+	}
+	select {
+	case c.send <- &Message{Type: MsgTypeInputRejected, Data: map[string]string{
+		"kind": kind, "text": text, "code": code, "message": err.Error(),
+	}, Timestamp: time.Now()}:
+	case <-ctx.Done():
+	}
+}
+
+// SetInputHandler sets what receives terminal input. When it returns an error
+// the rest of the message (the Enter of a line, for one) is not sent and the
+// client is told.
+func (c *Client) SetInputHandler(handler func(data []byte) error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.inputHandler = handler
@@ -157,7 +185,9 @@ func (c *Client) ReadPump(ctx context.Context) {
 				if err := json.Unmarshal(msg.Data, &input); err == nil {
 					input = sanitizeTerminalClientInput(input)
 					if input != "" {
-						handler([]byte(input))
+						if err := handler([]byte(input)); err != nil {
+							c.rejectInput(ctx, msg.Type, input, err)
+						}
 					}
 				}
 			}
@@ -179,7 +209,10 @@ func (c *Client) ReadPump(ctx context.Context) {
 						for i := range bs {
 							bs[i] = 0x7f
 						}
-						handler(bs)
+						if err := handler(bs); err != nil {
+							c.rejectInput(ctx, msg.Type, edit.Text, err)
+							continue
+						}
 						// Wait proportional to count: base 30ms + 1ms per backspace (cap at 500ms)
 						wait := 30 + edit.Backspaces
 						if wait > 500 {
@@ -189,7 +222,9 @@ func (c *Client) ReadPump(ctx context.Context) {
 					}
 					if len(edit.Text) > 0 {
 						if text := sanitizeTerminalClientInput(edit.Text); text != "" {
-							handler([]byte(text))
+							if err := handler([]byte(text)); err != nil {
+								c.rejectInput(ctx, msg.Type, text, err)
+							}
 						}
 					}
 				}
@@ -204,10 +239,15 @@ func (c *Client) ReadPump(ctx context.Context) {
 				if err := json.Unmarshal(msg.Data, &input); err == nil {
 					input = sanitizeTerminalClientInput(input)
 					if len(input) > 0 {
-						handler([]byte(input))
+						if err := handler([]byte(input)); err != nil {
+							c.rejectInput(ctx, msg.Type, input, err)
+							continue
+						}
 						time.Sleep(150 * time.Millisecond)
 					}
-					handler([]byte("\r"))
+					if err := handler([]byte("\r")); err != nil {
+						c.rejectInput(ctx, msg.Type, input, err)
+					}
 				}
 			}
 		case "type_line":
@@ -222,15 +262,24 @@ func (c *Client) ReadPump(ctx context.Context) {
 					input = sanitizeTerminalClientInput(input)
 					if len(input) > 0 {
 						runes := []rune(input)
+						var typeErr error
 						for i, r := range runes {
-							handler([]byte(string(r)))
+							if typeErr = handler([]byte(string(r))); typeErr != nil {
+								break
+							}
 							if i < len(runes)-1 {
 								time.Sleep(1 * time.Millisecond)
 							}
 						}
+						if typeErr != nil {
+							c.rejectInput(ctx, msg.Type, input, typeErr)
+							continue
+						}
 						time.Sleep(50 * time.Millisecond)
 					}
-					handler([]byte("\r"))
+					if err := handler([]byte("\r")); err != nil {
+						c.rejectInput(ctx, msg.Type, input, err)
+					}
 				}
 			}
 		case "codex_command":

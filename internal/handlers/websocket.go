@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 
@@ -10,6 +11,7 @@ import (
 
 	"openpoet/internal/application"
 	"openpoet/internal/notifications"
+	"openpoet/internal/session"
 	"openpoet/internal/websocket"
 )
 
@@ -31,7 +33,9 @@ func NewWebSocketHandler(hub *websocket.Hub, api *API, webpush *notifications.We
 func (h *WebSocketHandler) HandleSessionWS(w http.ResponseWriter, r *http.Request) {
 	sessionID := chi.URLParam(r, "id")
 
-	if !h.api.sessionMgr.IsSessionRunning(sessionID) {
+	// A forced switch leaves the session without a runner for a moment; a view
+	// that reconnects then must not give up on it.
+	if !h.api.sessionMgr.IsSessionRunning(sessionID) && !h.api.sessionMgr.IsSessionSwitching(sessionID) {
 		respondError(w, http.StatusConflict, "Session is not running")
 		return
 	}
@@ -47,11 +51,18 @@ func (h *WebSocketHandler) HandleSessionWS(w http.ResponseWriter, r *http.Reques
 	client.Subscribe("hooks:" + sessionID)
 
 	// Set up input handler to forward to session
-	client.SetInputHandler(func(data []byte) {
-		if err := h.api.sessionMgr.WriteToSession(sessionID, data); err != nil {
-			log.Printf("Failed to write to session: %v", err)
+	client.SetInputHandler(func(data []byte) error {
+		err := h.api.sessionMgr.WriteToSession(sessionID, data)
+		if errors.Is(err, session.ErrSessionSwitching) {
+			return &websocket.InputError{Code: "session_switching", Message: "The session is switching harnesses. Your text was not sent."}
 		}
+		if err != nil {
+			log.Printf("Failed to write to session: %v", err)
+			return &websocket.InputError{Code: "input_failed", Message: "The session did not receive your text."}
+		}
+		return nil
 	})
+	h.api.sessionMgr.SendSwitchingState(sessionID, client.ID)
 
 	client.SetCodexCommandHandler(func(ctx context.Context, data json.RawMessage) (interface{}, error) {
 		return h.api.sessionMgr.HandleCodexCommand(ctx, sessionID, data)

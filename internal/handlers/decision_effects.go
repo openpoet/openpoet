@@ -172,7 +172,7 @@ func (e *decisionEffects) deliverWithNote(ctx context.Context, change applicatio
 	if e.sessions == nil {
 		return
 	}
-	err := e.sessions.SendInput(ctx, application.SendSessionInputCommand{
+	err := e.typeIntoSession(ctx, application.SendSessionInputCommand{
 		SessionID: card.Owner.ID, Text: decisionSessionMessageWith(change, note),
 		Authorization: application.ActionAuthorization{
 			Actor: application.Actor{Type: "system", ID: "decision-queue"}, Reason: "decision card " + card.Ref + " " + change.Event,
@@ -181,6 +181,28 @@ func (e *decisionEffects) deliverWithNote(ctx context.Context, change applicatio
 	})
 	if err != nil {
 		log.Printf("[decisions] %s: the answer did not reach session %s (it can read it with get_decision): %v", card.Ref, card.Owner.ID, err)
+	}
+}
+
+// decisionSwitchRetry and decisionSwitchWait pace the delivery to a session
+// that is switching harnesses.
+var (
+	decisionSwitchRetry = 5 * time.Second
+	decisionSwitchWait  = 3 * time.Minute
+)
+
+// typeIntoSession types a line into the session that owns a card. A session
+// that is switching harnesses refuses input until the new agent is up; nobody
+// is there to resend the person's answer, so it waits for the switch to end.
+func (e *decisionEffects) typeIntoSession(ctx context.Context, command application.SendSessionInputCommand) error {
+	deadline := time.Now().Add(decisionSwitchWait)
+	for {
+		err := e.sessions.SendInput(ctx, command)
+		if application.ErrorCode(err) != "session_switching" || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(decisionSwitchRetry)
+		ctx = context.WithoutCancel(ctx) // the switch may outlast the delivery's own wait
 	}
 }
 
@@ -204,7 +226,7 @@ func (e *decisionEffects) deliverContextRequest(ctx context.Context, change appl
 			Answer: sessionprompt.Answer{Text: decisionPromptContextText(card)}, Authorization: change.Authorization, FromDecisionCard: true,
 		})
 	case e.sessions != nil:
-		err = e.sessions.SendInput(ctx, application.SendSessionInputCommand{
+		err = e.typeIntoSession(ctx, application.SendSessionInputCommand{
 			SessionID: card.Owner.ID, Text: decisionContextRequestMessage(card),
 			Authorization: application.ActionAuthorization{
 				Actor: application.Actor{Type: "system", ID: "decision-queue"}, Reason: "decision card " + card.Ref + " context request",
@@ -247,7 +269,7 @@ func (e *decisionEffects) deliverDeclined(ctx context.Context, change applicatio
 	if e.sessions == nil {
 		return
 	}
-	err := e.sessions.SendInput(ctx, application.SendSessionInputCommand{
+	err := e.typeIntoSession(ctx, application.SendSessionInputCommand{
 		SessionID: card.Owner.ID, Text: decisionDeclinedMessage(card),
 		Authorization: application.ActionAuthorization{
 			Actor: application.Actor{Type: "system", ID: "decision-queue"}, Reason: "decision card " + card.Ref + " declined",
