@@ -97,6 +97,12 @@ class ArtifactViewer {
         this._questions = [];       // questions the shown version declares (from the server, never from the frame)
         this._pending = new Map();  // question id -> {options, text, comment}: chosen but not confirmed yet
         this._activeQuestion = '';
+        this._editing = '';         // question being typed: it stays staged until the user leaves its field
+        this._writing = null;       // answers being saved or withdrawn right now (question id -> staged answer)
+        this._questionReads = 0;    // reads of a version's questions started so far
+        this._reads = 0;            // reads of the annotations started so far
+        this._readShown = 0;        // the read shown: one started before it is out of date
+        this._drawnQuestions = '';  // artifact, version and questions the cards in the panel were built for
         this._intentWindow = { at: 0, count: 0 }; // rate limit for proposals coming from the frame
 
         this._pendingLink = null;   // a link clicked in the frame, shown until the user opens or dismisses it
@@ -171,6 +177,7 @@ class ArtifactViewer {
         try {
             const artifact = await this._fetchArtifact(artifactId);
             if (token !== this._openToken) return;
+            this._endTyping();
             this._artifact = artifact;
             this.nameEl.textContent = artifact.title || 'Artifact';
             this._renderVersions();
@@ -192,6 +199,7 @@ class ArtifactViewer {
 
     close(options = {}) {
         if (!this.overlay) return;
+        this._endTyping();
         this._openToken++;
         this.overlay.classList.add('hidden');
         this.overlay.classList.remove('is-fullscreen');
@@ -262,6 +270,7 @@ class ArtifactViewer {
 
     _showVersion(version) {
         if (!this._artifact || !this.frame) return;
+        this._endTyping();
         const known = (this._artifact.versions || []).some(v => v.version === version);
         if (!known) version = this._artifact.current_version;
         this._version = version;
@@ -291,7 +300,9 @@ class ArtifactViewer {
             // it has not by now, the artifact's markup swallowed it.
             clearTimeout(this._bridgeTimer);
             this._bridgeTimer = setTimeout(() => {
-                this._bridgeMissing = !this._bridgeReady;
+                const missing = !this._bridgeReady;
+                if (missing === this._bridgeMissing) return;
+                this._bridgeMissing = missing;
                 this._renderPanel();
             }, 1500);
         };
@@ -548,6 +559,7 @@ class ArtifactViewer {
 
     _resetAnnotations() {
         this._annotations = [];
+        this._readShown = this._reads; // the reads under way were for what was shown
         this._tab = 'open';
         this._bridgeReady = false;
         this._bridgeMissing = false;
@@ -592,15 +604,20 @@ class ArtifactViewer {
     async _loadAnnotations() {
         if (!this._artifact) return;
         const artifactId = this._artifact.id;
+        const read = ++this._reads;
         try {
             const annotations = await this._api('GET', this._annotationsPath());
             if (!this._artifact || this._artifact.id !== artifactId) return;
-            this._annotations = Array.isArray(annotations) ? annotations : [];
+            if (read <= this._readShown) return;
+            if (!Array.isArray(annotations)) throw new Error('unexpected response');
+            this._annotations = annotations;
+            this._readShown = read;
         } catch (e) {
             console.error('ArtifactViewer: failed to load annotations', e);
             return;
         }
         this._dropRedundantPending();
+        this._savePending();
         this._renderPanel();
         this._pushToFrame();
     }
@@ -784,7 +801,9 @@ class ArtifactViewer {
                 version: this._version, anchor: this._pendingAnchor, body,
             });
             this._cancelComposer();
-            this._tab = 'open';
+            // Not if the user went on to write an answer: it would hide the field.
+            // And at once: an answer may be started while the notes are read.
+            if (!this.answersEl?.contains(document.activeElement)) this._setTab('open');
             await this._loadAnnotations();
         } catch (e) {
             console.error('ArtifactViewer: failed to save annotation', e);
@@ -1112,6 +1131,7 @@ class ArtifactViewer {
         if (!this._artifact || !this._version) return;
         const artifactId = this._artifact.id;
         const version = this._version;
+        const read = ++this._questionReads;
         let questions = [];
         try {
             const view = await this._api('GET', `/api/artifacts/${encodeURIComponent(artifactId)}/questions?v=${version}`);
@@ -1120,6 +1140,7 @@ class ArtifactViewer {
             console.error('ArtifactViewer: failed to load questions', e);
         }
         if (!this._artifact || this._artifact.id !== artifactId || this._version !== version) return;
+        if (read !== this._questionReads) return; // the version was left and shown again
         this._questions = questions;
         this._restorePending();
         this._renderPanel();
@@ -1165,9 +1186,12 @@ class ArtifactViewer {
     }
 
     // A staged answer equal to the saved one (or empty with nothing saved) is
-    // not a change.
+    // not a change. It stays while it is being typed: more text may follow, and
+    // the saved one may change. So it does while it is being written: the
+    // saved one is about to be another.
     _dropRedundantPending() {
         for (const [questionId, pending] of [...this._pending]) {
+            if (questionId === this._editing || this._writing?.has(questionId)) continue;
             const question = this._question(questionId);
             if (!question) { this._pending.delete(questionId); continue; }
             const saved = this._savedAnswer(questionId);
@@ -1180,6 +1204,14 @@ class ArtifactViewer {
         }
     }
 
+    // The answer being typed is compared with the saved one like the others.
+    _endTyping() {
+        this._editing = '';
+        this._dropRedundantPending();
+        this._savePending();
+        this._pushAnswersToFrame();
+    }
+
     // Staged answers survive closing the viewer or reloading the page (they are
     // kept in this page's session storage, per artifact version).
     _pendingKey() {
@@ -1188,7 +1220,9 @@ class ArtifactViewer {
 
     _savePending() {
         const key = this._pendingKey();
-        if (!key) return;
+        // Until the questions of this version are loaded, its staged answers are
+        // still only in the storage.
+        if (!key || this._questions.length === 0) return;
         try {
             if (this._pending.size === 0) sessionStorage.removeItem(key);
             else sessionStorage.setItem(key, JSON.stringify([...this._pending]));
@@ -1243,12 +1277,14 @@ class ArtifactViewer {
             options = [data.option];
         }
         this._activeQuestion = question.id;
-        // Only this question's card is brought up to date: rebuilding the
-        // panel would take the cursor out of a comment being typed.
+        // Only this question's card is brought up to date.
         this._stage(question.id, { options }, { rerender: false });
         this._syncQuestionCard(question.id);
     }
 
+    // Brings a card up to date in place. Its controls are never replaced: the
+    // user may be typing in one, and a new field has no cursor, closes a phone's
+    // keyboard and breaks an accent being composed.
     _syncQuestionCard(questionId) {
         const question = this._question(questionId);
         const card = [...(this.answersEl?.children || [])].find(node => node.dataset?.questionId === questionId);
@@ -1257,6 +1293,12 @@ class ArtifactViewer {
         for (const input of card.querySelectorAll('.artifact-question-options input')) {
             input.checked = state.options.includes(input.value);
         }
+        // What is typed is staged at every keystroke, so a field differs from
+        // the state only when the answer changed elsewhere (another tab, a
+        // discard).
+        const field = card.querySelector('textarea');
+        const body = question.type === 'text' ? state.text : state.comment;
+        if (field && field.value !== body) field.value = body;
         this._decorateQuestionCard(card, state);
     }
 
@@ -1287,6 +1329,7 @@ class ArtifactViewer {
         }
         if (this.confirmBtn) {
             this.confirmBtn.classList.toggle('hidden', pending === 0);
+            this.confirmBtn.disabled = !!this._writing;
             this.confirmBtn.textContent = `Confirm ${pending} answer${pending === 1 ? '' : 's'}`;
         }
         if (this.countAnswersEl) {
@@ -1321,13 +1364,24 @@ class ArtifactViewer {
         const discard = card.querySelector('[data-action="discard"]');
         if (discard) discard.hidden = state.kind !== 'pending';
         const withdraw = card.querySelector('[data-action="withdraw"]');
-        if (withdraw) withdraw.hidden = state.kind !== 'saved';
+        if (withdraw) {
+            withdraw.hidden = state.kind !== 'saved';
+            withdraw.disabled = !!this._writing;
+        }
     }
 
     // The questions of this version as native controls of this page. Prompts
-    // and labels were written by the agent: they are set as text.
+    // and labels were written by the agent: they are set as text. The cards are
+    // built once for the questions of a version and then only brought up to date.
     _renderAnswers() {
         if (!this.answersEl) return;
+        const wanted = JSON.stringify([this._artifact?.id, this._version, this._questions]);
+        if (wanted === this._drawnQuestions) {
+            for (const question of this._questions) this._syncQuestionCard(question.id);
+            return;
+        }
+        this._drawnQuestions = wanted;
+        this._editing = '';
         this.answersEl.innerHTML = '';
         const el = (tag, className, text) => {
             const node = document.createElement(tag);
@@ -1380,7 +1434,15 @@ class ArtifactViewer {
                 // Typing must not rebuild the panel under the cursor.
                 input.addEventListener('input', () => {
                     this._activeQuestion = question.id;
+                    this._editing = question.id;
                     this._stage(question.id, isText ? { text: input.value } : { comment: input.value }, { rerender: false });
+                });
+                input.addEventListener('blur', () => {
+                    // Another window took the focus: the cursor is still here.
+                    if (document.activeElement === input || this._editing !== question.id) return;
+                    this._endTyping();
+                    this._syncQuestionCard(question.id);
+                    this._renderPendingChrome();
                 });
                 card.appendChild(input);
             }
@@ -1392,6 +1454,7 @@ class ArtifactViewer {
             discard.addEventListener('click', () => {
                 this._pending.delete(question.id);
                 this._savePending();
+                if (this._editing === question.id) this._editing = '';
                 this._renderPanel();
                 this._pushAnswersToFrame();
             });
@@ -1408,10 +1471,63 @@ class ArtifactViewer {
         });
     }
 
+    // Saves or withdraws answers. One write at a time: the buttons are disabled
+    // meanwhile, the fields are not. sent has the questions written, each with
+    // what was staged for it: only that is forgotten after. Every change stages a
+    // new object, so another one was typed while the request ran and is still to
+    // confirm. Returns the error, or null; the caller redraws the panel.
+    async _writeAnswers(method, suffix, sent, body) {
+        const artifactId = this._artifact.id;
+        const key = this._pendingKey();
+        let error = null;
+        this._writing = sent;
+        this._renderPendingChrome();
+        try {
+            const saved = await this._api(method, `/api/artifacts/${encodeURIComponent(artifactId)}/answers${suffix}`, body);
+            if (method === 'PUT' && !Array.isArray(saved)) throw new Error('unexpected response');
+            if (this._artifact?.id === artifactId) this._showWritten(sent, method === 'PUT' ? saved : []);
+            for (const [questionId, pending] of sent) {
+                if (this._pending.get(questionId) === pending) this._pending.delete(questionId);
+            }
+            this._forgetStored(key, sent);
+        } catch (e) {
+            error = e;
+        }
+        this._writing = null;
+        if (!error) this._dropRedundantPending();
+        this._savePending();
+        this._pushAnswersToFrame();
+        return error;
+    }
+
+    // Puts the answers the server stored in the place of the ones they replace.
+    // A read under way may be from before that.
+    _showWritten(written, saved) {
+        const stored = new Map(saved.map(a => [a.id, a]));
+        const kept = this._annotations.filter(a => stored.has(a.id) || !(this._isAnswer(a) && a.status !== 'resolved' && written.has(a.question_id)));
+        const added = saved.filter(a => !kept.some(k => k.id === a.id));
+        this._annotations = [...kept.map(a => stored.get(a.id) || a), ...added];
+        this._readShown = this._reads;
+    }
+
+    // Takes what was saved out of the drafts stored for the version it was
+    // written for, which may not be the one shown by now: it would come back
+    // there and replace a newer answer.
+    _forgetStored(key, sent) {
+        try {
+            const kept = JSON.parse(sessionStorage.getItem(key) || '[]')
+                .filter(([questionId, draft]) => JSON.stringify(draft) !== JSON.stringify(sent.get(questionId)));
+            if (kept.length === 0) sessionStorage.removeItem(key);
+            else sessionStorage.setItem(key, JSON.stringify(kept));
+        } catch { /* storage unavailable: nothing was kept there */ }
+    }
+
     // Saves every staged answer. This click, in this page, is what makes an
     // answer the user's: nothing the frame says is stored before it.
     async _confirmAnswers() {
-        if (!this._artifact || this._pending.size === 0) return;
+        // Confirming ends the typing, also where a button takes no focus (Safari).
+        this._endTyping();
+        if (!this._artifact || this._pending.size === 0) return this._renderPanel();
         const answers = [];
         for (const [questionId, pending] of this._pending) {
             const question = this._question(questionId);
@@ -1425,20 +1541,13 @@ class ArtifactViewer {
             }
         }
         if (answers.length === 0) return;
-        this.confirmBtn.disabled = true;
-        try {
-            await this._api('PUT', `/api/artifacts/${encodeURIComponent(this._artifact.id)}/answers`, { version: this._version, answers });
-            this._pending = new Map();
-            this._savePending();
-            this._notice = { text: `${answers.length} answer${answers.length === 1 ? '' : 's'} saved. Use Send to agent to tell the session.`, error: false };
-            await this._loadAnnotations();
-        } catch (e) {
-            console.error('ArtifactViewer: failed to save answers', e);
-            this._notice = { text: `The answers could not be saved: ${e.message}`, error: true };
-            this._renderPanel();
-        } finally {
-            this.confirmBtn.disabled = false;
-        }
+        const error = await this._writeAnswers('PUT', '', new Map(this._pending), { version: this._version, answers });
+        if (error) console.error('ArtifactViewer: failed to save answers', error);
+        this._notice = error
+            ? { text: `The answers could not be saved: ${error.message}`, error: true }
+            : { text: `${answers.length} answer${answers.length === 1 ? '' : 's'} saved. Use Send to agent to tell the session.`, error: false };
+        this._renderPanel();
+        this._loadAnnotations();
     }
 
     _answerProblem(question, problem) {
@@ -1450,16 +1559,13 @@ class ArtifactViewer {
 
     async _withdrawAnswer(questionId) {
         if (!this._artifact) return;
-        try {
-            await this._api('DELETE', `/api/artifacts/${encodeURIComponent(this._artifact.id)}/answers/${encodeURIComponent(questionId)}`);
-            this._pending.delete(questionId);
-            this._savePending();
-            await this._loadAnnotations();
-        } catch (e) {
-            console.error('ArtifactViewer: failed to withdraw answer', e);
-            this._notice = { text: `The answer could not be withdrawn: ${e.message}`, error: true };
-            this._renderPanel();
+        const error = await this._writeAnswers('DELETE', `/${encodeURIComponent(questionId)}`, new Map([[questionId, null]]));
+        if (error) {
+            console.error('ArtifactViewer: failed to withdraw answer', error);
+            this._notice = { text: `The answer could not be withdrawn: ${error.message}`, error: true };
         }
+        this._renderPanel();
+        this._loadAnnotations();
     }
 }
 
