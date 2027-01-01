@@ -5,6 +5,7 @@ import (
 	"log"
 	"openpoet/internal/database"
 	"openpoet/internal/websocket"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -68,14 +69,11 @@ func (s *Service) Send(ctx context.Context, sessionID, notifType, title, body, l
 
 	// Send push notification
 	if s.webpush != nil {
-		id := notification.ID // the handlers below share the notification
+		// Read before the goroutine: the handlers below share the notification.
+		id, data := notification.ID, pushData(notification)
 		go func() {
 			log.Printf("[NotifService] Launching push for: %q", title)
-			if err := s.webpush.SendToAll(context.Background(), title, body, map[string]string{
-				"session_id": sessionID,
-				"type":       notifType,
-				"link":       link,
-			}, func(ctx context.Context) bool { return s.pushWanted(ctx, id) }); err != nil {
+			if err := s.webpush.SendToAll(context.Background(), title, body, data, func(ctx context.Context) bool { return s.pushWanted(ctx, id) }); err != nil {
 				log.Printf("[NotifService] Push failed: %v", err)
 			}
 		}()
@@ -99,6 +97,18 @@ func (s *Service) Send(ctx context.Context, sessionID, notifType, title, body, l
 	s.BroadcastUnreadCount(ctx)
 
 	return nil
+}
+
+// pushData is what the service worker gets with a notification. It tags the
+// notification with the session or, without one, with the notification's own
+// id, so that a push delivered twice replaces itself.
+func pushData(n *database.Notification) map[string]string {
+	return map[string]string{
+		"notification_id": strconv.FormatInt(n.ID, 10),
+		"session_id":      n.SessionID,
+		"type":            n.Type,
+		"link":            n.Link,
+	}
 }
 
 // SendCancel sends a cancel push to dismiss notifications for a session

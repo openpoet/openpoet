@@ -24,6 +24,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const GROUPS = {
   unit: [
     'tests/app-link-routes-unit.js',
+    'tests/service-worker-push-unit.js',
     'tests/structured-view-codex-transcript-unit.js',
     'tests/structured-view-session-status-unit.js',
     'tests/url-state-unit.js',

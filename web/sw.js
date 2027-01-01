@@ -142,14 +142,25 @@ self.addEventListener('push', (event) => {
         return;
     }
 
+    // One notification per session, and a new one alerts again. Without a
+    // session, each has its own tag: a push delivered twice (the server retries
+    // when it gets no answer) replaces itself in silence.
+    const { session_id: sessionId, notification_id: notificationId } = data.data || {};
+    let tag;
+    if (sessionId) {
+        tag = `session-${sessionId}`;
+    } else if (notificationId) {
+        tag = `notification-${notificationId}`;
+    }
+
     const options = {
         body: data.body,
         icon: '/static/icon-192.png',
         badge: '/static/badge-96.png',
         vibrate: [100, 50, 100],
         data: data.data || {},
-        tag: (data.data && data.data.session_id) ? `session-${data.data.session_id}` : undefined,
-        renotify: !!(data.data && data.data.session_id)
+        tag,
+        renotify: !!sessionId
     };
 
     event.waitUntil(
