@@ -83,6 +83,12 @@ async function openCase(browser, { hold = true, context = {} } = {}) {
   const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, ...context });
   const page = await ctx.newPage();
   page.setDefaultTimeout(20000);
+  // A case that fails leaves requests it was holding. What its handlers do after
+  // that must not end the run; a request really left unanswered fails its case.
+  const route = page.route.bind(page);
+  page.route = (url, handler, options) => route(url, async request => {
+    try { await handler(request); } catch { /* the page, or the route, is gone */ }
+  }, options);
   const pageErrors = [];
   page.on('pageerror', err => pageErrors.push(err.message));
   await page.addInitScript(instrument, hold);
