@@ -1372,7 +1372,7 @@ class OpenPoet {
     _renderProjectCard(project) {
         const tags = (project.tags || []);
         const tagChips = tags.map(t =>
-            `<span class="tag-chip" style="background:${t.color}22;color:${t.color}">${this.escapeHtml(t.name)}</span>`
+            `<span class="tag-chip" style="background:${SafeHTML.color(t.color)}22;color:${SafeHTML.color(t.color)}">${this.escapeHtml(t.name)}</span>`
         ).join('');
 
         return `
@@ -1599,8 +1599,8 @@ class OpenPoet {
                   onclick="app.filterByTag(null)">All</span>
             ${tags.map(t => `
                 <span class="tag-filter-chip ${active === t.name ? 'active' : ''}"
-                      style="${active === t.name ? `background:${t.color}33;color:${t.color};border-color:${t.color}` : ''}"
-                      onclick="app.filterByTag('${this.escapeHtml(t.name)}')">${this.escapeHtml(t.name)}</span>
+                      style="${active === t.name ? `background:${SafeHTML.color(t.color)}33;color:${SafeHTML.color(t.color)};border-color:${SafeHTML.color(t.color)}` : ''}"
+                      onclick="app.filterByTag('${this._escapeAttr(t.name)}')">${this.escapeHtml(t.name)}</span>
             `).join('')}
         `;
     }
@@ -1722,7 +1722,7 @@ class OpenPoet {
                           data-tag="">All</span>
                     ${allTags.map(t => `
                         <span class="tag-filter-chip ${activeTagName === t.name ? 'active' : ''}"
-                              style="${activeTagName === t.name ? `background:${t.color}33;color:${t.color};border-color:${t.color}` : ''}"
+                              style="${activeTagName === t.name ? `background:${SafeHTML.color(t.color)}33;color:${SafeHTML.color(t.color)};border-color:${SafeHTML.color(t.color)}` : ''}"
                               data-tag="${this.escapeHtml(t.name)}">${this.escapeHtml(t.name)}</span>
                     `).join('')}
                 `;
@@ -1761,7 +1761,7 @@ class OpenPoet {
                         ? `${project.ssh_user?.String || ''}@${project.ssh_host?.String || ''}:${project.path}`
                         : project.path;
                     const tagChips = (project.tags || []).map(t =>
-                        `<span class="tag-chip" style="background:${t.color}22;color:${t.color}">${this.escapeHtml(t.name)}</span>`
+                        `<span class="tag-chip" style="background:${SafeHTML.color(t.color)}22;color:${SafeHTML.color(t.color)}">${this.escapeHtml(t.name)}</span>`
                     ).join('');
                     return `
                         <div class="task-select-item" style="cursor: pointer;" onclick="(() => { document.getElementById('project-select-modal').classList.add('hidden'); app.startSession(${project.id}); })()">
@@ -2407,7 +2407,7 @@ class OpenPoet {
                     <div class="project-detail-field">
                         <span class="project-detail-label">Tags</span>
                         <span class="project-detail-value" style="display:flex;gap:4px;flex-wrap:wrap;">
-                            ${project.tags.map(t => `<span class="tag-chip" style="background:${t.color}22;color:${t.color}">${this.escapeHtml(t.name)}</span>`).join('')}
+                            ${project.tags.map(t => `<span class="tag-chip" style="background:${SafeHTML.color(t.color)}22;color:${SafeHTML.color(t.color)}">${this.escapeHtml(t.name)}</span>`).join('')}
                         </span>
                     </div>` : ''}
                 </div>
@@ -2653,10 +2653,7 @@ class OpenPoet {
         try {
             const meta = await this.api('GET', `/projects/${projectId}/memory-doc`);
             if (meta.exists && meta.content) {
-                let rendered = meta.content;
-                if (typeof marked !== 'undefined') {
-                    try { rendered = marked.parse(meta.content); } catch (e) { /* fallback to raw */ }
-                }
+                const rendered = window.SafeHTML?.markdown(meta.content) ?? this.escapeHtml(meta.content);
                 container.innerHTML = `<div class="meta-rendered">${rendered}</div>
                     <div class="meta-info">v${meta.version} &middot; Updated by ${this.escapeHtml(meta.last_updated_by || '?')}</div>`;
             } else {
@@ -2708,10 +2705,10 @@ class OpenPoet {
                     <div class="project-tools-grid">
                         ${tools.map(t => {
                             const shortDesc = t.description.length > 80 ? t.description.slice(0, 80) + '...' : t.description;
-                            return `<label class="tp-tool-item" title="${t.description.replace(/"/g, '&quot;')}">
-                                <input type="checkbox" data-tool="${t.name}" ${t.enabled ? 'checked' : ''} onchange="app._projectToolChanged(${projectId})">
-                                <span class="tp-tool-name">${t.name}</span>
-                                <span class="tp-tool-desc">${shortDesc}</span>
+                            return `<label class="tp-tool-item" title="${this.escapeHtml(t.description)}">
+                                <input type="checkbox" data-tool="${this.escapeHtml(t.name)}" ${t.enabled ? 'checked' : ''} onchange="app._projectToolChanged(${projectId})">
+                                <span class="tp-tool-name">${this.escapeHtml(t.name)}</span>
+                                <span class="tp-tool-desc">${this.escapeHtml(shortDesc)}</span>
                             </label>`;
                         }).join('')}
                     </div>
@@ -2871,8 +2868,8 @@ class OpenPoet {
                                 ? `<span style="font-size:9px;background:var(--color-primary);color:white;padding:0 4px;border-radius:3px;margin-left:4px;">override</span>`
                                 : '';
                             const deleteBtn = matchesGlobal
-                                ? `<button class="btn btn-sm btn-secondary" onclick="app.resetProjectSkill(${projectId}, ${ps.id}, '${this.escapeHtml(ps.name)}')" title="Reset to global version">Reset</button>`
-                                : `<button class="btn btn-sm btn-danger" onclick="app.deleteProjectSkill(${projectId}, ${ps.id}, '${this.escapeHtml(ps.name)}')" title="Delete">Del</button>`;
+                                ? `<button class="btn btn-sm btn-secondary" onclick="app.resetProjectSkill(${projectId}, ${ps.id}, '${this._escapeAttr(ps.name)}')" title="Reset to global version">Reset</button>`
+                                : `<button class="btn btn-sm btn-danger" onclick="app.deleteProjectSkill(${projectId}, ${ps.id}, '${this._escapeAttr(ps.name)}')" title="Delete">Del</button>`;
                             return `
                             <div class="tp-tool-item" style="justify-content: space-between;">
                                 <div style="display:flex;align-items:center;gap:6px;flex:1;min-width:0;">
@@ -3120,7 +3117,7 @@ class OpenPoet {
                             </div>
                             <div style="display:flex;gap:4px;flex-shrink:0;">
                                 <button class="btn btn-sm btn-secondary" onclick="app.showProjectCustomToolModal(${projectId}, ${t.id})" title="Edit">Edit</button>
-                                <button class="btn btn-sm btn-danger" onclick="app.deleteProjectCustomTool(${projectId}, ${t.id}, '${this.escapeHtml(t.name)}')" title="Delete">Del</button>
+                                <button class="btn btn-sm btn-danger" onclick="app.deleteProjectCustomTool(${projectId}, ${t.id}, '${this._escapeAttr(t.name)}')" title="Delete">Del</button>
                             </div>
                         </div>
                     `).join('') : '<div class="meta-empty">No custom tools defined.</div>'}
@@ -3272,7 +3269,7 @@ class OpenPoet {
                             </div>
                             <div style="display:flex;gap:4px;flex-shrink:0;">
                                 <button class="btn btn-sm btn-secondary" onclick="app.showProjectMCPServerModal(${projectId}, ${m.id})" title="Edit">Edit</button>
-                                <button class="btn btn-sm btn-danger" onclick="app.deleteProjectMCPServer(${projectId}, ${m.id}, '${this.escapeHtml(m.name)}')" title="Delete">Del</button>
+                                <button class="btn btn-sm btn-danger" onclick="app.deleteProjectMCPServer(${projectId}, ${m.id}, '${this._escapeAttr(m.name)}')" title="Delete">Del</button>
                             </div>
                         </div>
                     `).join('') : '<div class="meta-empty">No project-specific MCP servers.</div>'}
@@ -4155,7 +4152,7 @@ class OpenPoet {
         return `
             <div class="session-card" onclick="app.openTerminal('${session.id}')">
                 <div class="session-card-header">
-                    <span class="badge badge-mode-${mode}" data-session-mode="${session.id}">${modeLabel}</span>
+                    <span class="badge badge-mode-${this.escapeHtml(mode)}" data-session-mode="${session.id}">${this.escapeHtml(modeLabel)}</span>
                     ${backendBadge}
                     ${pendingBadge}
                     <span class="session-card-name">${this.escapeHtml(displayName)}</span>
@@ -4363,7 +4360,7 @@ class OpenPoet {
             if (task && task.status === 'in_progress') {
                 showConfirmModal(
                     'Update Task Status',
-                    `The task "<strong>${task.title}</strong>" is currently in progress. Would you like to change its status to <strong>Awaiting Approval</strong>?`,
+                    `The task "<strong>${this.escapeHtml(task.title)}</strong>" is currently in progress. Would you like to change its status to <strong>Awaiting Approval</strong>?`,
                     async () => {
                         try {
                             await this.api('PATCH', `/projects/${task.project_id}/tasks/${task.id}/status`, { status: 'awaiting_approval' });
@@ -4442,10 +4439,10 @@ class OpenPoet {
 
             list.innerHTML = tools.map(t => {
                 const shortDesc = t.description.length > 70 ? t.description.slice(0, 70) + '...' : t.description;
-                return `<div class="session-tool-item ${t.enabled ? '' : 'disabled'}" title="${t.description.replace(/"/g, '&quot;')}">
+                return `<div class="session-tool-item ${t.enabled ? '' : 'disabled'}" title="${this.escapeHtml(t.description)}">
                     <span class="session-tool-status">${t.enabled ? '&#9679;' : '&#9675;'}</span>
-                    <span class="tp-tool-name">${t.name}</span>
-                    <span class="tp-tool-desc">${shortDesc}</span>
+                    <span class="tp-tool-name">${this.escapeHtml(t.name)}</span>
+                    <span class="tp-tool-desc">${this.escapeHtml(shortDesc)}</span>
                 </div>`;
             }).join('');
         } catch (e) {
@@ -6115,7 +6112,7 @@ class OpenPoet {
                             ${tags.map(t => `
                                 <label style="display:block;font-size:11px;padding:2px 4px;cursor:pointer;">
                                     <input type="checkbox" class="agent-tag-cb" value="${t.id}" ${filterTagIds.includes(t.id) ? 'checked' : ''}>
-                                    <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${t.color || '#666'};margin-right:4px;"></span>
+                                    <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${SafeHTML.color(t.color, '#666666')};margin-right:4px;"></span>
                                     ${this.escapeHtml(t.name)}
                                 </label>
                             `).join('')}
@@ -7346,12 +7343,12 @@ class OpenPoet {
             <form id="project-form">
                 <div class="form-group">
                     <label class="form-label">Name</label>
-                    <input type="text" class="form-input" name="name" value="${project?.name || ''}" required>
+                    <input type="text" class="form-input" name="name" value="${this.escapeHtml(project?.name || '')}" required>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Path</label>
                     <div style="display: flex; gap: 8px;">
-                        <input type="text" class="form-input" name="path" value="${project?.path || ''}" required style="flex: 1;">
+                        <input type="text" class="form-input" name="path" value="${this.escapeHtml(project?.path || '')}" required style="flex: 1;">
                         <button type="button" class="btn btn-secondary" onclick="app.browseDirectory()" title="Browse directories">Browse</button>
                     </div>
                 </div>
@@ -7383,10 +7380,10 @@ class OpenPoet {
                         ${(this._allTags || []).length === 0
                             ? '<span style="color:var(--color-text-muted);font-size:12px;">No tags yet. Create tags using the Manage Tags button on the Projects page.</span>'
                             : (this._allTags || []).map(t => `
-                                <label class="tag-select-option" style="--tag-color:${t.color}">
+                                <label class="tag-select-option" style="--tag-color:${SafeHTML.color(t.color)}">
                                     <input type="checkbox" name="project_tags" value="${t.id}"
                                            ${(project?.tags || []).some(pt => pt.id === t.id) ? 'checked' : ''}>
-                                    <span class="tag-chip" style="background:${t.color}22;color:${t.color}">${this.escapeHtml(t.name)}</span>
+                                    <span class="tag-chip" style="background:${SafeHTML.color(t.color)}22;color:${SafeHTML.color(t.color)}">${this.escapeHtml(t.name)}</span>
                                 </label>
                             `).join('')
                         }
@@ -7419,7 +7416,7 @@ class OpenPoet {
                             </div>
                         </div>
                     </div>
-                    <input type="hidden" name="tool_policy" id="project-tool-policy-value" value="${project?.tool_policy || ''}">
+                    <input type="hidden" name="tool_policy" id="project-tool-policy-value" value="${this.escapeHtml(project?.tool_policy || '')}">
                 </div>
                 <div class="form-group">
                     <label class="form-label">Task Verification Auto-Approval</label>
@@ -7447,7 +7444,7 @@ class OpenPoet {
                 <div id="ssh-fields" class="${project?.type !== 'remote' ? 'hidden' : ''}">
                     <div class="form-group">
                         <label class="form-label">SSH Host</label>
-                        <input type="text" class="form-input" name="ssh_host" value="${project?.ssh_host?.String || ''}">
+                        <input type="text" class="form-input" name="ssh_host" value="${this.escapeHtml(project?.ssh_host?.String || '')}">
                     </div>
                     <div class="form-group">
                         <label class="form-label">SSH Port</label>
@@ -7455,7 +7452,7 @@ class OpenPoet {
                     </div>
                     <div class="form-group">
                         <label class="form-label">SSH User</label>
-                        <input type="text" class="form-input" name="ssh_user" value="${project?.ssh_user?.String || ''}">
+                        <input type="text" class="form-input" name="ssh_user" value="${this.escapeHtml(project?.ssh_user?.String || '')}">
                     </div>
                     <div class="form-group">
                         <label class="form-label">Auth Type</label>
@@ -7513,10 +7510,10 @@ class OpenPoet {
                 checked = !denied.has(t.name);
             }
             const shortDesc = t.description.length > 60 ? t.description.slice(0, 60) + '...' : t.description;
-            return `<label class="tp-tool-item" title="${t.description.replace(/"/g, '&quot;')}">
-                <input type="checkbox" data-ctx="project" data-tool="${t.name}" ${checked ? 'checked' : ''}>
-                <span class="tp-tool-name">${t.name}</span>
-                <span class="tp-tool-desc">${shortDesc}</span>
+            return `<label class="tp-tool-item" title="${this.escapeHtml(t.description)}">
+                <input type="checkbox" data-ctx="project" data-tool="${this.escapeHtml(t.name)}" ${checked ? 'checked' : ''}>
+                <span class="tp-tool-name">${this.escapeHtml(t.name)}</span>
+                <span class="tp-tool-desc">${this.escapeHtml(shortDesc)}</span>
             </label>`;
         }).join('');
 
@@ -7863,7 +7860,7 @@ class OpenPoet {
             }
             list.innerHTML = tags.map(t => `
                 <div class="manage-tag-row" data-tag-id="${t.id}">
-                    <span class="tag-chip" style="background:${t.color}22;color:${t.color}">${this.escapeHtml(t.name)}</span>
+                    <span class="tag-chip" style="background:${SafeHTML.color(t.color)}22;color:${SafeHTML.color(t.color)}">${this.escapeHtml(t.name)}</span>
                     ${t.coordination === 1 ? '<span class="tag-coord-badge" title="Coordination group: coordinator sessions act on the projects with this tag" style="font-size:11px;padding:1px 6px;border-radius:8px;border:1px solid var(--color-border);color:var(--color-text-muted);margin-left:6px;white-space:nowrap;">group</span>' : ''}
                     <div style="display:flex;gap:4px;margin-left:auto;">
                         <button class="btn btn-secondary btn-sm" onclick="app._editTag(${t.id})" title="Edit">
@@ -7954,7 +7951,7 @@ class OpenPoet {
                 <div style="font-size:12px;color:var(--color-text-muted);margin-top:4px;">Coordination groups define the scope of coordinator sessions: projects with this tag become members of the group.</div>
             </div>
             <div style="margin-top:12px;">
-                <span>Preview: </span><span class="tag-chip" id="edit-tag-preview" style="background:${tag.color}22;color:${tag.color}">${this.escapeHtml(tag.name)}</span>
+                <span>Preview: </span><span class="tag-chip" id="edit-tag-preview" style="background:${SafeHTML.color(tag.color)}22;color:${SafeHTML.color(tag.color)}">${this.escapeHtml(tag.name)}</span>
             </div>
         `;
 
@@ -8316,14 +8313,8 @@ class OpenPoet {
     }
 
     _escapeAttr(str) {
-        // The result is interpolated into a single-quoted JS string literal inside
-        // an inline onclick, so backslashes must be escaped first — otherwise a
-        // Windows path like "C:\Users\dev" arrives as "C:Usersdev" (and
-        // "C:\temp" gains a literal tab).
-        return String(str)
-            .replace(/\\/g, '\\\\')
-            .replace(/'/g, "\\'")
-            .replace(/"/g, '&quot;');
+        // For a value inside a single-quoted JS string of an inline handler.
+        return SafeHTML.jsString(str);
     }
 
     deleteProject(projectId) {
@@ -8561,7 +8552,7 @@ class OpenPoet {
         toast.className = `toast toast-${type}`;
         if (link) toast.style.cursor = 'pointer';
         toast.innerHTML = `
-            <span class="toast-message"><strong>${title}</strong> ${message}</span>
+            <span class="toast-message"><strong>${this.escapeHtml(title)}</strong> ${this.escapeHtml(message)}</span>
             <button class="toast-close" onclick="event.stopPropagation(); this.parentElement.remove()">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <line x1="18" y1="6" x2="6" y2="18"></line>
@@ -8688,9 +8679,9 @@ class OpenPoet {
         const mult = u.model_multiplier || '?';
         const reqs = u.premium_requests || 0;
         const shortModel = model.replace('claude-', '').replace('gpt-', '');
-        return `<span class="session-card-stat" title="Model: ${model} (${mult} premium)\nPremium requests: ${reqs}">
+        return `<span class="session-card-stat" title="Model: ${this.escapeHtml(model)} (${this.escapeHtml(mult)} premium)\nPremium requests: ${reqs}">
             <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
-            ${reqs} req${reqs !== 1 ? 's' : ''} · ${shortModel} (${mult})
+            ${reqs} req${reqs !== 1 ? 's' : ''} · ${this.escapeHtml(shortModel)} (${this.escapeHtml(mult)})
         </span>`;
     }
 
@@ -9216,19 +9207,19 @@ class OpenPoet {
             <form id="mcp-form">
                 <div class="form-group">
                     <label class="form-label">Name</label>
-                    <input type="text" class="form-input" name="name" value="${mcp?.name || ''}" required>
+                    <input type="text" class="form-input" name="name" value="${this.escapeHtml(mcp?.name || '')}" required>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Command</label>
-                    <input type="text" class="form-input" name="command" value="${mcp?.command || ''}" required>
+                    <input type="text" class="form-input" name="command" value="${this.escapeHtml(mcp?.command || '')}" required>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Arguments (JSON array)</label>
-                    <input type="text" class="form-input" name="args" value="${mcp?.args || '[]'}">
+                    <input type="text" class="form-input" name="args" value="${this.escapeHtml(mcp?.args || '[]')}">
                 </div>
                 <div class="form-group">
                     <label class="form-label">Environment (JSON object)</label>
-                    <input type="text" class="form-input" name="env" value="${mcp?.env || '{}'}">
+                    <input type="text" class="form-input" name="env" value="${this.escapeHtml(mcp?.env || '{}')}">
                 </div>
                 <details class="form-group" ${mcp?.command_windows ? 'open' : ''}>
                     <summary class="form-label" style="cursor: pointer;">Windows variant (optional)</summary>
@@ -9358,7 +9349,7 @@ class OpenPoet {
                             <div class="card-title">${this.escapeHtml(c.name)}</div>
                             <div style="margin-top:4px">${badges}</div>
                         </div>
-                        <span style="font-size:12px;padding:2px 8px;border-radius:4px;background:var(--color-surface-hover);color:var(--color-text-secondary)">${providerLabels[c.provider_type] || c.provider_type}</span>
+                        <span style="font-size:12px;padding:2px 8px;border-radius:4px;background:var(--color-surface-hover);color:var(--color-text-secondary)">${this.escapeHtml(providerLabels[c.provider_type] || c.provider_type)}</span>
                     </div>
                     <div class="card-body" style="font-size:13px;color:var(--color-text-secondary)">
                         ${c.model ? `<div><strong>Model:</strong> ${this.escapeHtml(c.model)}</div>` : ''}
@@ -9381,7 +9372,7 @@ class OpenPoet {
 
         // Assignments section
         const configOptions = configs.map(c =>
-            `<option value="${c.id}">${this.escapeHtml(c.name)} (${providerLabels[c.provider_type] || c.provider_type})</option>`
+            `<option value="${c.id}">${this.escapeHtml(c.name)} (${this.escapeHtml(providerLabels[c.provider_type] || c.provider_type)})</option>`
         ).join('');
 
         const slots = [
@@ -9457,7 +9448,7 @@ class OpenPoet {
                 <div class="form-group" id="ai-config-apikey-group">
                     <label class="form-label">API Key</label>
                     <input type="password" class="form-input" name="api_key"
-                        placeholder="${config?.api_key_preview || 'Enter API key...'}">
+                        placeholder="${this.escapeHtml(config?.api_key_preview || 'Enter API key...')}">
                     ${isEdit ? '<small style="color:var(--color-text-secondary)">Leave empty to keep existing key</small>' : ''}
                 </div>
                 <div class="form-group" id="ai-config-model-group">
@@ -9635,7 +9626,7 @@ class OpenPoet {
 			const link = document.getElementById('openai-oauth-link');
 			const result = document.getElementById('openai-oauth-result');
 			if (code && login.user_code) code.textContent = login.user_code;
-			if (link && login.verification_url) link.href = login.verification_url;
+			if (link && login.verification_url) link.href = SafeHTML.webURL(login.verification_url) || '#';
 			if (!result) return;
 			if (login.status === 'succeeded') {
 				clearInterval(this._openAIOAuthPoll);
@@ -10195,7 +10186,7 @@ class OpenPoet {
                             <div style="color: var(--text-secondary, #999);">Connected ${this.escapeHtml(new Date(c.created_at).toLocaleString())} · last contact: ${this.escapeHtml(contact)}</div>
                             ${problem}
                         </div>
-                        <button class="btn btn-danger-outline btn-xs" onclick="app.disconnectDeciQueue('${this.escapeHtml(c.id)}')" title="Disconnect this app">Disconnect</button>
+                        <button class="btn btn-danger-outline btn-xs" onclick="app.disconnectDeciQueue('${this._escapeAttr(c.id)}')" title="Disconnect this app">Disconnect</button>
                     </div>`;
             }).join('');
         } catch (e) {
@@ -10286,10 +10277,10 @@ class OpenPoet {
                         checked = !denied.has(t.name);
                     }
                     const shortDesc = t.description.length > 60 ? t.description.slice(0, 60) + '...' : t.description;
-                    return `<label class="tp-tool-item" title="${t.description.replace(/"/g, '&quot;')}">
-                        <input type="checkbox" data-ctx="${ctx.key}" data-tool="${t.name}" ${checked ? 'checked' : ''}>
-                        <span class="tp-tool-name">${t.name}</span>
-                        <span class="tp-tool-desc">${shortDesc}</span>
+                    return `<label class="tp-tool-item" title="${this.escapeHtml(t.description)}">
+                        <input type="checkbox" data-ctx="${ctx.key}" data-tool="${this.escapeHtml(t.name)}" ${checked ? 'checked' : ''}>
+                        <span class="tp-tool-name">${this.escapeHtml(t.name)}</span>
+                        <span class="tp-tool-desc">${this.escapeHtml(shortDesc)}</span>
                     </label>`;
                 }).join('');
 
@@ -12869,7 +12860,7 @@ class OpenPoet {
                 <div class="ai-proactive-body">${this.escapeHtml(data.body || '').replace(/\n/g, '<br>')}</div>
                 <div class="ai-proactive-actions">
                     ${(data.actions || []).map(a =>
-                        `<button class="btn btn-${a.style || 'primary'} btn-sm" data-action="${a.action}">${this.escapeHtml(a.label)}</button>`
+                        `<button class="btn btn-${this.escapeHtml(a.style || 'primary')} btn-sm" data-action="${this.escapeHtml(a.action)}">${this.escapeHtml(a.label)}</button>`
                     ).join('')}
                 </div>
             </div>
@@ -13034,15 +13025,15 @@ class OpenPoet {
         card.innerHTML = `
             <div class="ai-suggestion-header">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a7 7 0 0 1 7 7c0 2.5-1.5 4.5-3 6-1 1-1.5 2.5-1.5 4h-5c0-1.5-.5-3-1.5-4-1.5-1.5-3-3.5-3-6a7 7 0 0 1 7-7z"/><path d="M9 21h6"/><path d="M10 24h4"/></svg>
-                <span class="ai-suggestion-type">${typeLabel}</span>
-                <button class="ai-suggestion-close" onclick="app._handleProactiveAction('dismiss', ${JSON.stringify({suggestion_id: sugId, conversation_id: data.conversation_id}).replace(/"/g, '&quot;')})">&times;</button>
+                <span class="ai-suggestion-type">${this.escapeHtml(typeLabel)}</span>
+                <button class="ai-suggestion-close" onclick="app._handleProactiveAction('dismiss', ${this.escapeHtml(JSON.stringify({suggestion_id: sugId, conversation_id: data.conversation_id}))})">&times;</button>
             </div>
             <div class="ai-suggestion-body">
                 <div class="ai-suggestion-title">${this.escapeHtml(data.title)}</div>
             </div>
             <div class="ai-suggestion-actions">
                 ${(data.actions || []).map(a =>
-                    `<button class="btn btn-${a.style || 'primary'} btn-sm" onclick="app._handleProactiveAction('${a.action}', ${JSON.stringify({suggestion_id: sugId, conversation_id: data.conversation_id}).replace(/"/g, '&quot;')})">${this.escapeHtml(a.label)}</button>`
+                    `<button class="btn btn-${this.escapeHtml(a.style || 'primary')} btn-sm" onclick="app._handleProactiveAction('${this._escapeAttr(a.action)}', ${this.escapeHtml(JSON.stringify({suggestion_id: sugId, conversation_id: data.conversation_id}))})">${this.escapeHtml(a.label)}</button>`
                 ).join('')}
             </div>
         `;

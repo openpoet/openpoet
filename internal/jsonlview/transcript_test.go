@@ -22,6 +22,10 @@ func TestTranscriptAppendMatchesWholeParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	whole, err := (*Transcript)(nil).Append(data, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for split := 0; split <= len(data); split++ {
 		first, err := (*Transcript)(nil).Append(data[:split], false)
 		if err != nil {
@@ -39,6 +43,9 @@ func TestTranscriptAppendMatchesWholeParse(t *testing.T) {
 		}
 		if !reflect.DeepEqual(second.Events(), want) {
 			t.Fatalf("split %d: incremental events differ from a whole parse", split)
+		}
+		if !bytes.Equal(second.Tail(), data[max(0, len(data)-transcriptTailBytes):]) || second.MemorySize() != whole.MemorySize() {
+			t.Fatalf("split %d: tail of %d bytes, size %d, want size %d", split, len(second.Tail()), second.MemorySize(), whole.MemorySize())
 		}
 	}
 }

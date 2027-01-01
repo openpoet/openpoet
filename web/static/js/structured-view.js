@@ -1602,19 +1602,17 @@ class StructuredViewManager {
         }
     }
 
+    _setMarkdown(el, text) {
+        const html = window.SafeHTML?.markdown(text) ?? null;
+        if (html === null) el.textContent = text;
+        else el.innerHTML = html;
+    }
+
     _renderTextBlock(block) {
         if (!block.text) return null;
         const div = document.createElement('div');
         div.className = 'sv-text markdown-body';
-        if (typeof marked !== 'undefined') {
-            try {
-                div.innerHTML = marked.parse(block.text);
-            } catch (e) {
-                div.textContent = block.text;
-            }
-        } else {
-            div.textContent = block.text;
-        }
+        this._setMarkdown(div, block.text);
         return div;
     }
 
@@ -1823,16 +1821,7 @@ class StructuredViewManager {
                 </div>
             `;
 
-            const textEl = div.querySelector('.sv-result-text');
-            if (typeof marked !== 'undefined') {
-                try {
-                    textEl.innerHTML = marked.parse(extractedText);
-                } catch (e) {
-                    textEl.textContent = extractedText;
-                }
-            } else {
-                textEl.textContent = extractedText;
-            }
+            this._setMarkdown(div.querySelector('.sv-result-text'), extractedText);
         } else {
             const displayContent = this._formatJsonContent(content);
             const preview = this._plainTextPreview(content, 90);

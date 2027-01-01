@@ -3,8 +3,11 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -55,33 +58,13 @@ func TestEndedRemoteTranscriptIsServedFromCache(t *testing.T) {
 	if source.endedKey == "" {
 		t.Fatal("ended remote session has no cache key")
 	}
-	cached := []*jsonlview.SessionEvent{{Type: "user", UUID: "u1"}}
-	h.cacheEndedTranscript(source.endedKey, cached)
+	cached, _ := (*jsonlview.Transcript)(nil).Append([]byte(remoteTranscriptLine("u1", "hi")), true)
+	h.cacheRemoteTranscript(source.endedKey, "", cached)
 
 	// The project has no reachable host: only the cache can answer.
 	events, reason, err := h.ReadSessionTranscript(ctx, sess.ID)
 	if err != nil || reason != "" || len(events) != 1 || events[0].UUID != "u1" {
 		t.Fatalf("cached read events=%v reason=%q err=%v", events, reason, err)
-	}
-}
-
-func TestEndedTranscriptCacheIsBounded(t *testing.T) {
-	h := NewStructuredViewHandler(nil, nil, nil)
-	for i := 0; i <= maxEndedTranscripts; i++ {
-		h.cacheEndedTranscript(string(rune('a'+i)), []*jsonlview.SessionEvent{})
-	}
-	if len(h.endedTranscripts) != maxEndedTranscripts {
-		t.Fatalf("cache holds %d transcripts", len(h.endedTranscripts))
-	}
-	if _, ok := h.cachedEndedTranscript("a"); ok {
-		t.Fatal("oldest transcript was not evicted")
-	}
-	if _, ok := h.cachedEndedTranscript(string(rune('a' + maxEndedTranscripts))); !ok {
-		t.Fatal("newest transcript missing")
-	}
-	h.cacheEndedTranscript("", []*jsonlview.SessionEvent{})
-	if _, ok := h.cachedEndedTranscript(""); ok {
-		t.Fatal("a session without an ended key was cached")
 	}
 }
 
@@ -100,9 +83,11 @@ func remoteTranscriptLine(uuid, text string) string {
 	return `{"type":"user","uuid":"` + uuid + `","timestamp":"2026-07-05T12:00:00Z","sessionId":"s1","message":{"role":"user","content":"` + text + `"}}` + "\n"
 }
 
+func ignoreProgress(*jsonlview.Transcript) {}
+
 // A long remote transcript used to be re-read whole, through a 64 KiB buffer,
 // on every call (one network round trip per buffer). Each read must now fetch
-// only the bytes appended since the last one, in a single ReadAt that the SFTP
+// only the bytes appended since the last one and the few it compares, in a single ReadAt that the SFTP
 // client can split into concurrent requests.
 func TestRemoteTranscriptReadFetchesOnlyAppendedBytes(t *testing.T) {
 	var data strings.Builder
@@ -110,7 +95,7 @@ func TestRemoteTranscriptReadFetchesOnlyAppendedBytes(t *testing.T) {
 		data.WriteString(remoteTranscriptLine(fmt.Sprintf("u%d", i), strings.Repeat("x", 100)))
 	}
 	file := &countingReaderAt{data: []byte(data.String())}
-	first, err := readTranscriptIncrement(file, int64(len(file.data)), nil, false)
+	first, err := readTranscriptIncrement(file, int64(len(file.data)), nil, false, ignoreProgress)
 	if err != nil || len(first.Events()) != 2000 {
 		t.Fatalf("first read: %d events, err %v", len(first.Events()), err)
 	}
@@ -123,7 +108,7 @@ func TestRemoteTranscriptReadFetchesOnlyAppendedBytes(t *testing.T) {
 	previousSize := int64(len(file.data))
 	file.data = append(file.data, appended+partial...)
 	file.reads = nil
-	second, err := readTranscriptIncrement(file, int64(len(file.data)), first, false)
+	second, err := readTranscriptIncrement(file, int64(len(file.data)), first, false, ignoreProgress)
 	if err != nil || len(second.Events()) != 2001 || second.Events()[2000].UUID != "new" {
 		t.Fatalf("second read: %d events, err %v", len(second.Events()), err)
 	}
@@ -131,7 +116,7 @@ func TestRemoteTranscriptReadFetchesOnlyAppendedBytes(t *testing.T) {
 	for _, read := range file.reads {
 		fetched += read[1]
 	}
-	if fetched > int64(len(appended)+len(partial))+1 {
+	if fetched > int64(len(appended)+len(partial)+transcriptOverlap) {
 		t.Fatalf("second read fetched %d bytes for %d appended: %v", fetched, len(appended)+len(partial), file.reads)
 	}
 	if second.Offset() != previousSize+int64(len(appended)) {
@@ -144,56 +129,195 @@ func TestRemoteTranscriptReadFetchesOnlyAppendedBytes(t *testing.T) {
 
 func TestRemoteTranscriptReadRereadsARewrittenFile(t *testing.T) {
 	original := &countingReaderAt{data: []byte(remoteTranscriptLine("a", "one") + remoteTranscriptLine("b", "two"))}
-	first, err := readTranscriptIncrement(original, int64(len(original.data)), nil, false)
+	first, err := readTranscriptIncrement(original, int64(len(original.data)), nil, false, ignoreProgress)
 	if err != nil {
 		t.Fatal(err)
 	}
-	shorter := &countingReaderAt{data: []byte(remoteTranscriptLine("c", "three"))}
-	got, err := readTranscriptIncrement(shorter, int64(len(shorter.data)), first, false)
-	if err != nil || len(got.Events()) != 1 || got.Events()[0].UUID != "c" {
-		t.Fatalf("shrunk file: %+v err %v", got.Events(), err)
+	for name, content := range map[string]string{
+		"shorter":            remoteTranscriptLine("c", "three"),
+		"moved line ending":  remoteTranscriptLine("d", "fourfourfour") + remoteTranscriptLine("e", "five"),
+		"longer, same lines": remoteTranscriptLine("a", "one") + remoteTranscriptLine("x", "two") + remoteTranscriptLine("c", "3"),
+	} {
+		file := &countingReaderAt{data: []byte(content)}
+		dropped := false
+		got, err := readTranscriptIncrement(file, int64(len(content)), first, false, func(partial *jsonlview.Transcript) { dropped = partial == nil })
+		want, _ := jsonlview.ParseReader(strings.NewReader(content))
+		if err != nil || !dropped || !reflect.DeepEqual(got.Events(), want) {
+			t.Fatalf("%s: a rewritten file was resumed (dropped %v, err %v)", name, dropped, err)
+		}
 	}
-	// Same length or longer, but the line boundary moved: also a new file.
-	moved := &countingReaderAt{data: []byte(remoteTranscriptLine("d", "fourfourfour") + remoteTranscriptLine("e", "five"))}
-	got, err = readTranscriptIncrement(moved, int64(len(moved.data)), first, false)
-	if err != nil || len(got.Events()) != 2 || got.Events()[0].UUID != "d" {
-		t.Fatalf("rewritten file: %+v err %v", got.Events(), err)
+	// Not being able to look is not the same as a rewritten file.
+	for _, lost := range []error{errors.New("connection lost"), io.EOF} { // SSH reports a closed channel as EOF
+		_, err := readTranscriptIncrement(failingReaderAt{lost}, int64(len(original.data)), first, false, func(*jsonlview.Transcript) {
+			t.Fatal("a connection failure was taken for a rewritten file")
+		})
+		if err == nil || err == io.EOF {
+			t.Fatalf("connection failure (%v) read as %v", lost, err)
+		}
 	}
+}
+
+// A line cut out of the file during the transfer moves what follows it: what
+// was already received must not be joined to it.
+func TestRemoteTranscriptCutDuringTheReadIsReadAgain(t *testing.T) {
+	var lines []string
+	for i := 0; i < 2500; i++ {
+		lines = append(lines, remoteTranscriptLine(fmt.Sprintf("u%d", i), strings.Repeat("x", 1000)))
+	}
+	file := &countingReaderAt{data: []byte(strings.Join(lines, ""))}
+	after := strings.Join(lines[1:], "")
+	var kept *jsonlview.Transcript
+	_, err := readTranscriptIncrement(file, int64(len(file.data)), nil, false, func(partial *jsonlview.Transcript) {
+		kept, file.data = partial, []byte(after)
+	})
+	if err == nil {
+		t.Fatal("the file ended before the size it had, and the read did not fail")
+	}
+	got, err := readTranscriptIncrement(file, int64(len(after)), kept, false, ignoreProgress)
+	want, _ := jsonlview.ParseReader(strings.NewReader(after))
+	if err != nil || !reflect.DeepEqual(got.Events(), want) {
+		t.Fatalf("read after the cut: %d events, want %d, err %v", len(got.Events()), len(want), err)
+	}
+}
+
+type failingReaderAt struct{ err error }
+
+func (r failingReaderAt) ReadAt([]byte, int64) (int, error) { return 0, r.err }
+
+// A transfer cut in the middle of a chunk keeps the whole lines that arrived.
+func TestRemoteTranscriptReadResumesAfterACut(t *testing.T) {
+	var data strings.Builder
+	for i := 0; data.Len() < 2*remoteTranscriptChunk+remoteTranscriptChunk/2; i++ {
+		data.WriteString(remoteTranscriptLine(fmt.Sprintf("u%d", i), strings.Repeat("x", 5000)))
+	}
+	// One line longer than a chunk must not stop the read.
+	data.WriteString(remoteTranscriptLine("long", strings.Repeat("y", remoteTranscriptChunk+100)))
+	data.WriteString(remoteTranscriptLine("last", "bye"))
+	raw := []byte(data.String())
+	want, err := jsonlview.ParseReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var kept *jsonlview.Transcript
+	keep := func(partial *jsonlview.Transcript) { kept = partial }
+	cut := remoteTranscriptChunk + remoteTranscriptChunk/3
+	got, err := readTranscriptIncrement(cutReaderAt{raw, int64(cut)}, int64(len(raw)), nil, false, keep)
+	if err == nil || got != nil {
+		t.Fatal("a cut read must fail, not return a part of the transcript")
+	}
+	if missed := int64(cut) - kept.Offset(); missed < 0 || missed > 6000 {
+		t.Fatalf("kept %d of the %d bytes received", kept.Offset(), cut)
+	}
+	file := &countingReaderAt{data: raw}
+	got, err = readTranscriptIncrement(file, int64(len(raw)), kept, false, ignoreProgress)
+	if err != nil || !reflect.DeepEqual(got.Events(), want) {
+		t.Fatalf("resumed read: %d events, want %d, err %v", len(got.Events()), len(want), err)
+	}
+	if want := kept.Offset() - transcriptOverlap; file.reads[0][0] != want {
+		t.Fatalf("resumed at %d, want %d", file.reads[0][0], want)
+	}
+}
+
+// cutReaderAt loses the connection at byte limit.
+type cutReaderAt struct {
+	data  []byte
+	limit int64
+}
+
+func (r cutReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	n, err := bytes.NewReader(r.data[:r.limit]).ReadAt(p, off)
+	if err != nil {
+		err = errors.New("connection lost")
+	}
+	return n, err
 }
 
 func TestRemoteTranscriptFinalReadParsesUnterminatedLastLine(t *testing.T) {
 	line := strings.TrimSuffix(remoteTranscriptLine("last", "bye"), "\n")
 	file := &countingReaderAt{data: []byte(line)}
-	got, err := readTranscriptIncrement(file, int64(len(file.data)), nil, true)
+	got, err := readTranscriptIncrement(file, int64(len(file.data)), nil, true, ignoreProgress)
 	if err != nil || len(got.Events()) != 1 {
 		t.Fatalf("final read: %+v err %v", got.Events(), err)
 	}
-	empty, err := readTranscriptIncrement(&countingReaderAt{}, 0, nil, true)
+	empty, err := readTranscriptIncrement(&countingReaderAt{}, 0, nil, true, ignoreProgress)
 	if err != nil || empty == nil || len(empty.Events()) != 0 {
 		t.Fatalf("empty final read: %+v err %v", empty, err)
 	}
 }
 
-func TestLiveTranscriptCacheKeepsLongestAndIsBounded(t *testing.T) {
+func TestRemoteTranscriptCacheKeepsLongestAndIsBounded(t *testing.T) {
 	h := NewStructuredViewHandler(nil, nil, nil)
-	long, _ := (*jsonlview.Transcript)(nil).Append([]byte(remoteTranscriptLine("a", "1")+remoteTranscriptLine("b", "2")), false)
-	short, _ := (*jsonlview.Transcript)(nil).Append([]byte(remoteTranscriptLine("a", "1")), false)
-	h.cacheLiveTranscript("s|p", "/x.jsonl", long)
-	h.cacheLiveTranscript("s|p", "/x.jsonl", short) // a slower concurrent read
-	if got := h.cachedLiveTranscript("s|p", "/x.jsonl"); got != long {
+	parse := func(data string) *jsonlview.Transcript {
+		transcript, err := (*jsonlview.Transcript)(nil).Append([]byte(data), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return transcript
+	}
+	store := func(key string, transcript *jsonlview.Transcript) {
+		h.cacheRemoteTranscript(key, "/x.jsonl", transcript)
+	}
+	lookup := func(key, remotePath string) *jsonlview.Transcript {
+		h.transcriptMu.Lock()
+		defer h.transcriptMu.Unlock()
+		return h.cachedRemoteTranscriptLocked(key, remotePath)
+	}
+	held := func(key string) *jsonlview.Transcript { return lookup(key, "/x.jsonl") }
+
+	long := parse(remoteTranscriptLine("a", "1") + remoteTranscriptLine("b", "2"))
+	short := parse(remoteTranscriptLine("a", "1"))
+	h.cacheRemoteTranscript("s|p", "/before.jsonl", short)
+	store("s|p", long)
+	if lookup("s|p", "/before.jsonl") != short {
+		t.Fatal("a transcript replaced the one at another path")
+	}
+	store("s|p", short) // a slower concurrent read
+	if held("s|p") != long {
 		t.Fatal("a shorter concurrent read replaced the cached transcript")
 	}
-	if h.cachedLiveTranscript("s|p", "/other.jsonl") != nil {
+	if lookup("s|p", "/other.jsonl") != nil {
 		t.Fatal("a transcript at another path must not be reused")
 	}
-	for i := 0; i < maxLiveTranscripts; i++ {
-		h.cacheLiveTranscript(fmt.Sprintf("k%d", i), "/x.jsonl", short)
+	// Many small transcripts fit; the limit is the memory they hold.
+	for i := 0; i < 100; i++ {
+		store(fmt.Sprintf("k%d", i), short)
 	}
-	if len(h.liveTranscripts) != maxLiveTranscripts || h.cachedLiveTranscript("s|p", "/x.jsonl") != nil {
-		t.Fatalf("cache holds %d transcripts; oldest must be evicted", len(h.liveTranscripts))
+	if held("s|p") != long || held("k0") == nil {
+		t.Fatal("small transcripts were evicted")
 	}
-	h.dropLiveTranscript("k0")
-	if h.cachedLiveTranscript("k0", "/x.jsonl") != nil {
-		t.Fatal("dropped transcript still cached")
+	// Even one without a single event takes memory.
+	if empty := parse(`{"type":"file-history-snapshot"}` + "\n"); len(empty.Events()) != 0 || empty.MemorySize() == 0 {
+		t.Fatalf("size of a transcript without events: %d", empty.MemorySize())
+	}
+
+	h.remoteTranscriptBytes = 300_000
+	big := parse(remoteTranscriptLine("b", strings.Repeat("x", 120_000)))
+	store("big1", big)
+	store("big2", big)
+	if held("big1") != big { // now big2 is the least recently used
+		t.Fatal("transcripts within the limit were evicted")
+	}
+	store("k0", short)
+	store("big3", big)
+	if held("big2") != nil || held("big1") == nil || held("k0") == nil || held("big3") == nil {
+		t.Fatal("the least recently used transcripts must be evicted, and only them")
+	}
+	// Above the limit alone, it is still kept: otherwise it could never be resumed.
+	huge := parse(remoteTranscriptLine("b", strings.Repeat("x", 300_000)))
+	store("huge", huge)
+	if held("huge") != huge || len(h.remoteTranscripts) != 1 {
+		t.Fatalf("cache holds %d transcripts beside a huge one", len(h.remoteTranscripts))
+	}
+	h.dropRemoteTranscript("huge", big) // replaced meanwhile
+	if held("huge") != huge {
+		t.Fatal("dropping a stale transcript removed its replacement")
+	}
+	store("huge ended", huge) // the same content under its other key
+	h.remoteTranscriptBytes = maxRemoteTranscriptBytes
+	store("huge", huge)
+	h.dropRemoteTranscript("huge", huge)
+	if held("huge") != nil || held("huge ended") != huge {
+		t.Fatal("dropping must remove the transcript from that key only")
 	}
 }

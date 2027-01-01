@@ -425,9 +425,10 @@ class FileViewer {
     }
 
     renderMarkdown(content, rawBaseUrl) {
-        if (typeof marked !== 'undefined') {
-            FileViewer._initMarked();
-            this.markdownEl.innerHTML = marked.parse(content);
+        FileViewer._initMarked();
+        const html = window.SafeHTML?.markdown(content) ?? null;
+        if (html !== null) {
+            this.markdownEl.innerHTML = html;
             // Rewrite relative image src to go through the file API
             if (rawBaseUrl) {
                 this.markdownEl.querySelectorAll('img').forEach(img => {
@@ -439,7 +440,7 @@ class FileViewer {
             }
             FileViewer.renderMermaid(this.markdownEl);
         } else {
-            // Fallback: render as code if marked is not available
+            // Fallback: render as code if markdown cannot be rendered
             this.renderCode(content);
             return;
         }
@@ -449,13 +450,15 @@ class FileViewer {
     static _markedInitialized = false;
 
     static _initMarked() {
-        if (FileViewer._markedInitialized) return;
+        if (FileViewer._markedInitialized || typeof marked === 'undefined') return;
         FileViewer._markedInitialized = true;
         const renderer = new marked.Renderer();
         const originalCode = renderer.code.bind(renderer);
         renderer.code = function (code, language, escaped) {
             if (language === 'mermaid' || language === 'mermaid-shard') {
-                return `<div class="mermaid">${code}</div>`;
+                // Mermaid reads the source back from the decoded text.
+                const source = code.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                return `<div class="mermaid">${source}</div>`;
             }
             return originalCode(code, language, escaped);
         };

@@ -468,7 +468,7 @@ class FileBrowser {
         if (this.currentPath) {
             const parentPath = this.currentPath.split('/').slice(0, -1).join('/');
             html += `
-                <div class="file-item directory" onclick="fileBrowser.loadFiles('${parentPath}')">
+                <div class="file-item directory" onclick="fileBrowser.loadFiles('${SafeHTML.jsString(parentPath)}')">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <polyline points="15 18 9 12 15 6"></polyline>
                     </svg>
@@ -480,7 +480,7 @@ class FileBrowser {
         for (const file of files) {
             if (file.is_dir) {
                 html += `
-                    <div class="file-item directory" onclick="fileBrowser.loadFiles('${file.path}')">
+                    <div class="file-item directory" onclick="fileBrowser.loadFiles('${SafeHTML.jsString(file.path)}')">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
                         </svg>
@@ -488,10 +488,8 @@ class FileBrowser {
                     </div>
                 `;
             } else {
-                const escapedPath = file.path.replace(/'/g, "\\'");
-                const escapedName = file.name.replace(/'/g, "\\'");
                 html += `
-                    <div class="file-item" onclick="fileBrowser.openFile('${escapedPath}', '${escapedName}')">
+                    <div class="file-item" onclick="fileBrowser.openFile('${SafeHTML.jsString(file.path)}', '${SafeHTML.jsString(file.name)}')">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
                             <polyline points="14 2 14 8 20 8"></polyline>

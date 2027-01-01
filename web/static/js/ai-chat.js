@@ -352,7 +352,7 @@ class AIChatManager {
             ${this.agents.length > 1 ? `
                 <div class="ai-agent-picker-wrap" style="margin:8px 0;">
                     <select id="ai-agent-picker" class="form-select" style="font-size:12px;padding:4px 8px;max-width:200px;" onchange="window.aiChat.selectedAgentId = this.value ? parseInt(this.value) : null">
-                        ${this.agents.map(a => `<option value="${a.id}" ${a.is_default ? 'selected' : ''}>${a.name}${a.is_default ? ' (default)' : ''}</option>`).join('')}
+                        ${this.agents.map(a => `<option value="${a.id}" ${a.is_default ? 'selected' : ''}>${this._escapeHtml(a.name)}${a.is_default ? ' (default)' : ''}</option>`).join('')}
                     </select>
                 </div>
             ` : ''}
@@ -397,7 +397,7 @@ class AIChatManager {
                     ${suggestions.map(s => `
                         <div class="ai-chat-pending-item">
                             <div class="ai-chat-pending-item-info">
-                                <span class="ai-chat-pending-type">${typeLabels[s.proactive_type] || s.proactive_type}</span>
+                                <span class="ai-chat-pending-type">${this._escapeHtml(typeLabels[s.proactive_type] || s.proactive_type)}</span>
                                 <span class="ai-chat-pending-title">${this._escapeHtml(s.title)}</span>
                             </div>
                             <div class="ai-chat-pending-item-actions">
@@ -1297,16 +1297,9 @@ class AIChatManager {
 
     renderMarkdown(text) {
         if (!text) return '';
-        if (typeof marked !== 'undefined') {
-            try {
-                // Ensure the mermaid-aware renderer is initialized
-                if (typeof FileViewer !== 'undefined') FileViewer._initMarked();
-                return marked.parse(text);
-            } catch (e) {
-                return this.escapeHtml(text);
-            }
-        }
-        return this.escapeHtml(text).replace(/\n/g, '<br>');
+        // Ensure the mermaid-aware renderer is initialized
+        if (typeof FileViewer !== 'undefined') FileViewer._initMarked();
+        return window.SafeHTML?.markdown(text) ?? this.escapeHtml(text).replace(/\n/g, '<br>');
     }
 
     escapeHtml(str) {
