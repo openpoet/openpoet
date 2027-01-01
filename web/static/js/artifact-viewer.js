@@ -1479,13 +1479,14 @@ class ArtifactViewer {
     async _writeAnswers(method, suffix, sent, body) {
         const artifactId = this._artifact.id;
         const key = this._pendingKey();
+        const replaced = new Set([...sent.keys()].map(questionId => this._savedAnswer(questionId)?.id));
         let error = null;
         this._writing = sent;
         this._renderPendingChrome();
         try {
             const saved = await this._api(method, `/api/artifacts/${encodeURIComponent(artifactId)}/answers${suffix}`, body);
             if (method === 'PUT' && !Array.isArray(saved)) throw new Error('unexpected response');
-            if (this._artifact?.id === artifactId) this._showWritten(sent, method === 'PUT' ? saved : []);
+            if (this._artifact?.id === artifactId) this._showWritten(replaced, method === 'PUT' ? saved : []);
             for (const [questionId, pending] of sent) {
                 if (this._pending.get(questionId) === pending) this._pending.delete(questionId);
             }
@@ -1500,11 +1501,11 @@ class ArtifactViewer {
         return error;
     }
 
-    // Puts the answers the server stored in the place of the ones they replace.
-    // A read under way may be from before that.
-    _showWritten(written, saved) {
+    // Puts the answers the server stored in the place of the ones (ids) known when
+    // the write began. A read under way may be from before that.
+    _showWritten(replaced, saved) {
         const stored = new Map(saved.map(a => [a.id, a]));
-        const kept = this._annotations.filter(a => stored.has(a.id) || !(this._isAnswer(a) && a.status !== 'resolved' && written.has(a.question_id)));
+        const kept = this._annotations.filter(a => stored.has(a.id) || !replaced.has(a.id));
         const added = saved.filter(a => !kept.some(k => k.id === a.id));
         this._annotations = [...kept.map(a => stored.get(a.id) || a), ...added];
         this._readShown = this._reads;

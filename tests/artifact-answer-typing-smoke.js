@@ -488,6 +488,27 @@ const CASES = {
     assert.equal(await t.field('NOTES').inputValue(), A + B);
     await t.confirmAndExpect(A + B);
   },
+  // Another tab answers again right after the withdrawal, and that is shown before
+  // this tab hears that the withdrawal is done: the new answer stays.
+  async answeredAfterWithdrawing(t) {
+    await t.open();
+    await t.writeAnswer();
+    await t.page.keyboard.type('Old');
+    await t.confirm();
+    await t.page.route(/\/answers\/NOTES$/, async route => {
+      const response = await route.fetch();
+      await t.answerInOtherTab([{ question: 'NOTES', text: 'New' }]);
+      await t.page.route(/\/annotations$/, read => read.abort()); // what is shown now is what counts
+      await route.fulfill({ response });
+    });
+    await Promise.all([
+      t.page.waitForResponse(/\/answers\/NOTES$/),
+      t.card('NOTES').locator('[data-action="withdraw"]').click(),
+    ]);
+    await t.page.waitForFunction(() => !window.artifactViewer._writing);
+    await t.page.waitForTimeout(200);
+    assert.equal(await t.field('NOTES').inputValue(), 'New');
+  },
   // What is typed meanwhile is the answer being replaced or withdrawn: equal to
   // the saved one until the request ends, and a change after it.
   async retypeWhileConfirming(t) {
@@ -548,6 +569,7 @@ const CASES = {
     await t.open();
     await t.writeAnswer();
     await t.api('PUT', `/api/artifacts/${t.id}/answers`, { version: 1, answers: [{ question: 'D1', options: ['a'] }] });
+    await t.page.waitForFunction(() => window.artifactViewer._savedAnswer('D1'));
     await t.page.keyboard.type('Yes');
     await t.confirm();
 
@@ -629,9 +651,10 @@ const CASES = {
       broken++;
       return route.fulfill({ status: 200, contentType: 'application/json', body: '[' });
     });
-    const read = t.page.waitForResponse(response => annotations.test(response.url()));
-    await t.during('PUT', () => t.page.locator('#artifact-panel-confirm').click(), async () => {});
-    await read;
+    await Promise.all([
+      t.page.waitForResponse(response => annotations.test(response.url())),
+      t.during('PUT', () => t.page.locator('#artifact-panel-confirm').click(), async () => {}),
+    ]);
     assert.ok(broken > 0, 'the panel tried to read the answer back');
     await t.field('NOTES').focus();
     await t.page.keyboard.press('Control+End');
@@ -675,6 +698,65 @@ const CASES = {
     assert.equal(await t.field('NOTES').inputValue(), A);
   },
 
+  // The same, and the reader is back on version 1 when the answer is saved, before
+  // its questions were read again.
+  async thereAndBackWhileSending(t) {
+    const select = version => t.page.locator('#artifact-viewer-version').selectOption(version);
+    await t.open();
+    await t.api('PUT', `/api/artifacts/${t.id}`, { html: html('Decisions, revised'), base_version: 1 });
+    await t.page.locator('#artifact-viewer-banner-open').waitFor({ state: 'visible' });
+    await t.writeAnswer();
+    await t.page.keyboard.type('For version 1');
+    let loadQuestions;
+    const gate = new Promise(resolve => { loadQuestions = resolve; });
+    const questions = /\/questions\?v=1$/;
+    await t.page.route(questions, async route => { await gate; await route.continue(); });
+    await t.during('PUT', () => t.page.locator('#artifact-panel-confirm').click(), async () => {
+      await select('2');
+      await t.reached(2);
+      await Promise.all([t.page.waitForRequest(questions), select('1')]);
+    });
+    assert.deepEqual(await t.page.evaluate(() => [window.artifactViewer._version, window.artifactViewer._questions.length]), [1, 0]);
+    await select('2');
+    await t.reached(2);
+    loadQuestions();
+    await t.writeAnswer();
+    await t.field('NOTES').fill(A);
+    await t.confirmAndExpect(A);
+    await select('1');
+    await t.reached(1);
+    assert.equal(await t.pendingText(), undefined, 'the answer confirmed first does not come back as a draft');
+    await t.writeAnswer();
+    assert.equal(await t.field('NOTES').inputValue(), A);
+  },
+  // The reader closes the viewer while the answer is being saved, with more typed
+  // since, and opens it again. A read from before all that arrives first.
+  async closeWhileSending(t) {
+    await t.open();
+    await t.writeAnswer();
+    await t.page.keyboard.type('Yes');
+    await t.confirm();
+    const old = await t.holdRead();
+    await t.field('NOTES').fill('No');
+    await t.during('PUT', () => t.page.locator('#artifact-panel-confirm').click(), async () => {
+      await t.field('NOTES').fill('Yes');
+      await t.page.keyboard.press('Escape');
+      assert.equal(await t.page.evaluate(() => window.artifactViewer.isOpen()), false);
+    });
+    assert.equal((await t.saved('NOTES')).body, 'No');
+    let read;
+    const gate = new Promise(resolve => { read = resolve; });
+    const annotations = /\/annotations$/;
+    await t.page.route(annotations, async route => { await gate; await route.continue(); });
+    await t.open();
+    await old.deliver();
+    assert.equal(await t.page.evaluate(() => window.artifactViewer._annotations.length), 0, 'the old read is not shown');
+    read();
+    await t.page.waitForFunction(() => window.artifactViewer._savedAnswer('NOTES')?.body === 'No');
+    await t.writeAnswer();
+    assert.equal(await t.field('NOTES').inputValue(), 'Yes');
+    await t.confirmAndExpect('Yes');
+  },
   // The reader went to version 2 and back before the questions of version 1 were
   // read, and that first request fails while they type.
   async lateQuestions(t) {
