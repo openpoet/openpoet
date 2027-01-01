@@ -43,6 +43,7 @@ const GROUPS = {
     'tests/browser-profiles-smoke.js',
     'tests/artifact-annotation-panels-smoke.js',
     'tests/artifact-annotations-smoke.js',
+    'tests/artifact-answer-typing-smoke.js',
     'tests/artifact-deep-link-smoke.js',
     'tests/artifact-frame-block-smoke.js',
     'tests/artifact-markdown-smoke.js',
