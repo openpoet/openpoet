@@ -533,7 +533,7 @@ class GitViewer {
 
             const statusChar = { added: 'A', deleted: 'D', modified: 'M', renamed: 'R' }[file.status] || 'M';
             header.innerHTML = `
-                <span class="diff-file-status ${file.status}">${statusChar}</span>
+                <span class="diff-file-status ${this.escapeHtml(file.status)}">${statusChar}</span>
                 <span class="diff-file-path">${this.escapeHtml(file.old_path ? file.old_path + ' → ' + file.path : file.path)}</span>
                 <span class="diff-file-stats-inline">
                     <span class="additions">+${file.additions}</span>
@@ -846,7 +846,7 @@ class GitViewer {
             const status = f.index || f.work || '?';
             const badgeClass = status === '?' ? 'Q' : status;
             html += `<div class="git-status-file" data-file="${this.escapeHtml(f.path)}" data-section="${section}" title="Click to view diff">`;
-            html += `<span class="git-status-badge ${badgeClass}">${status}</span>`;
+            html += `<span class="git-status-badge ${this.escapeHtml(badgeClass)}">${this.escapeHtml(status)}</span>`;
             html += `<span class="git-status-path">${this.escapeHtml(f.path)}</span>`;
             if (section !== 'untracked') {
                 html += `<div class="git-status-actions"><button data-action="${actionType}" data-file="${this.escapeHtml(f.path)}" title="${actionLabel} this file">${actionLabel}</button></div>`;

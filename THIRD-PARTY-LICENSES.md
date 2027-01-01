@@ -75,6 +75,7 @@ served by OpenPoet unmodified (byte-identical to the npm packages). See also
 | xterm-addon-fit.js | @xterm/addon-fit | 0.11.0 | MIT | The xterm.js authors | https://github.com/xtermjs/xterm.js |
 | xterm-addon-web-links.js | @xterm/addon-web-links | 0.12.0 | MIT | The xterm.js authors | https://github.com/xtermjs/xterm.js |
 | marked.min.js | marked | 12.0.2 | MIT (Markdown.pl portions: BSD-3-Clause) | MarkedJS; Christopher Jeffrey; John Gruber | https://github.com/markedjs/marked |
+| purify.min.js | dompurify | 3.5.3 | Apache-2.0 OR MPL-2.0 (used under Apache-2.0) | Dr.-Ing. Mario Heiderich, Cure53 | https://github.com/cure53/DOMPurify |
 | mermaid.min.js | mermaid | 11.12.2 | MIT (bundles third-party code, see below) | Knut Sveidqvist | https://github.com/mermaid-js/mermaid |
 | Sortable.min.js | sortablejs | 1.15.6 | MIT | All contributors to Sortable | https://github.com/SortableJS/Sortable |
 
@@ -226,6 +227,7 @@ NOTICE file of the work, if it has one.
 - `github.com/sashabaranov/go-openai` v1.43.0: no NOTICE file.
 - `chevrotain` 11.0.3 and `DOMPurify` 3.2.6 (in `mermaid.min.js`): no NOTICE
   file.
+- `DOMPurify` 3.5.3 (`purify.min.js`): no NOTICE file.
 - `gopkg.in/yaml.v3` v3.0.1 NOTICE, reproduced verbatim:
 
 ```text
@@ -1535,7 +1537,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### DOMPurify 3.2.6, bundled in mermaid.min.js (Apache-2.0 OR MPL-2.0)
+### DOMPurify 3.5.3 (purify.min.js) and 3.2.6 (bundled in mermaid.min.js) (Apache-2.0 OR MPL-2.0)
 
 ```text
 DOMPurify

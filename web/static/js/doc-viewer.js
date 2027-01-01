@@ -248,16 +248,9 @@ class DocViewer {
 
     _renderMarkdown(text) {
         if (!text) return '';
-        if (typeof marked !== 'undefined') {
-            try {
-                // Ensure the mermaid-aware renderer is initialized
-                if (typeof FileViewer !== 'undefined') FileViewer._initMarked();
-                return marked.parse(text);
-            } catch (e) {
-                return this._escapeHtml(text);
-            }
-        }
-        return this._escapeHtml(text).replace(/\n/g, '<br>');
+        // Ensure the mermaid-aware renderer is initialized
+        if (typeof FileViewer !== 'undefined') FileViewer._initMarked();
+        return window.SafeHTML?.markdown(text) ?? this._escapeHtml(text).replace(/\n/g, '<br>');
     }
 
     _downloadDocument() {

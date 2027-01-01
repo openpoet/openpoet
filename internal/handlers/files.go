@@ -597,7 +597,18 @@ func (h *FileHandler) PreviewProjectFile(w http.ResponseWriter, r *http.Request)
 	h.streamProjectFile(w, project, filePath, false, previewRoot)
 }
 
+// previewContentSecurityPolicy is sent with every file served inline, so that a
+// page of the project runs in an opaque origin even when its URL is opened in a
+// tab instead of the viewer's iframe. It grants what that iframe grants (the
+// sandbox attribute of #file-viewer-html-frame): keep the two equal, as the
+// browser applies the stricter of them. Never add allow-same-origin or
+// allow-popups-to-escape-sandbox, which would hand the page the app's origin.
+const previewContentSecurityPolicy = "sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads"
+
 func (h *FileHandler) streamProjectFile(w http.ResponseWriter, project *database.Project, filePath string, attachment bool, previewRoot string) {
+	if !attachment {
+		w.Header().Set("Content-Security-Policy", previewContentSecurityPolicy)
+	}
 	if project.Type == "local" {
 		fm := files.NewLocalFileManager(project.Path)
 		reader, fileInfo, err := fm.ReadStream(filePath)
