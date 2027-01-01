@@ -6,6 +6,7 @@ import (
 	"openpoet/internal/database"
 	"openpoet/internal/websocket"
 	"sync"
+	"time"
 )
 
 type Service struct {
@@ -67,13 +68,14 @@ func (s *Service) Send(ctx context.Context, sessionID, notifType, title, body, l
 
 	// Send push notification
 	if s.webpush != nil {
+		id := notification.ID // the handlers below share the notification
 		go func() {
 			log.Printf("[NotifService] Launching push for: %q", title)
 			if err := s.webpush.SendToAll(context.Background(), title, body, map[string]string{
 				"session_id": sessionID,
 				"type":       notifType,
 				"link":       link,
-			}); err != nil {
+			}, func(ctx context.Context) bool { return s.pushWanted(ctx, id) }); err != nil {
 				log.Printf("[NotifService] Push failed: %v", err)
 			}
 		}()
@@ -104,9 +106,41 @@ func (s *Service) SendCancel(ctx context.Context, sessionID string) {
 	if s.webpush == nil {
 		return
 	}
-	if err := s.webpush.SendCancelToAll(ctx, sessionID); err != nil {
+	if err := s.webpush.SendCancelToAll(ctx, sessionID, func(ctx context.Context) bool { return s.cancelWanted(ctx, sessionID) }); err != nil {
 		log.Printf("[NotifService] Cancel push failed for session %s: %v", sessionID, err)
 	}
+}
+
+// pushDBTimeout bounds each database call made while devices wait for their
+// push, so that a busy database does not hold them.
+const pushDBTimeout = 2 * time.Second
+
+// pushWanted tells whether the push of a notification is still wanted: it is
+// not once the user read it or the session has a newer one. When the database
+// does not answer, the push goes out: an old notification is better than none.
+func (s *Service) pushWanted(ctx context.Context, id int64) bool {
+	ctx, cancel := context.WithTimeout(ctx, pushDBTimeout)
+	defer cancel()
+	current, err := s.db.NotificationIsCurrent(ctx, id)
+	if err != nil {
+		log.Printf("[NotifService] Failed to check notification %d before its push: %v", id, err)
+		return true
+	}
+	return current
+}
+
+// cancelWanted tells whether the session still has nothing unread: a late
+// cancel would close a new notification on the devices. When the database does
+// not answer, the cancel is dropped: at worst an old notification stays.
+func (s *Service) cancelWanted(ctx context.Context, sessionID string) bool {
+	ctx, cancel := context.WithTimeout(ctx, pushDBTimeout)
+	defer cancel()
+	unread, err := s.db.SessionHasUnreadNotifications(ctx, sessionID)
+	if err != nil {
+		log.Printf("[NotifService] Failed to check session %s before its cancel push: %v", sessionID, err)
+		return false
+	}
+	return !unread
 }
 
 // RegisterHandler registers a notification handler
@@ -160,7 +194,7 @@ func (s *Service) MarkAllRead(ctx context.Context) error {
 }
 
 // MarkSessionRead marks all unread notifications for a session as read,
-// sends push cancel, and broadcasts the updated unread count.
+// broadcasts the updated unread count, and sends push cancel.
 func (s *Service) MarkSessionRead(ctx context.Context, sessionID string) {
 	affected, err := s.db.MarkSessionNotificationsRead(ctx, sessionID)
 	if err != nil {
@@ -169,8 +203,9 @@ func (s *Service) MarkSessionRead(ctx context.Context, sessionID string) {
 	}
 	if affected > 0 {
 		log.Printf("[NotifService] Marked %d notifications read for session %s", affected, sessionID)
-		s.SendCancel(ctx, sessionID)
+		// The count first: the cancel waits for every device.
 		s.BroadcastUnreadCount(ctx)
+		s.SendCancel(ctx, sessionID)
 	}
 }
 
