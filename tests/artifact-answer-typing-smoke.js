@@ -563,6 +563,34 @@ const CASES = {
       await t.confirmAndExpect('Yes');
     }
   },
+  // The server saves the answer, but what it says does not get here, and the user
+  // leaves the field before the annotations are read again.
+  async lostResponse(t) {
+    await t.open();
+    await t.writeAnswer();
+    await t.page.keyboard.type('Yes');
+    await t.confirm();
+    await t.field('NOTES').fill('No');
+    await t.page.route(/\/answers$/, async route => {
+      await route.fetch();
+      await t.field('NOTES').fill('Yes');
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '[' });
+    });
+    let read;
+    const gate = new Promise(resolve => { read = resolve; });
+    await t.page.route(/\/annotations$/, async route => { await gate; await route.continue(); });
+    await Promise.all([
+      t.page.waitForResponse(/\/answers$/),
+      t.page.locator('#artifact-panel-confirm').click(),
+    ]);
+    await t.field('D1').focus();
+    read();
+    await t.page.waitForFunction(() => window.artifactViewer._savedAnswer('NOTES')?.body === 'No');
+    assert.equal(await t.field('NOTES').inputValue(), 'Yes');
+    await t.page.unroute(/\/answers$/);
+    await t.page.waitForFunction(() => !document.getElementById('artifact-panel-confirm').disabled);
+    await t.confirmAndExpect('Yes');
+  },
   // A read of the annotations from before a write, by this tab or another, is
   // delivered after it. What it says is out of date: it changes nothing.
   async lateRead(t) {

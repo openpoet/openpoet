@@ -1494,21 +1494,24 @@ class ArtifactViewer {
         } catch (e) {
             error = e;
         }
+        // The reads under way may be from before the write, which may have reached
+        // the server even if it failed here.
+        if (this._artifact?.id === artifactId) this._readShown = this._reads;
+        if (error) await this._loadAnnotations();
         this._writing = null;
         if (!error) this._dropRedundantPending();
         this._savePending();
-        this._pushAnswersToFrame();
+        this._pushToFrame();
         return error;
     }
 
     // Puts the answers the server stored in the place of the ones (ids) known when
-    // the write began. A read under way may be from before that.
+    // the write began.
     _showWritten(replaced, saved) {
         const stored = new Map(saved.map(a => [a.id, a]));
         const kept = this._annotations.filter(a => stored.has(a.id) || !replaced.has(a.id));
         const added = saved.filter(a => !kept.some(k => k.id === a.id));
         this._annotations = [...kept.map(a => stored.get(a.id) || a), ...added];
-        this._readShown = this._reads;
     }
 
     // Takes what was saved out of the drafts stored for the version it was
