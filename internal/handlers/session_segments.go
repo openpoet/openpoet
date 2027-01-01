@@ -43,29 +43,13 @@ func (h *StructuredViewHandler) readActiveSegmentTranscript(
 		events, err := jsonlview.ParseFile(source.localPath)
 		return events, "", err
 	}
-	if events, ok := h.cachedEndedTranscript(source.endedKey); ok {
-		return events, "", nil
-	}
 	readCtx, cancel := context.WithTimeout(ctx, remoteTranscriptTimeout)
 	defer cancel()
-	type readResult struct {
-		events []*jsonlview.SessionEvent
-		err    error
+	events, err := h.readRemoteEvents(readCtx, source)
+	if err != nil {
+		return nil, "", fmt.Errorf("reading the remote session transcript: %w", err)
 	}
-	done := make(chan readResult, 1)
-	go func() {
-		events, err := h.readRemoteEvents(readCtx, source)
-		done <- readResult{events, err}
-	}()
-	select {
-	case res := <-done:
-		if res.err == nil && res.events != nil {
-			h.cacheEndedTranscript(source.endedKey, res.events)
-		}
-		return res.events, "", res.err
-	case <-readCtx.Done():
-		return nil, "", fmt.Errorf("reading the remote session transcript: %w", readCtx.Err())
-	}
+	return events, "", nil
 }
 
 // ReadCurrentSegmentEvents returns only the outgoing/active segment's events

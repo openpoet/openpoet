@@ -2,8 +2,6 @@ package handlers
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -33,33 +31,22 @@ type StructuredViewHandler struct {
 	watchers              map[string]*watcherEntry // sessionID → watcher
 	nextWatcherGeneration uint64
 
-	// endedTranscripts caches the parsed transcripts of ended remote
-	// sessions: they no longer change, and each read otherwise costs an SSH
-	// connection plus the whole file.
-	transcriptMu     sync.Mutex
-	endedTranscripts []endedTranscript
-	// liveTranscripts keeps what was already parsed of running remote
-	// sessions, so the next read fetches only the bytes appended since.
-	liveTranscripts []liveTranscript
-}
-
-type liveTranscript struct {
-	key        string // session id | provider session id
-	remotePath string
-	transcript *jsonlview.Transcript
-}
-
-type endedTranscript struct {
-	key    string
-	events []*jsonlview.SessionEvent
+	// remoteTranscripts keeps what was already parsed of the transcripts of
+	// remote sessions, least recently used first: the next read fetches only
+	// what was appended since, and an ended session's needs no connection.
+	transcriptMu          sync.Mutex
+	remoteTranscripts     []remoteTranscript
+	remoteTranscriptBytes int64 // limit of the memory they hold
+	// remoteReads holds the remote read in progress for each transcript, which
+	// simultaneous requests share.
+	remoteReads     map[string]*remoteTranscriptRead
+	remoteReadStall time.Duration // a read that receives nothing for this long fails
 }
 
 const (
 	// remoteTranscriptTimeout bounds one remote transcript read, so a slow or
 	// unreachable host fails the caller in time instead of holding it for minutes.
 	remoteTranscriptTimeout = 20 * time.Second
-	maxEndedTranscripts     = 4
-	maxLiveTranscripts      = 8
 )
 
 func (h *StructuredViewHandler) SetEffectiveModelRecorder(recorder func(context.Context, string, string) error) {
@@ -90,6 +77,10 @@ func NewStructuredViewHandler(db *database.DB, hub *websocket.Hub, decryptFunc f
 		hub:         hub,
 		decryptFunc: decryptFunc,
 		watchers:    make(map[string]*watcherEntry),
+		remoteReads: make(map[string]*remoteTranscriptRead),
+
+		remoteTranscriptBytes: maxRemoteTranscriptBytes,
+		remoteReadStall:       remoteTranscriptTimeout,
 	}
 }
 
@@ -453,171 +444,6 @@ func (h *StructuredViewHandler) resolveJSONLSourceContext(ctx context.Context, s
 // a transcript not written yet yields no events.
 func (h *StructuredViewHandler) ReadSessionTranscript(ctx context.Context, sessionID string) ([]*jsonlview.SessionEvent, string, error) {
 	return h.readStitchedSessionTranscript(ctx, sessionID, true)
-}
-
-func (h *StructuredViewHandler) cachedEndedTranscript(key string) ([]*jsonlview.SessionEvent, bool) {
-	if key == "" {
-		return nil, false
-	}
-	h.transcriptMu.Lock()
-	defer h.transcriptMu.Unlock()
-	for _, entry := range h.endedTranscripts {
-		if entry.key == key {
-			return entry.events, true
-		}
-	}
-	return nil, false
-}
-
-func (h *StructuredViewHandler) cacheEndedTranscript(key string, events []*jsonlview.SessionEvent) {
-	if key == "" {
-		return
-	}
-	h.transcriptMu.Lock()
-	defer h.transcriptMu.Unlock()
-	for _, entry := range h.endedTranscripts {
-		if entry.key == key {
-			return
-		}
-	}
-	if len(h.endedTranscripts) >= maxEndedTranscripts {
-		h.endedTranscripts = h.endedTranscripts[1:]
-	}
-	h.endedTranscripts = append(h.endedTranscripts, endedTranscript{key: key, events: events})
-}
-
-// readRemoteEvents reads the session's JSONL from a remote host via SFTP,
-// fetching only the bytes appended since the previous read of the session.
-// Canceling ctx closes the connection, aborting the transfer.
-func (h *StructuredViewHandler) readRemoteEvents(ctx context.Context, source *jsonlSource) ([]*jsonlview.SessionEvent, error) {
-	fm := files.NewRemoteFileManager(source.project, h.decryptFunc)
-	connector := fm.NewSFTPConnector()
-
-	sshClient, sftpClient, err := connector.Connect()
-	if err != nil {
-		return nil, err
-	}
-	defer sftpClient.Close()
-	defer sshClient.Close()
-	stop := context.AfterFunc(ctx, func() { _ = sshClient.Close() })
-	defer stop()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	remotePath, err := remoteJSONLPath(sshClient, sftpClient, source)
-	if err != nil {
-		return nil, err
-	}
-
-	file, err := sftpClient.Open(remotePath)
-	if errors.Is(err, os.ErrNotExist) {
-		log.Printf("[StructuredView] No transcript yet for session %s at %s", source.sessionID, remotePath)
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("open remote transcript: %w", err)
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-
-	final := source.endedKey != ""
-	transcript, err := readTranscriptIncrement(file, info.Size(), h.cachedLiveTranscript(source.liveKey, remotePath), final)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, ctxErr // a cut-off transfer is never a complete transcript
-	}
-	if err != nil {
-		return nil, err
-	}
-	if final {
-		h.dropLiveTranscript(source.liveKey) // the ended cache takes over
-	} else {
-		h.cacheLiveTranscript(source.liveKey, remotePath, transcript)
-	}
-	return transcript.Events(), nil
-}
-
-// readTranscriptIncrement brings prev up to the first size bytes of file,
-// reading only what follows prev's offset. The range is fetched with a single
-// ReadAt, which the SFTP client splits into concurrent requests: reading the
-// file through a small buffer costs one network round trip per buffer and is
-// an order of magnitude slower on long transcripts. A file that shrank or no
-// longer ends a line where prev stopped was rewritten and is read whole.
-func readTranscriptIncrement(file io.ReaderAt, size int64, prev *jsonlview.Transcript, final bool) (*jsonlview.Transcript, error) {
-	start := prev.Offset()
-	if prev != nil && (size < start || start > 0 && !byteAtIs(file, start-1, '\n')) {
-		prev, start = nil, 0
-	}
-	if size == start {
-		if final && prev == nil {
-			return (*jsonlview.Transcript)(nil).Append(nil, true)
-		}
-		return prev, nil
-	}
-	data := make([]byte, size-start)
-	n, err := file.ReadAt(data, start)
-	if n < len(data) {
-		if err == nil || err == io.EOF {
-			err = io.ErrUnexpectedEOF
-		}
-		return nil, err
-	}
-	return prev.Append(data, final)
-}
-
-func byteAtIs(file io.ReaderAt, offset int64, want byte) bool {
-	var b [1]byte
-	n, _ := file.ReadAt(b[:], offset)
-	return n == 1 && b[0] == want
-}
-
-func (h *StructuredViewHandler) cachedLiveTranscript(key, remotePath string) *jsonlview.Transcript {
-	h.transcriptMu.Lock()
-	defer h.transcriptMu.Unlock()
-	for _, entry := range h.liveTranscripts {
-		if entry.key == key && entry.remotePath == remotePath {
-			return entry.transcript
-		}
-	}
-	return nil
-}
-
-// cacheLiveTranscript stores transcript unless a concurrent read already
-// stored a longer one; the most recently stored entries are kept.
-func (h *StructuredViewHandler) cacheLiveTranscript(key, remotePath string, transcript *jsonlview.Transcript) {
-	if key == "" || transcript == nil {
-		return
-	}
-	h.transcriptMu.Lock()
-	defer h.transcriptMu.Unlock()
-	for i, entry := range h.liveTranscripts {
-		if entry.key != key {
-			continue
-		}
-		if entry.remotePath == remotePath && entry.transcript.Offset() > transcript.Offset() {
-			return
-		}
-		h.liveTranscripts = append(h.liveTranscripts[:i], h.liveTranscripts[i+1:]...)
-		break
-	}
-	if len(h.liveTranscripts) >= maxLiveTranscripts {
-		h.liveTranscripts = h.liveTranscripts[1:]
-	}
-	h.liveTranscripts = append(h.liveTranscripts, liveTranscript{key: key, remotePath: remotePath, transcript: transcript})
-}
-
-func (h *StructuredViewHandler) dropLiveTranscript(key string) {
-	h.transcriptMu.Lock()
-	defer h.transcriptMu.Unlock()
-	for i, entry := range h.liveTranscripts {
-		if entry.key == key {
-			h.liveTranscripts = append(h.liveTranscripts[:i], h.liveTranscripts[i+1:]...)
-			return
-		}
-	}
 }
 
 // remoteJSONLPath resolves the session transcript path on the remote host,

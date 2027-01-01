@@ -316,6 +316,13 @@ func (f failingSFTPRead) Fileread(*sftp.Request) (io.ReaderAt, error) { return n
 // startFailingSFTP serves an SFTP host where opening any file fails with err.
 func startFailingSFTP(t *testing.T, err error) *net.TCPAddr {
 	t.Helper()
+	handlers := sftp.InMemHandler()
+	handlers.FileGet = failingSFTPRead{err}
+	return startSFTP(t, handlers)
+}
+
+func startSFTP(t *testing.T, handlers sftp.Handlers) *net.TCPAddr {
+	t.Helper()
 	_, key, kerr := ed25519.GenerateKey(rand.Reader)
 	if kerr != nil {
 		t.Fatal(kerr)
@@ -354,8 +361,6 @@ func startFailingSFTP(t *testing.T, err error) *net.TCPAddr {
 							isSFTP := req.Type == "subsystem"
 							_ = req.Reply(isSFTP, nil)
 							if isSFTP {
-								handlers := sftp.InMemHandler()
-								handlers.FileGet = failingSFTPRead{err}
 								go func() { _ = sftp.NewRequestServer(ch, handlers).Serve() }()
 							}
 						}
