@@ -245,6 +245,9 @@ async function edgesOfABadConnection(browser, artifactId) {
       { match: /mermaid/, until },
       { match: /\/js\/app\.js$/, edit: source => source.replace('LINK_SLOW_MS = 15000', 'LINK_SLOW_MS = 300') },
     ]);
+    // Until the styles load, the button the page hides counts as visible: the
+    // notice comes first.
+    await waitForStatus(page, 'opening');
     await page.locator('#link-status-retry').waitFor({ state: 'visible', timeout: PATIENCE });
     const state = await linkState(page);
     assert.equal(state.status, 'opening');

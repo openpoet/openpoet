@@ -1374,7 +1374,7 @@ func (b platformNotificationDeliveryBackend) SetPushDisabled(ctx context.Context
 	return b.db.DeleteSetting(ctx, "push_notifications_disabled")
 }
 func (b platformNotificationDeliveryBackend) SendTestPush(ctx context.Context) (application.PushTestResult, error) {
-	if err := b.push.SendToAll(ctx, "OpenPoet Test", "Push notifications are working!", map[string]string{"type": "test"}); err != nil {
+	if err := b.push.SendToAll(ctx, "OpenPoet Test", "Push notifications are working!", map[string]string{"type": "test"}, nil); err != nil {
 		return application.PushTestResult{}, err
 	}
 	return application.PushTestResult{Status: "sent", Message: "Test notification sent"}, nil

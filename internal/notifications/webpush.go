@@ -7,11 +7,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"openpoet/internal/database"
-
-	webpush "github.com/SherClockHolmes/webpush-go"
 )
 
 type WebPushService struct {
@@ -19,12 +18,14 @@ type WebPushService struct {
 	vapidEmail string
 	privateKey string
 	publicKey  string
+	delivery   pushDelivery
 }
 
 func NewWebPushService(db *database.DB, vapidEmail string) (*WebPushService, error) {
 	service := &WebPushService{
 		db:         db,
 		vapidEmail: vapidEmail,
+		delivery:   defaultPushDelivery(),
 	}
 
 	// Try to load existing VAPID keys from settings
@@ -98,7 +99,7 @@ func (s *WebPushService) Unsubscribe(ctx context.Context, endpoint string) error
 }
 
 // Send sends a push notification to a specific subscription
-func (s *WebPushService) Send(ctx context.Context, sub *database.PushSubscription, title, body string, data map[string]string) error {
+func (s *WebPushService) Send(ctx context.Context, sub *database.PushSubscription, title, body string, data map[string]string, wanted func(context.Context) bool) error {
 	payload := map[string]interface{}{
 		"title": title,
 		"body":  body,
@@ -109,51 +110,18 @@ func (s *WebPushService) Send(ctx context.Context, sub *database.PushSubscriptio
 		return err
 	}
 
-	subscription := &webpush.Subscription{
-		Endpoint: sub.Endpoint,
-		Keys: webpush.Keys{
-			P256dh: sub.P256dh,
-			Auth:   sub.Auth,
-		},
-	}
+	log.Printf("[WebPush] Sending to %s | title=%q body=%q", shortEndpoint(sub.Endpoint), title, body)
 
-	endpointShort := sub.Endpoint
-	if len(endpointShort) > 60 {
-		endpointShort = endpointShort[:60] + "..."
-	}
-	log.Printf("[WebPush] Sending to %s | title=%q body=%q", endpointShort, title, body)
-
-	resp, err := webpush.SendNotification(payloadJSON, subscription, &webpush.Options{
-		Subscriber:      s.vapidEmail,
-		VAPIDPublicKey:  s.publicKey,
-		VAPIDPrivateKey: s.privateKey,
-		TTL:             86400,
-	})
-	if err != nil {
+	err = s.deliver(ctx, sub, payloadJSON, 86400, wanted)
+	if err != nil && !errors.Is(err, errNotWanted) {
 		log.Printf("[WebPush] Send error: %v", err)
-		return fmt.Errorf("failed to send notification: %w", err)
 	}
-	defer resp.Body.Close()
-
-	log.Printf("[WebPush] Response status: %d for %s", resp.StatusCode, endpointShort)
-
-	// Check for invalid subscription (410 Gone)
-	if resp.StatusCode == 410 {
-		// Subscription is no longer valid, remove it
-		log.Printf("[WebPush] Subscription expired (410), removing: %s", endpointShort)
-		s.db.DeletePushSubscription(ctx, sub.Endpoint)
-		return fmt.Errorf("subscription expired")
-	}
-
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("push notification failed with status %d", resp.StatusCode)
-	}
-
-	return nil
+	return err
 }
 
-// SendCancelToAll sends a cancel push to all subscriptions to dismiss notifications
-func (s *WebPushService) SendCancelToAll(ctx context.Context, sessionID string) error {
+// SendCancelToAll sends a cancel push to all subscriptions to dismiss
+// notifications, for as long as wanted says so
+func (s *WebPushService) SendCancelToAll(ctx context.Context, sessionID string, wanted func(context.Context) bool) error {
 	subs, err := s.db.ListPushSubscriptions(ctx)
 	if err != nil {
 		return err
@@ -179,28 +147,13 @@ func (s *WebPushService) SendCancelToAll(ctx context.Context, sessionID string) 
 	var lastErr error
 	sent := 0
 	for _, sub := range subs {
-		subscription := &webpush.Subscription{
-			Endpoint: sub.Endpoint,
-			Keys: webpush.Keys{
-				P256dh: sub.P256dh,
-				Auth:   sub.Auth,
-			},
+		err := s.deliver(ctx, &sub, payloadJSON, 30, wanted)
+		if errors.Is(err, errNotWanted) {
+			break
 		}
-
-		resp, err := webpush.SendNotification(payloadJSON, subscription, &webpush.Options{
-			Subscriber:      s.vapidEmail,
-			VAPIDPublicKey:  s.publicKey,
-			VAPIDPrivateKey: s.privateKey,
-			TTL:             30,
-		})
 		if err != nil {
+			log.Printf("[WebPush] Cancel error for %s: %v", shortEndpoint(sub.Endpoint), err)
 			lastErr = err
-			continue
-		}
-		resp.Body.Close()
-
-		if resp.StatusCode == 410 {
-			s.db.DeletePushSubscription(ctx, sub.Endpoint)
 			continue
 		}
 		sent++
@@ -210,8 +163,9 @@ func (s *WebPushService) SendCancelToAll(ctx context.Context, sessionID string) 
 	return lastErr
 }
 
-// SendToAll sends a push notification to all subscriptions
-func (s *WebPushService) SendToAll(ctx context.Context, title, body string, data map[string]string) error {
+// SendToAll sends a push notification to all subscriptions, for as long as
+// wanted, when given, says so
+func (s *WebPushService) SendToAll(ctx context.Context, title, body string, data map[string]string, wanted func(context.Context) bool) error {
 	subs, err := s.db.ListPushSubscriptions(ctx)
 	if err != nil {
 		return err
@@ -227,11 +181,15 @@ func (s *WebPushService) SendToAll(ctx context.Context, title, body string, data
 	var lastErr error
 	sent := 0
 	for _, sub := range subs {
-		if err := s.Send(ctx, &sub, title, body, data); err != nil {
-			lastErr = err
-		} else {
-			sent++
+		err := s.Send(ctx, &sub, title, body, data, wanted)
+		if errors.Is(err, errNotWanted) {
+			break
 		}
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		sent++
 	}
 
 	log.Printf("[WebPush] SendToAll complete: %d/%d sent successfully", sent, len(subs))
