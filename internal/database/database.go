@@ -1367,6 +1367,23 @@ func (d *DB) MarkSessionNotificationsRead(ctx context.Context, sessionID string)
 	return result.RowsAffected()
 }
 
+// NotificationIsCurrent tells whether the notification is unread and its
+// session, if it has one, got no newer notification.
+func (d *DB) NotificationIsCurrent(ctx context.Context, id int64) (bool, error) {
+	var current bool
+	err := d.GetContext(ctx, &current, `
+		SELECT EXISTS (SELECT 1 FROM notifications n
+			WHERE n.id = ? AND n.read = 0
+			AND NOT EXISTS (SELECT 1 FROM notifications newer WHERE newer.session_id = n.session_id AND newer.id > n.id))`, id)
+	return current, err
+}
+
+func (d *DB) SessionHasUnreadNotifications(ctx context.Context, sessionID string) (bool, error) {
+	var unread bool
+	err := d.GetContext(ctx, &unread, "SELECT EXISTS (SELECT 1 FROM notifications WHERE session_id = ? AND read = 0)", sessionID)
+	return unread, err
+}
+
 func (d *DB) CountUnreadNotifications(ctx context.Context) (int, error) {
 	var count int
 	err := d.GetContext(ctx, &count, `
